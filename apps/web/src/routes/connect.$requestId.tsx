@@ -97,6 +97,7 @@ function Consent({
 }) {
   const [choice, setChoice] = useState<'allow' | 'deny' | null>(null)
   const canWrite = data.scopes.includes('feedback.write')
+  const canCollaborate = data.scopes.includes('feedback.collaborate')
 
   const decide = useMutation({
     mutationFn: async (approve: boolean) => {
@@ -148,8 +149,14 @@ function Consent({
       <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 1 }} data-testid="consent-permissions">
         <Permission>Read change requests in your projects</Permission>
         {canWrite && <Permission>Update their status</Permission>}
+        {canCollaborate && <Permission>Comment on requests, attach images and link previews as you</Permission>}
       </Box>
 
+      {canCollaborate && (
+        <Typography variant="body2" sx={{ mt: 2 }} data-testid="consent-no-approval">
+          It cannot approve or release anything.
+        </Typography>
+      )}
       <Typography variant="body2" sx={{ mt: 2 }}>
         It will be able to see every project you can see.
       </Typography>

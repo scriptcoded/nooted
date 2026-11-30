@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
-import { Alert, Box, Link, Paper, Skeleton, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, Box, Button, Link, Paper, Skeleton, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
-import { ApiError, feedbackItemQuery } from '../../../../../queries.ts'
+import { api } from '../../../../../api.ts'
+import { ApiError, feedbackItemQuery, toApiError } from '../../../../../queries.ts'
 import { absoluteTime, isHttpUrl, pageLabel, relativeTime } from '../../../../../format.ts'
 import { summarizeUserAgent } from '@nooted/shared/ua'
 import { StatusSelect } from '../../../../../components/StatusSelect.tsx'
 import { MuiRouterLink, NoteText } from '../../../../../components/NoteText.tsx'
+import { CommentThread } from '../../../../../components/CommentThread.tsx'
 import { CaptureCard } from '../../../../../components/CaptureCard.tsx'
 
 export const Route = createFileRoute('/_authed/projects/$projectId/feedback/$itemId')({
@@ -99,12 +101,24 @@ function FeedbackItemPage() {
               ))}
             </Stack>
           )}
+          <CommentThread projectId={projectId} itemId={itemId} comments={data.comments} />
         </Stack>
         <Paper variant="outlined" component="aside" data-testid="feedback-meta" sx={{ p: 2.5, position: { md: 'sticky' }, top: { md: 16 }, order: { xs: -1, md: 0 } }}>
           <Stack spacing={2}>
             <Field label="Status">
               <StatusSelect projectId={projectId} itemId={itemId} status={data.status} />
             </Field>
+            {(data.status === 'new' || data.status === 'in_progress') && <ApproveButton projectId={projectId} itemId={itemId} />}
+            {data.approval && (
+              <Typography variant="body2" data-testid="approval-line">
+                Approved by {data.approval.by} on {absoluteTime(data.approval.at)}
+              </Typography>
+            )}
+            {data.previewUrl && (
+              <Field label="Preview">
+                <PreviewLink url={data.previewUrl} />
+              </Field>
+            )}
             <Field label="Reporter">
               <Typography variant="body2">{data.reporter.name || data.reporter.email}</Typography>
               {data.reporter.name && (
@@ -184,6 +198,70 @@ function FeedbackItemPage() {
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       />
     </>
+  )
+}
+
+function ApproveButton({ projectId, itemId }: { projectId: string; itemId: string }) {
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+  const refetch = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['feedback', projectId, itemId] }),
+      queryClient.invalidateQueries({ queryKey: ['feedback', projectId], exact: true }),
+    ])
+  const approve = useMutation({
+    mutationFn: async () => {
+      const res = await api.projects[':id'].feedback[':itemId'].approve.$post({ param: { id: projectId, itemId } })
+      if (!res.ok) throw await toApiError(res)
+    },
+    onSuccess: () => {
+      setError(null)
+      return refetch()
+    },
+    onError: async (err) => {
+      // 409: the status changed under us; show the fresh state instead of an error.
+      if (err instanceof ApiError && err.status === 409) await refetch()
+      else setError(err.message)
+    },
+  })
+  return (
+    <Box>
+      <Button variant="contained" color="secondary" fullWidth disabled={approve.isPending} onClick={() => approve.mutate()} data-testid="approve-button">
+        Approve
+      </Button>
+      {error && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {error}
+        </Alert>
+      )}
+    </Box>
+  )
+}
+
+// Only an https URL becomes a link; anything else is shown as plain text.
+function PreviewLink({ url }: { url: string }) {
+  let host = url
+  let https = false
+  try {
+    const u = new URL(url)
+    host = u.host
+    https = u.protocol === 'https:'
+  } catch {
+    // Unparseable: show as given.
+  }
+  if (!https) return <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{host}</Typography>
+  return (
+    <Link
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      variant="body2"
+      data-testid="preview-link"
+      sx={{ overflowWrap: 'anywhere', display: 'inline-flex', alignItems: 'baseline', gap: 0.5 }}
+    >
+      {host}
+      <OpenInNewIcon sx={{ fontSize: 14, alignSelf: 'center' }} />
+    </Link>
   )
 }
 

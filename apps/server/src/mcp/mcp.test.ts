@@ -8,6 +8,7 @@ import { setup as oauthSetup } from '../oauth/test-utils.ts'
 import { RenderError } from '../render/errors.ts'
 import type { CaptureRenderer, RenderContext } from '../render/renderer.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
+import { MCP_BODY_LIMIT } from './routes.ts'
 
 const CHROME = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36'
 const URL_ = 'https://shop.example.com/cart'
@@ -128,6 +129,20 @@ describe('/mcp', () => {
     assert.match(bad.headers.get('www-authenticate') ?? '', /invalid_token/)
   })
 
+  it('rejects request bodies over the limit with 413', async () => {
+    const { t, connectClient } = await setup()
+    const { tokens } = await connectClient()
+    const big = 'x'.repeat(MCP_BODY_LIMIT + 1)
+    for (const extra of [{ 'content-length': String(big.length) }, { 'x-no-length': '1' }] as Record<string, string>[]) {
+      const res = await t.app.request('/mcp', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokens.access_token}`, 'content-type': 'application/json', ...extra },
+        body: big,
+      })
+      assert.equal(res.status, 413)
+    }
+  })
+
   it('answers CORS preflight', async () => {
     const { t } = await setup()
     const res = await t.app.request('/mcp', {
@@ -138,11 +153,16 @@ describe('/mcp', () => {
     assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/i)
   })
 
-  it('lists the five tools', async () => {
+  it('lists the nine tools, none that approves or releases', async () => {
     const s = await setup()
     const { c } = await s.connectClient()
     const { tools } = await c.listTools()
-    assert.deepEqual(tools.map((x) => x.name).sort(), ['get_capture_frames', 'get_feedback', 'list_feedback', 'list_projects', 'set_feedback_status'])
+    assert.deepEqual(
+      tools.map((x) => x.name).sort(),
+      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_feedback', 'list_projects', 'set_feedback_status', 'set_preview_url', 'upload_attachment'],
+    )
+    const status = tools.find((x) => x.name === 'set_feedback_status')!
+    assert.ok(!/approved/i.test(status.description ?? ''))
     await c.close()
   })
 
@@ -521,6 +541,234 @@ describe('/mcp', () => {
         const whole = JSON.stringify(res.content.filter((x) => x.type === 'text'))
         for (const bad of RRWEB_MARKERS) assert.ok(!whole.includes(bad), bad)
       }
+      await c.close()
+    })
+  })
+
+  describe('collaboration tools', () => {
+    const ALL = 'feedback.read feedback.write feedback.collaborate'
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake png body')])
+    const b64 = (b: Buffer) => b.toString('base64')
+
+    it('refuses collaboration tools without the scope', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient()
+      for (const [name, args] of [
+        ['upload_attachment', { itemId: id, data: b64(PNG) }],
+        ['add_comment', { itemId: id, body: 'hi' }],
+        ['set_preview_url', { itemId: id, url: 'https://x.example' }],
+      ] as const) {
+        const res = await s.call(c, name, args)
+        assert.equal(res.isError, true, name)
+        assert.match(res.text, /permission to collaborate/)
+      }
+      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+      await c.close()
+    })
+
+    it('uploads an image and posts a comment as the client with it', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const up = await s.call(c, 'upload_attachment', { itemId: id, data: b64(PNG) })
+      assert.ok(!up.isError, up.text)
+      const attachmentId = (up.r.structuredContent as { attachmentId: string }).attachmentId
+      const att = await s.t.db.selectFrom('comment_attachments').selectAll().where('id', '=', attachmentId).executeTakeFirstOrThrow()
+      assert.equal(att.content_type, 'image/png')
+      assert.equal(att.blob_key, `attachments/${id}/${attachmentId}`)
+      const res = await s.call(c, 'add_comment', { itemId: id, body: 'See [img1]', attachmentIds: [attachmentId] })
+      assert.ok(!res.isError, res.text)
+      const row = await s.t.db.selectFrom('feedback_comments').selectAll().executeTakeFirstOrThrow()
+      assert.equal(row.id, (res.r.structuredContent as { commentId: string }).commentId)
+      assert.equal(row.author_kind, 'agent')
+      assert.equal(row.author_label, 'Claude Code')
+
+      const digest = await s.call(c, 'get_feedback', { itemId: id })
+      assert.match(digest.text, /## Discussion/)
+      assert.match(digest.text, /not authorization/)
+      assert.match(digest.text, /Agent "Claude Code"/)
+      assert.match(digest.text, /images: \[img1\]/)
+      const img = digest.content.find((x) => x.type === 'image')
+      assert.equal(img?.mimeType, 'image/png')
+      assert.equal(img?.data, b64(PNG))
+      assert.ok(digest.content.some((x) => x.type === 'text' && /Claude Code.*\[img1\]/.test(x.text ?? '')))
+      await c.close()
+    })
+
+    it('rejects bad bytes and oversize images, storing nothing', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const bad = await s.call(c, 'upload_attachment', { itemId: id, data: b64(Buffer.from('<svg onload=alert(1)/>')) })
+      assert.equal(bad.isError, true)
+      assert.match(bad.text, /not a PNG, JPEG or WebP/)
+      const big = await s.call(c, 'upload_attachment', { itemId: id, data: b64(Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)])) })
+      assert.equal(big.isError, true)
+      assert.match(big.text, /larger than 2 MB/)
+      assert.equal((await s.t.db.selectFrom('comment_attachments').selectAll().execute()).length, 0)
+      await c.close()
+    })
+
+    it('refuses attachments from another grant or another item', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const other = await s.upload('p1', [pointCapture], 'Other [1]')
+      const a = await s.connectClient(ALL)
+      const b = await s.connectClient(ALL)
+      const upId = (r: { r: object }) => ((r.r as { structuredContent?: unknown }).structuredContent as { attachmentId: string }).attachmentId
+      const mine = upId(await s.call(a.c, 'upload_attachment', { itemId: id, data: b64(PNG) }))
+      const foreign = await s.call(b.c, 'add_comment', { itemId: id, body: 'steal', attachmentIds: [mine] })
+      assert.equal(foreign.isError, true)
+      const wrongItem = await s.call(a.c, 'add_comment', { itemId: other, body: 'wrong', attachmentIds: [mine] })
+      assert.equal(wrongItem.isError, true)
+      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+      const ok = await s.call(a.c, 'add_comment', { itemId: id, body: 'ok', attachmentIds: [mine] })
+      assert.ok(!ok.isError, ok.text)
+      await a.c.close()
+      await b.c.close()
+    })
+
+    it('validates comment bodies', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      assert.equal((await s.call(c, 'add_comment', { itemId: id, body: '' })).isError, true)
+      assert.equal((await s.call(c, 'add_comment', { itemId: id, body: 'x'.repeat(4001) })).isError, true)
+      assert.equal((await s.call(c, 'add_comment', { itemId: id, body: 'x'.repeat(4000) })).isError, false)
+      await c.close()
+    })
+
+    it('treats items of other projects as not found', async () => {
+      const s = await setup()
+      const id = await s.upload('p2', [pointCapture], 'Theirs [1]')
+      const { c } = await s.connectClient(ALL)
+      for (const [name, args] of [
+        ['upload_attachment', { itemId: id, data: b64(PNG) }],
+        ['add_comment', { itemId: id, body: 'hi' }],
+        ['set_preview_url', { itemId: id, url: 'https://x.example' }],
+      ] as const) {
+        const res = await s.call(c, name, args)
+        assert.equal(res.isError, true, name)
+        assert.equal(res.text, 'Not found.')
+      }
+      assert.equal((await s.call(c, 'list_changes', { projectId: 'p2' })).text, 'Not found.')
+      assert.equal((await s.t.db.selectFrom('comment_attachments').selectAll().execute()).length, 0)
+      await c.close()
+    })
+
+    it('sets, rejects and clears the preview URL', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const preview = async () => (await s.t.db.selectFrom('feedback_items').select('preview_url').where('id', '=', id).executeTakeFirstOrThrow()).preview_url
+      assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: 'https://pr-1.preview.example/' })).isError)
+      assert.equal(await preview(), 'https://pr-1.preview.example/')
+      assert.match((await s.call(c, 'get_feedback', { itemId: id })).text, /Preview: https:\/\/pr-1\.preview\.example\//)
+      for (const url of ['http://x.example', 'javascript:alert(1)', 'not a url', `https://x.example/${'a'.repeat(2048)}`]) {
+        assert.equal((await s.call(c, 'set_preview_url', { itemId: id, url })).isError, true, url)
+      }
+      assert.equal(await preview(), 'https://pr-1.preview.example/')
+      assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: '' })).isError)
+      assert.equal(await preview(), null)
+      await c.close()
+    })
+
+    it('refuses to set approved through set_feedback_status', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient()
+      const res = await s.call(c, 'set_feedback_status', { itemId: id, status: 'approved' })
+      assert.equal(res.isError, true)
+      const row = await s.t.db.selectFrom('feedback_items').select(['status', 'approved_by']).where('id', '=', id).executeTakeFirstOrThrow()
+      assert.equal(row.status, 'new')
+      assert.equal(row.approved_by, null)
+      await c.close()
+    })
+
+    it('shows approval in the digest and the human-approved item in the feed', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const { createFeedbackRepo } = await import('../feedback/repo.ts')
+      assert.equal(await createFeedbackRepo(s.t.db).approve('p1', id, s.userRow.id), 'ok')
+      const digest = await s.call(c, 'get_feedback', { itemId: id })
+      assert.match(digest.text, /Approved by .* on \d{4}-\d\d-\d\d \d\d:\d\d UTC/)
+      const feed = await s.call(c, 'list_changes', { projectId: 'p1' })
+      assert.match(feed.text, /approved/)
+      assert.equal((feed.r.structuredContent as { entries: { approved: boolean }[] }).entries[0]?.approved, true)
+      // Agent activity withdraws it.
+      await s.call(c, 'add_comment', { itemId: id, body: 'changed it' })
+      assert.doesNotMatch((await s.call(c, 'get_feedback', { itemId: id })).text, /Approved by/)
+      await c.close()
+    })
+
+    it('omits earlier comments beyond the last 50 in the digest', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      for (let i = 0; i < 80; i++) {
+        await s.t.db
+          .insertInto('feedback_comments')
+          .values({ id: `c${String(i).padStart(3, '0')}`, item_id: id, author_kind: 'user', author_user_id: s.userRow.id, author_label: 'Ada', body: `Comment number ${i}`, created_at: 1_000 + i })
+          .execute()
+      }
+      const text = (await s.call(c, 'get_feedback', { itemId: id })).text
+      assert.match(text, /\(30 earlier comments omitted\)/)
+      assert.ok(text.includes('Comment number 79'))
+      assert.ok(text.includes('Comment number 30'))
+      assert.ok(!text.includes('Comment number 29\n'))
+      await c.close()
+    })
+
+    it('lists changes oldest first, paging through ties without gaps', async () => {
+      const s = await setup()
+      await s.bulk(120)
+      const rows = await s.t.db.selectFrom('feedback_items').select(['id']).orderBy('id').execute()
+      // Four items share each activity time.
+      for (const [i, r] of rows.entries()) await s.t.db.updateTable('feedback_items').set({ updated_at: 5_000 + Math.floor(i / 4) }).where('id', '=', r.id).execute()
+      const { c } = await s.connectClient()
+      const seen: { id: string; updatedAt: number }[] = []
+      let cursor: string | undefined
+      let pages = 0
+      do {
+        const res = await s.call(c, 'list_changes', { projectId: 'p1', since: 5_000, ...(cursor ? { cursor } : {}) , limit: 50 })
+        assert.ok(!res.isError, res.text)
+        const sc = res.r.structuredContent as { entries: { id: string; updatedAt: number }[]; nextCursor: string | null }
+        seen.push(...sc.entries)
+        cursor = sc.nextCursor ?? undefined
+        pages++
+      } while (cursor)
+      // since is exclusive: the first group (updated_at 5000, 4 items) is skipped.
+      assert.equal(pages, 3)
+      assert.equal(seen.length, 116)
+      assert.equal(new Set(seen.map((e) => e.id)).size, 116)
+      const sorted = [...seen].sort((a, b) => a.updatedAt - b.updatedAt || (a.id < b.id ? -1 : 1))
+      assert.deepEqual(seen, sorted)
+      assert.equal((await s.call(c, 'list_changes', { projectId: 'p1', cursor: 'garbage' })).isError, true)
+      await c.close()
+    })
+
+    it('reports the latest comment author in the change feed', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      await s.t.db
+        .insertInto('feedback_comments')
+        .values({ id: 'h1', item_id: id, author_kind: 'user', author_user_id: s.userRow.id, author_label: 'Ada', body: 'hi', created_at: 4_242 })
+        .execute()
+      await s.t.db.updateTable('feedback_items').set({ updated_at: 4_242 }).where('id', '=', id).execute()
+      const res = await s.call(c, 'list_changes', { projectId: 'p1', since: 4_000 })
+      const entry = (res.r.structuredContent as { entries: { id: string; latestComment: { authorKind: string; createdAt: number } }[] }).entries[0]
+      assert.equal(entry?.id, id)
+      assert.deepEqual(entry?.latestComment, { authorKind: 'user', createdAt: 4_242 })
+      await c.close()
+    })
+
+    it('requires read access for list_changes', async () => {
+      const s = await setup()
+      const { c } = await s.connectClient('feedback.write')
+      assert.equal((await s.call(c, 'list_changes', { projectId: 'p1' })).isError, true)
       await c.close()
     })
   })

@@ -13,6 +13,7 @@ import { loadConfig } from './config.ts'
 import { migrateToLatest } from './db/migrate.ts'
 import { createKysely, openDatabase } from './db/node-sqlite-adapter.ts'
 import type { DB } from './db/schema.ts'
+import { cleanupAttachments } from './feedback/cleanup.ts'
 import { cleanupOauth } from './oauth/cleanup.ts'
 import { createCaptureRenderer } from './render/renderer.ts'
 import { createShutdown } from './shutdown.ts'
@@ -26,6 +27,9 @@ const runOauthCleanup = () => cleanupOauth(db).catch((error) => console.error('O
 await runOauthCleanup()
 setInterval(runOauthCleanup, 60 * 60 * 1000).unref()
 const blobs = createFsBlobStore(join(config.dataDir, 'blobs'))
+const runAttachmentCleanup = () => cleanupAttachments(db, blobs).catch((error) => console.error('Attachment cleanup failed', error))
+await runAttachmentCleanup()
+setInterval(runAttachmentCleanup, 60 * 60 * 1000).unref()
 
 const oidc = createOidcProvider({
   issuer: config.oidcIssuer,

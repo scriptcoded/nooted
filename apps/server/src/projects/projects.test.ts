@@ -224,8 +224,22 @@ describe('projects', () => {
       .values({ id: 'i1', project_id: shop.id, client_report_id: 'c1', reporter_id: devId, note: 'n', url: 'https://a.com', captured_at: 1, blob_key: blobKey, created_at: 1 })
       .execute()
 
+    await t.db
+      .insertInto('feedback_comments')
+      .values({ id: 'cm1', item_id: 'i1', author_kind: 'user', author_user_id: devId, author_label: 'A', body: 'hi', created_at: 1 })
+      .execute()
+    const attKey = 'attachments/i1/a1'
+    await t.blobs.put(attKey, new Uint8Array([3]))
+    await t.db
+      .insertInto('comment_attachments')
+      .values({ id: 'a1', item_id: 'i1', grant_id: 'g1', comment_id: 'cm1', blob_key: attKey, content_type: 'image/png', size: 1, created_at: 1 })
+      .execute()
+
     assert.equal((await call(t, 'DELETE', `/${shop.id}`, admin)).status, 204)
     assert.equal((await call(t, 'GET', `/${shop.id}`, admin)).status, 404)
+    assert.equal((await t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+    assert.equal((await t.db.selectFrom('comment_attachments').selectAll().execute()).length, 0)
+    assert.equal(await t.blobs.get(attKey), null)
     assert.equal((await t.db.selectFrom('feedback_items').selectAll().execute()).length, 0)
     assert.deepEqual((await t.db.selectFrom('upload_tokens').select('id').execute()).map((x) => x.id), ['tok-blog'])
     assert.equal((await t.db.selectFrom('project_origins').selectAll().execute()).length, 0)

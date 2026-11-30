@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import type { AppDeps } from '../app.ts'
 import { createReportStore } from '../feedback/report-store.ts'
@@ -8,6 +9,8 @@ import { authenticateBearer, bearerChallenge } from '../oauth/bearer.ts'
 import { registerTools } from './tools.ts'
 
 const VERSION = '0.1.0'
+// Room for a 2 MB image as base64 (about 2.7 MB) plus the JSON around it.
+export const MCP_BODY_LIMIT = 4 * 1024 * 1024
 
 // Stateless Streamable HTTP: a fresh server and transport per request, plain JSON responses.
 export function createMcpRoutes(deps: AppDeps) {
@@ -22,6 +25,10 @@ export function createMcpRoutes(deps: AppDeps) {
         exposeHeaders: ['WWW-Authenticate', 'mcp-session-id'],
         credentials: false,
       }),
+    )
+    .use(
+      '/mcp',
+      bodyLimit({ maxSize: MCP_BODY_LIMIT, onError: (c) => c.json({ error: 'payload_too_large' }, 413) }),
     )
     .all('/mcp', async (c) => {
       const auth = await authenticateBearer({ config: deps.config, db: deps.db, oauth: deps.oauth }, c.req.raw)

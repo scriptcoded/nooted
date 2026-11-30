@@ -11,7 +11,7 @@ describe('discovery', () => {
       assert.deepEqual(await res.json(), {
         resource: `${ORIGIN}/mcp`,
         authorization_servers: [ORIGIN],
-        scopes_supported: ['feedback.read', 'feedback.write'],
+        scopes_supported: ['feedback.read', 'feedback.write', 'feedback.collaborate'],
         bearer_methods_supported: ['header'],
       })
     }
@@ -31,7 +31,7 @@ describe('discovery', () => {
     assert.deepEqual(body.grant_types_supported, ['authorization_code', 'refresh_token'])
     assert.deepEqual(body.code_challenge_methods_supported, ['S256'])
     assert.deepEqual(body.token_endpoint_auth_methods_supported, ['none'])
-    assert.deepEqual(body.scopes_supported, ['feedback.read', 'feedback.write'])
+    assert.deepEqual(body.scopes_supported, ['feedback.read', 'feedback.write', 'feedback.collaborate'])
   })
 
   it('allows cross-origin access to discovery, token, register and revoke, but not authorize or the console API', async () => {

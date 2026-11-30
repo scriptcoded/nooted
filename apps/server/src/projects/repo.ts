@@ -78,8 +78,10 @@ export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
 
     async remove(id: string) {
       // FK cascades remove origins, members, tokens and items.
+      const items = await db.selectFrom('feedback_items').select('id').where('project_id', '=', id).execute()
       await db.deleteFrom('projects').where('id', '=', id).execute()
       await blobs.deletePrefix(`projects/${id}/`)
+      for (const item of items) await blobs.deletePrefix(`attachments/${item.id}/`)
     },
 
     async addOrigin(id: string, origin: string) {

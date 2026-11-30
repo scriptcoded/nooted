@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Kysely } from 'kysely'
 import { isFeedbackStatus } from '@nooted/shared/status'
 import type { FeedbackStatus } from '@nooted/shared/status'
@@ -12,23 +13,357 @@ export type FeedbackListItem = {
   capturedAt: number
   release: string | null
   captureCount: number
+  updatedAt: number
+  previewUrl: string | null
+  approvedBy: string | null
+  approvedAt: number | null
   reporter: { id: string; name: string; email: string }
 }
 
 export type FeedbackItemRecord = FeedbackListItem & { blobKey: string }
 
-export function createFeedbackRepo(db: Kysely<DB>) {
+export type CommentAuthor =
+  | { kind: 'user'; userId: string; label: string }
+  | { kind: 'agent'; userId: string; label: string; grantId?: string }
+
+export type FeedbackComment = {
+  id: string
+  itemId: string
+  authorKind: string
+  authorUserId: string
+  authorLabel: string
+  body: string
+  createdAt: number
+}
+
+export type CommentAttachment = {
+  id: string
+  itemId: string
+  grantId: string
+  commentId: string | null
+  blobKey: string
+  contentType: string
+  size: number
+  createdAt: number
+}
+
+export type ChangeEntry = {
+  id: string
+  status: string
+  updatedAt: number
+  approved: boolean
+  previewUrl: string | null
+  latestComment: { authorKind: string; createdAt: number } | null
+}
+
+export type ApproveResult = 'ok' | 'not_found' | 'invalid_status'
+
+const ITEM_COLUMNS = [
+  'feedback_items.id',
+  'feedback_items.note',
+  'feedback_items.url',
+  'feedback_items.status',
+  'feedback_items.created_at',
+  'feedback_items.captured_at',
+  'feedback_items.release',
+  'feedback_items.capture_count',
+  'feedback_items.updated_at',
+  'feedback_items.preview_url',
+  'feedback_items.approved_by',
+  'feedback_items.approved_at',
+  'users.id as reporter_id',
+  'users.name as reporter_name',
+  'users.email as reporter_email',
+] as const
+
+type ItemRow = {
+  id: string
+  note: string
+  url: string
+  status: string
+  created_at: number
+  captured_at: number
+  release: string | null
+  capture_count: number
+  updated_at: number
+  preview_url: string | null
+  approved_by: string | null
+  approved_at: number | null
+  reporter_id: string
+  reporter_name: string
+  reporter_email: string
+}
+
+function toListItem(r: ItemRow): FeedbackListItem {
   return {
-    /** Returns false when the item is not in the project. Throws on an invalid status. */
+    id: r.id,
+    note: r.note,
+    url: r.url,
+    status: r.status,
+    createdAt: r.created_at,
+    capturedAt: r.captured_at,
+    release: r.release,
+    captureCount: r.capture_count,
+    updatedAt: r.updated_at,
+    previewUrl: r.preview_url,
+    approvedBy: r.approved_by,
+    approvedAt: r.approved_at,
+    reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email },
+  }
+}
+
+type AttachmentRow = {
+  id: string
+  item_id: string
+  grant_id: string
+  comment_id: string | null
+  blob_key: string
+  content_type: string
+  size: number
+  created_at: number
+}
+
+const toAttachment = (r: AttachmentRow): CommentAttachment => ({
+  id: r.id,
+  itemId: r.item_id,
+  grantId: r.grant_id,
+  commentId: r.comment_id,
+  blobKey: r.blob_key,
+  contentType: r.content_type,
+  size: r.size,
+  createdAt: r.created_at,
+})
+
+/** `now` is injectable so tests can pin the clock. */
+export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } = {}) {
+  const now = opts.now ?? Date.now
+
+  // An agent changed the work: any approval no longer applies. Runs inside the caller's transaction.
+  const withdrawApproval = (trx: Kysely<DB>, projectId: string, itemId: string) =>
+    trx
+      .updateTable('feedback_items')
+      .set({ status: 'in_progress', approved_by: null, approved_at: null })
+      .where('project_id', '=', projectId)
+      .where('id', '=', itemId)
+      .where('status', '=', 'approved')
+      .execute()
+
+  const touch = (trx: Kysely<DB>, projectId: string, itemId: string) =>
+    trx.updateTable('feedback_items').set({ updated_at: now() }).where('project_id', '=', projectId).where('id', '=', itemId).executeTakeFirst()
+
+  return {
+    /**
+     * Returns false when the item is not in the project. Throws on an invalid status, and on `approved`,
+     * which only `approve` may set. Leaving `approved` clears the approval record.
+     */
     async setStatus(projectId: string, itemId: string, status: FeedbackStatus): Promise<boolean> {
       if (!isFeedbackStatus(status)) throw new Error(`Invalid feedback status: ${String(status)}`)
+      if (status === 'approved') throw new Error('Status approved can only be set by approving')
       const res = await db
         .updateTable('feedback_items')
-        .set({ status })
+        .set({ status, updated_at: now(), approved_by: null, approved_at: null })
         .where('project_id', '=', projectId)
         .where('id', '=', itemId)
         .executeTakeFirst()
       return Number(res.numUpdatedRows) > 0
+    },
+
+    /** Human approval. Only new and in-progress items can be approved. */
+    async approve(projectId: string, itemId: string, userId: string): Promise<ApproveResult> {
+      const t = now()
+      const res = await db
+        .updateTable('feedback_items')
+        .set({ status: 'approved', approved_by: userId, approved_at: t, updated_at: t })
+        .where('project_id', '=', projectId)
+        .where('id', '=', itemId)
+        .where('status', 'in', ['new', 'in_progress'])
+        .executeTakeFirst()
+      if (Number(res.numUpdatedRows) > 0) return 'ok'
+      const exists = await db.selectFrom('feedback_items').select('id').where('project_id', '=', projectId).where('id', '=', itemId).executeTakeFirst()
+      return exists ? 'invalid_status' : 'not_found'
+    },
+
+    /**
+     * Adds a comment. Returns null when the item is not in the project. An agent comment withdraws approval
+     * in the same transaction; a user comment does not. Agent attachment ids are linked to the comment and must
+     * all be unreferenced rows of this item (and of `grantId`, when given), otherwise nothing is written and it throws.
+     */
+    async addComment(
+      projectId: string,
+      itemId: string,
+      author: CommentAuthor,
+      body: string,
+      attachmentIds: string[] = [],
+    ): Promise<FeedbackComment | null> {
+      if (attachmentIds.length > 0 && author.kind !== 'agent') throw new Error('Only agent comments carry attachments')
+      return db.transaction().execute(async (trx) => {
+        const comment: FeedbackComment = {
+          id: randomUUID(),
+          itemId,
+          authorKind: author.kind,
+          authorUserId: author.userId,
+          authorLabel: author.label,
+          body,
+          createdAt: now(),
+        }
+        const bumped = await touch(trx, projectId, itemId)
+        if (Number(bumped.numUpdatedRows) === 0) return null
+        await trx
+          .insertInto('feedback_comments')
+          .values({
+            id: comment.id,
+            item_id: itemId,
+            author_kind: comment.authorKind,
+            author_user_id: comment.authorUserId,
+            author_label: comment.authorLabel,
+            body,
+            created_at: comment.createdAt,
+          })
+          .execute()
+        if (attachmentIds.length > 0) {
+          let q = trx
+            .updateTable('comment_attachments')
+            .set({ comment_id: comment.id })
+            .where('id', 'in', attachmentIds)
+            .where('item_id', '=', itemId)
+            .where('comment_id', 'is', null)
+          if (author.kind === 'agent' && author.grantId) q = q.where('grant_id', '=', author.grantId)
+          const res = await q.executeTakeFirst()
+          if (Number(res.numUpdatedRows) !== new Set(attachmentIds).size) throw new Error('Unknown or already used attachment')
+        }
+        if (author.kind === 'agent') await withdrawApproval(trx, projectId, itemId)
+        return comment
+      })
+    },
+
+    /** Oldest first. */
+    async listComments(itemId: string): Promise<FeedbackComment[]> {
+      const rows = await db
+        .selectFrom('feedback_comments')
+        .selectAll()
+        .where('item_id', '=', itemId)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute()
+      return rows.map((r) => ({
+        id: r.id,
+        itemId: r.item_id,
+        authorKind: r.author_kind,
+        authorUserId: r.author_user_id,
+        authorLabel: r.author_label,
+        body: r.body,
+        createdAt: r.created_at,
+      }))
+    },
+
+    /** Records an uploaded blob, not yet referenced by a comment. Does not bump the item (nothing visible changed). */
+    async createAttachment(a: { id?: string; itemId: string; grantId: string; blobKey: string; contentType: string; size: number }): Promise<CommentAttachment> {
+      const row: CommentAttachment = { commentId: null, createdAt: now(), ...a, id: a.id ?? randomUUID() }
+      await db
+        .insertInto('comment_attachments')
+        .values({
+          id: row.id,
+          item_id: row.itemId,
+          grant_id: row.grantId,
+          comment_id: null,
+          blob_key: row.blobKey,
+          content_type: row.contentType,
+          size: row.size,
+          created_at: row.createdAt,
+        })
+        .execute()
+      return row
+    },
+
+    async getAttachment(itemId: string, attachmentId: string): Promise<CommentAttachment | null> {
+      const r = await db.selectFrom('comment_attachments').selectAll().where('item_id', '=', itemId).where('id', '=', attachmentId).executeTakeFirst()
+      return r ? toAttachment(r) : null
+    },
+
+    /** Attachments referenced by comments, oldest first. */
+    async listAttachments(itemId: string): Promise<CommentAttachment[]> {
+      const rows = await db
+        .selectFrom('comment_attachments')
+        .selectAll()
+        .where('item_id', '=', itemId)
+        .where('comment_id', 'is not', null)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute()
+      return rows.map(toAttachment)
+    },
+
+    /** Links unreferenced attachments of the item to a comment. Returns how many were linked. */
+    async markReferenced(itemId: string, commentId: string, attachmentIds: string[]): Promise<number> {
+      if (attachmentIds.length === 0) return 0
+      const res = await db
+        .updateTable('comment_attachments')
+        .set({ comment_id: commentId })
+        .where('id', 'in', attachmentIds)
+        .where('item_id', '=', itemId)
+        .where('comment_id', 'is', null)
+        .executeTakeFirst()
+      return Number(res.numUpdatedRows)
+    },
+
+    /** Agent mutation: sets or clears (null) the preview URL. Withdraws approval. Returns false when not in the project. */
+    async setPreviewUrl(projectId: string, itemId: string, previewUrl: string | null): Promise<boolean> {
+      return db.transaction().execute(async (trx) => {
+        const res = await trx
+          .updateTable('feedback_items')
+          .set({ preview_url: previewUrl, updated_at: now() })
+          .where('project_id', '=', projectId)
+          .where('id', '=', itemId)
+          .executeTakeFirst()
+        if (Number(res.numUpdatedRows) === 0) return false
+        await withdrawApproval(trx, projectId, itemId)
+        return true
+      })
+    },
+
+    /** Activity feed: items with updated_at > since, ordered (updated_at, id) ascending, keyset-paged. */
+    async listChanges(
+      projectId: string,
+      opts: { since: number; limit: number; after?: { updatedAt: number; id: string } },
+    ): Promise<{ entries: ChangeEntry[]; hasMore: boolean }> {
+      let q = db
+        .selectFrom('feedback_items')
+        .select(['id', 'status', 'updated_at', 'preview_url'])
+        .where('project_id', '=', projectId)
+        .where('updated_at', '>', opts.since)
+      const after = opts.after
+      if (after) {
+        q = q.where((eb) =>
+          eb.or([
+            eb('updated_at', '>', after.updatedAt),
+            eb.and([eb('updated_at', '=', after.updatedAt), eb('id', '>', after.id)]),
+          ]),
+        )
+      }
+      const rows = await q.orderBy('updated_at', 'asc').orderBy('id', 'asc').limit(opts.limit + 1).execute()
+      const page = rows.slice(0, opts.limit)
+      const latest = new Map<string, { authorKind: string; createdAt: number }>()
+      if (page.length > 0) {
+        const comments = await db
+          .selectFrom('feedback_comments')
+          .select(['item_id', 'author_kind', 'created_at', 'id'])
+          .where('item_id', 'in', page.map((r) => r.id))
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute()
+        for (const c of comments) latest.set(c.item_id, { authorKind: c.author_kind, createdAt: c.created_at })
+      }
+      return {
+        hasMore: rows.length > opts.limit,
+        entries: page.map((r) => ({
+          id: r.id,
+          status: r.status,
+          updatedAt: r.updated_at,
+          approved: r.status === 'approved',
+          previewUrl: r.preview_url,
+          latestComment: latest.get(r.id) ?? null,
+        })),
+      }
     },
 
     async findByClientReportId(projectId: string, clientReportId: string): Promise<string | null> {
@@ -49,19 +384,7 @@ export function createFeedbackRepo(db: Kysely<DB>) {
       let q = db
         .selectFrom('feedback_items')
         .innerJoin('users', 'users.id', 'feedback_items.reporter_id')
-        .select([
-          'feedback_items.id',
-          'feedback_items.note',
-          'feedback_items.url',
-          'feedback_items.status',
-          'feedback_items.created_at',
-          'feedback_items.captured_at',
-          'feedback_items.release',
-          'feedback_items.capture_count',
-          'users.id as reporter_id',
-          'users.name as reporter_name',
-          'users.email as reporter_email',
-        ])
+        .select([...ITEM_COLUMNS])
         .where('feedback_items.project_id', '=', projectId)
       if (opts.status) q = q.where('feedback_items.status', '=', opts.status)
       const after = opts.after
@@ -80,17 +403,7 @@ export function createFeedbackRepo(db: Kysely<DB>) {
         .execute()
       return {
         hasMore: rows.length > opts.limit,
-        items: rows.slice(0, opts.limit).map((r) => ({
-          id: r.id,
-          note: r.note,
-          url: r.url,
-          status: r.status,
-          createdAt: r.created_at,
-          capturedAt: r.captured_at,
-          release: r.release,
-          captureCount: r.capture_count,
-          reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email },
-        })),
+        items: rows.slice(0, opts.limit).map(toListItem),
       }
     },
 
@@ -105,34 +418,12 @@ export function createFeedbackRepo(db: Kysely<DB>) {
       const rows = await db
         .selectFrom('feedback_items')
         .innerJoin('users', 'users.id', 'feedback_items.reporter_id')
-        .select([
-          'feedback_items.id',
-          'feedback_items.note',
-          'feedback_items.url',
-          'feedback_items.status',
-          'feedback_items.created_at',
-          'feedback_items.captured_at',
-          'feedback_items.release',
-          'feedback_items.capture_count',
-          'users.id as reporter_id',
-          'users.name as reporter_name',
-          'users.email as reporter_email',
-        ])
+        .select([...ITEM_COLUMNS])
         .where('feedback_items.project_id', '=', projectId)
         .orderBy('feedback_items.created_at', 'desc')
         .orderBy('feedback_items.id', 'desc')
         .execute()
-      return rows.map((r) => ({
-        id: r.id,
-        note: r.note,
-        url: r.url,
-        status: r.status,
-        createdAt: r.created_at,
-        capturedAt: r.captured_at,
-        release: r.release,
-        captureCount: r.capture_count,
-        reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email },
-      }))
+      return rows.map(toListItem)
     },
 
     // Internal: includes blob_key, which must never reach a response.
@@ -140,36 +431,12 @@ export function createFeedbackRepo(db: Kysely<DB>) {
       const r = await db
         .selectFrom('feedback_items')
         .innerJoin('users', 'users.id', 'feedback_items.reporter_id')
-        .select([
-          'feedback_items.id',
-          'feedback_items.note',
-          'feedback_items.url',
-          'feedback_items.status',
-          'feedback_items.created_at',
-          'feedback_items.captured_at',
-          'feedback_items.release',
-          'feedback_items.capture_count',
-          'feedback_items.blob_key',
-          'users.id as reporter_id',
-          'users.name as reporter_name',
-          'users.email as reporter_email',
-        ])
+        .select([...ITEM_COLUMNS, 'feedback_items.blob_key'])
         .where('feedback_items.project_id', '=', projectId)
         .where('feedback_items.id', '=', itemId)
         .executeTakeFirst()
       if (!r) return null
-      return {
-        id: r.id,
-        note: r.note,
-        url: r.url,
-        status: r.status,
-        createdAt: r.created_at,
-        capturedAt: r.captured_at,
-        release: r.release,
-        captureCount: r.capture_count,
-        reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email },
-        blobKey: r.blob_key,
-      }
+      return { ...toListItem(r), blobKey: r.blob_key }
     },
   }
 }

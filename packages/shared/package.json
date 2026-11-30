@@ -7,6 +7,7 @@
     "./frame": "./src/frame.ts",
     "./seek": "./src/seek.ts",
     "./note": "./src/note.ts",
+    "./comment": "./src/comment.ts",
     "./status": "./src/status.ts",
     "./ua": "./src/ua.ts"
   },

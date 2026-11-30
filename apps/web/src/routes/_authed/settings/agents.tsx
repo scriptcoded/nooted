@@ -39,7 +39,10 @@ type Grant = { id: string; clientName: string; scopes: string[]; createdAt: numb
 const wide = { xs: 'none', md: 'table-cell' }
 
 function accessLabel(scopes: string[]) {
-  return scopes.includes('feedback.write') ? 'Read and update status' : 'Read'
+  const base = scopes.includes('feedback.write') ? 'Read and update status' : 'Read'
+  return scopes.includes('feedback.collaborate')
+    ? `${base}, comment and attach images and previews as you (cannot approve or release)`
+    : base
 }
 
 function AgentsPage() {

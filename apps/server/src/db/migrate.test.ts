@@ -5,6 +5,8 @@ import { Migrator } from 'kysely/migration'
 import { migrateToLatest } from './migrate.ts'
 import * as m001 from './migrations/001_init.ts'
 import * as m002 from './migrations/002_capture_count.ts'
+import * as m003 from './migrations/003_oauth.ts'
+import * as m004 from './migrations/004_oauth_token_binding.ts'
 import { createKysely, openDatabase } from './node-sqlite-adapter.ts'
 import type { DB } from './schema.ts'
 
@@ -22,9 +24,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 4)
+    assert.equal(executed.length, 5)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 4)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 5)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -175,5 +177,51 @@ describe('migrations', () => {
     for (const table of ['oauth_requests', 'oauth_grants', 'oauth_codes', 'oauth_tokens'] as const) {
       assert.equal((await db.selectFrom(table).selectAll().execute()).length, 0, table)
     }
+  })
+
+  it('005 backfills updated_at from created_at and creates the collaboration tables', async () => {
+    const first = new Migrator({
+      db,
+      provider: { getMigrations: async () => ({ '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004 }) },
+    })
+    assert.equal((await first.migrateToLatest()).error, undefined)
+    const now = Date.now()
+    await db
+      .insertInto('users')
+      .values({ id: 'u1', issuer: 'i', subject: 's', email: 'a@example.com', email_verified: 1, name: 'A', created_at: now })
+      .execute()
+    await db.insertInto('projects').values({ id: 'p1', name: 'P', public_key: 'pk_1', retention_days: 90, created_at: now }).execute()
+    await db
+      .insertInto('feedback_items')
+      .values({
+        id: 'f1', project_id: 'p1', client_report_id: 'c1', reporter_id: 'u1', note: 'n', url: 'https://x',
+        captured_at: now, release: null, blob_key: 'k', created_at: 1234,
+      })
+      .execute()
+    await migrateToLatest(db)
+    const item = await db.selectFrom('feedback_items').selectAll().executeTakeFirstOrThrow()
+    assert.equal(item.updated_at, 1234)
+    assert.equal(item.preview_url, null)
+    assert.equal(item.approved_by, null)
+    assert.equal(item.approved_at, null)
+
+    await db
+      .insertInto('feedback_comments')
+      .values({ id: 'm1', item_id: 'f1', author_kind: 'user', author_user_id: 'u1', author_label: 'A', body: 'hi', created_at: now })
+      .execute()
+    await db
+      .insertInto('comment_attachments')
+      .values({ id: 'a1', item_id: 'f1', grant_id: 'g', comment_id: null, blob_key: 'k', content_type: 'image/png', size: 1, created_at: now })
+      .execute()
+    await db.deleteFrom('feedback_items').execute()
+    for (const table of ['feedback_comments', 'comment_attachments'] as const) {
+      assert.equal((await db.selectFrom(table).selectAll().execute()).length, 0, table)
+    }
+  })
+
+  it('creates the collaboration tables on a fresh database', async () => {
+    await migrateToLatest(db)
+    assert.deepEqual(await db.selectFrom('feedback_comments').selectAll().execute(), [])
+    assert.deepEqual(await db.selectFrom('comment_attachments').selectAll().execute(), [])
   })
 })

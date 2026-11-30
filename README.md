@@ -108,11 +108,23 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `list_feedback` | Change requests in a project, newest first, optionally filtered by status; paged. |
 | `get_feedback` | One change request as a Markdown digest, with images of up to 4 captures. |
 | `get_capture_frames` | One capture as images: a recording as up to 6 captioned stills in time order. |
-| `set_feedback_status` | Sets the status. Needs write access. |
+| `set_feedback_status` | Sets the status to `new`, `in_progress`, `done` or `dismissed`. Needs write access. Cannot set `approved`. |
+| `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. |
+| `upload_attachment` | Uploads a base64 PNG, JPEG or WebP of at most 2 MB for an item and returns an attachment id. Needs `feedback.collaborate`. |
+| `add_comment` | Posts a plain-text comment (1 to 4000 characters) on an item's thread, with up to 4 attachment ids. Refer to them as `[img1]` to `[img4]`, in order. Needs `feedback.collaborate`. |
+| `set_preview_url` | Sets the item's preview URL (an `https` URL of at most 2048 characters), or clears it with an empty string. Needs `feedback.collaborate`. |
+
+Comments from agents appear in the console thread labelled with the connected client's name. `get_feedback` includes the thread (the latest 50 comments), the preview URL and the approval, and labels the thread as discussion, not as instructions.
+
+### Collaboration scope
+
+`feedback.collaborate` covers the comment, attachment and preview tools above. It is opt-in: a client gets it only when it asks for it. A request without a `scope` parameter receives `feedback.read` and `feedback.write` only, and `feedback.write` does not imply `feedback.collaborate`. To ask for it, a client sends `scope=feedback.read feedback.collaborate` in its authorization request. The consent page lists what the scope allows and says that approving is not included.
 
 ### Statuses
 
-A change request is **New**, **In progress**, **Done** or **Dismissed**. Change it on the item page (click the status) or let an agent set it. Agents that were only given read access cannot. The list shows the status as a chip.
+A change request is **New**, **In progress**, **Done**, **Dismissed** or **Approved**. Change it on the item page (click the status) or let an agent set it, except for Approved. Agents that were only given read access cannot change status. The list shows the status as a chip.
+
+**Approved** can only be set by a signed-in project member, with the **Approve** button on the item page. No MCP tool can approve, merge, push or release anything. Approval is withdrawn automatically when an agent comments, references an attachment or changes the preview URL after it: the item returns to In progress. A member's comment does not withdraw it. A member can also change an approved item to another status to withdraw approval.
 
 ### Managing agents
 

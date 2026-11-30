@@ -70,6 +70,31 @@ export interface FeedbackItemsTable {
   blob_key: string
   capture_count: Generated<number>
   created_at: number
+  updated_at: Generated<number> // activity clock; the migration backfills it from created_at, ingest sets it explicitly
+  preview_url: string | null
+  approved_by: string | null // user id; no FK so deleting a user does not touch the record
+  approved_at: number | null
+}
+
+export interface FeedbackCommentsTable {
+  id: string
+  item_id: string
+  author_kind: string // 'user' | 'agent'
+  author_user_id: string // the human, or the human who granted the agent
+  author_label: string // display name, or the OAuth client name for agents
+  body: string
+  created_at: number
+}
+
+export interface CommentAttachmentsTable {
+  id: string
+  item_id: string
+  grant_id: string
+  comment_id: string | null // set when a comment references it
+  blob_key: string
+  content_type: string
+  size: number
+  created_at: number
 }
 
 // OAuth (MCP access). Secrets (codes, tokens) are stored only as SHA-256 hashes.
@@ -145,6 +170,8 @@ export interface DB {
   project_members: ProjectMembersTable
   upload_tokens: UploadTokensTable
   feedback_items: FeedbackItemsTable
+  feedback_comments: FeedbackCommentsTable
+  comment_attachments: CommentAttachmentsTable
   oauth_clients: OauthClientsTable
   oauth_requests: OauthRequestsTable
   oauth_grants: OauthGrantsTable

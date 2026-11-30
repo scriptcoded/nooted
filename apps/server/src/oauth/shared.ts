@@ -6,7 +6,9 @@ import type { Kysely } from 'kysely'
 import type { Config } from '../config.ts'
 import type { DB } from '../db/schema.ts'
 
-export const SCOPES = ['feedback.read', 'feedback.write'] as const
+export const SCOPES = ['feedback.read', 'feedback.write', 'feedback.collaborate'] as const
+// Granted when a client does not ask for specific scopes; collaborate is opt-in.
+export const DEFAULT_SCOPES = ['feedback.read', 'feedback.write'] as const
 export const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
 export const CODE_TTL_MS = 60 * 1000

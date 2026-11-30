@@ -303,7 +303,7 @@ describe('GET /api/projects/:id/feedback', () => {
     assert.equal(items[0]?.release, 'v1.2.3')
     assert.equal(items[0]?.capturedAt, 1_700_000_000_000)
     assert.deepEqual(items[0]?.reporter, { id: (items[0]?.reporter as { id: string }).id, name: 'Dev', email: 'dev@example.com' })
-    assert.deepEqual(Object.keys(items[0] ?? {}).sort(), ['captureCount', 'capturedAt', 'createdAt', 'id', 'note', 'release', 'reporter', 'status', 'url'])
+    assert.deepEqual(Object.keys(items[0] ?? {}).sort(), ['approvedAt', 'approvedBy', 'captureCount', 'capturedAt', 'createdAt', 'id', 'note', 'previewUrl', 'release', 'reporter', 'status', 'updatedAt', 'url'])
   })
 
   it('returns 404 for a non-member and 401 without a session', async () => {

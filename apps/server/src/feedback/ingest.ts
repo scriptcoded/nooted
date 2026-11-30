@@ -61,6 +61,7 @@ export async function ingestReport(
   const id = randomUUID()
   const blobKey = `projects/${upload.projectId}/reports/${id}.json.gz`
   await deps.blobs.put(blobKey, compressed)
+  const createdAt = Date.now()
   try {
     await deps.db
       .insertInto('feedback_items')
@@ -75,7 +76,8 @@ export async function ingestReport(
         release: report.release ?? null,
         blob_key: blobKey,
         capture_count: report.captures.length,
-        created_at: Date.now(),
+        created_at: createdAt,
+        updated_at: createdAt,
       })
       .execute()
   } catch (error) {

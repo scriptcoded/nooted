@@ -6,6 +6,7 @@ import type { FeedbackStatus } from '@nooted/shared/status'
 export const STATUS_COLORS: Record<FeedbackStatus, NonNullable<ChipProps['color']>> = {
   new: 'info',
   in_progress: 'warning',
+  approved: 'secondary',
   done: 'success',
   dismissed: 'default',
 }

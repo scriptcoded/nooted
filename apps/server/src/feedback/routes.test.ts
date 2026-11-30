@@ -275,3 +275,111 @@ describe('feedback repo setStatus', () => {
     assert.equal(row.status, 'done')
   })
 })
+
+describe('collaboration routes', () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+  const send = (s: Awaited<ReturnType<typeof setup>>, method: string, path: string, cookie: string | null, body?: unknown, headers: Record<string, string> = {}) =>
+    s.t.app.request(`/api/projects${path}`, {
+      method,
+      headers: { ...(cookie ? { cookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  const agentComment = async (s: Awaited<ReturnType<typeof setup>>, id: string) => {
+    const repo = createFeedbackRepo(s.t.db)
+    const key = `attachments/${id}/a1`
+    await s.t.blobs.put(key, PNG)
+    const att = await repo.createAttachment({ itemId: id, grantId: 'g1', blobKey: key, contentType: 'image/png', size: PNG.length })
+    const comment = await repo.addComment('p1', id, { kind: 'agent', userId: s.userId, label: 'Agent X' }, 'see [img1]', [att.id])
+    return { att, comment: comment! }
+  }
+
+  it('lets a member post and list comments; rejects empty and oversize bodies', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const res = await send(s, 'POST', `/p1/feedback/${id}/comments`, s.member.cookie, { body: 'Which button?' })
+    assert.equal(res.status, 201)
+    const posted = (await res.json()) as { authorKind: string; authorLabel: string; body: string }
+    assert.equal(posted.authorKind, 'user')
+    assert.equal(posted.authorLabel, 'Dev')
+    for (const body of ['', '   ', 'x'.repeat(4001), 5]) {
+      assert.equal((await send(s, 'POST', `/p1/feedback/${id}/comments`, s.member.cookie, { body })).status, 400)
+    }
+    assert.equal((await send(s, 'POST', `/p1/feedback/${id}/comments`, s.member.cookie, { body: 'x'.repeat(4000) })).status, 201)
+    const list = (await (await send(s, 'GET', `/p1/feedback/${id}/comments`, s.member.cookie)).json()) as { comments: { body: string }[] }
+    assert.equal(list.comments.length, 2)
+    assert.equal(list.comments[0]!.body, 'Which button?')
+  })
+
+  it('404s for non-members and 401s without a session or with an MCP token', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const { att } = await agentComment(s, id)
+    const other = await signIn(s.t, { email: 'other@example.com', name: 'Other' })
+    assert.equal((await send(s, 'GET', `/p1/feedback/${id}/comments`, other.cookie)).status, 404)
+    assert.equal((await send(s, 'POST', `/p1/feedback/${id}/comments`, other.cookie, { body: 'hi' })).status, 404)
+    assert.equal((await send(s, 'GET', `/p1/feedback/${id}/attachments/${att.id}`, other.cookie)).status, 404)
+    assert.equal((await send(s, 'POST', `/p1/feedback/${id}/approve`, other.cookie)).status, 404)
+    assert.equal((await send(s, 'POST', `/p1/feedback/nope/comments`, s.member.cookie, { body: 'hi' })).status, 404)
+    assert.equal((await send(s, 'GET', `/p1/feedback/${id}/comments`, null)).status, 401)
+    assert.equal((await send(s, 'POST', `/p1/feedback/${id}/approve`, null, undefined, { authorization: 'Bearer mcp_token' })).status, 401)
+    assert.equal((await send(s, 'POST', `/p1/feedback/${id}/comments`, null, { body: 'hi' }, { authorization: 'Bearer mcp_token' })).status, 401)
+    const row = await s.t.db.selectFrom('feedback_items').select('status').where('id', '=', id).executeTakeFirstOrThrow()
+    assert.equal(row.status, 'new')
+  })
+
+  it('serves an attachment with the stored type and safe headers; 404 for unreferenced or foreign ones', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const id2 = await s.upload(payload())
+    const { att } = await agentComment(s, id)
+    const res = await send(s, 'GET', `/p1/feedback/${id}/attachments/${att.id}`, s.member.cookie)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('content-type'), 'image/png')
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+    assert.match(res.headers.get('cache-control') ?? '', /^private, max-age=\d+, immutable$/)
+    assert.deepEqual(new Uint8Array(await res.arrayBuffer()), PNG)
+    assert.equal((await send(s, 'GET', `/p1/feedback/${id2}/attachments/${att.id}`, s.member.cookie)).status, 404)
+    const orphan = await createFeedbackRepo(s.t.db).createAttachment({ itemId: id, grantId: 'g1', blobKey: `attachments/${id}/o`, contentType: 'image/png', size: 1 })
+    await s.t.blobs.put(orphan.blobKey, PNG)
+    assert.equal((await send(s, 'GET', `/p1/feedback/${id}/attachments/${orphan.id}`, s.member.cookie)).status, 404)
+    assert.equal((await send(s, 'GET', `/p1/feedback/${id}/attachments/nope`, s.member.cookie)).status, 404)
+  })
+
+  it('includes thread, preview and approval in the detail', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const { att, comment } = await agentComment(s, id)
+    await createFeedbackRepo(s.t.db).setPreviewUrl('p1', id, 'https://x.trycloudflare.com')
+    let body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Record<string, any>
+    assert.equal(body.approval, null)
+    assert.equal(body.previewUrl, 'https://x.trycloudflare.com')
+    assert.equal(typeof body.updatedAt, 'number')
+    assert.deepEqual(body.comments, [
+      { id: comment.id, authorKind: 'agent', authorLabel: 'Agent X', body: 'see [img1]', createdAt: comment.createdAt, attachments: [{ id: att.id, n: 1, contentType: 'image/png' }] },
+    ])
+    assert.equal((await send(s, 'POST', `/p1/feedback/${id}/approve`, s.member.cookie)).status, 200)
+    body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Record<string, any>
+    assert.equal(body.status, 'approved')
+    assert.equal(body.approval.by, 'Dev')
+    assert.equal(typeof body.approval.at, 'number')
+  })
+
+  it('approves for a member, 409 for an invalid status, rejects PATCH approved, and withdrawal clears the record', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const res = await send(s, 'POST', `/p1/feedback/${id}/approve`, s.member.cookie)
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { status: 'approved' })
+    const row = () => s.t.db.selectFrom('feedback_items').select(['status', 'approved_by', 'approved_at']).where('id', '=', id).executeTakeFirstOrThrow()
+    assert.equal((await row()).approved_by, s.userId)
+    const again = await send(s, 'POST', `/p1/feedback/${id}/approve`, s.member.cookie)
+    assert.equal(again.status, 409)
+    assert.deepEqual(await again.json(), { error: 'invalid_status' })
+    assert.equal((await send(s, 'PATCH', `/p1/feedback/${id}`, s.member.cookie, { status: 'approved' })).status, 400)
+    assert.equal((await send(s, 'PATCH', `/p1/feedback/${id}`, s.member.cookie, { status: 'in_progress' })).status, 200)
+    const after = await row()
+    assert.equal(after.status, 'in_progress')
+    assert.equal(after.approved_by, null)
+    assert.equal(after.approved_at, null)
+  })
+})

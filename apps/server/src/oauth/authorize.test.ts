@@ -153,6 +153,18 @@ describe('GET /oauth/authorize flow', () => {
     assert.equal(row.user_id, me.id)
   })
 
+  it('grants collaborate only when explicitly requested', async () => {
+    const { t, register, pkce, authorize, authorizeQuery, user } = await setup()
+    const clientId = await register()
+    const res = await authorize(
+      authorizeQuery(clientId, pkce().challenge, { scope: 'feedback.read feedback.collaborate' }),
+      user.cookie,
+    )
+    assert.equal(res.status, 302)
+    const row = await t.db.selectFrom('oauth_requests').selectAll().executeTakeFirstOrThrow()
+    assert.equal(row.scopes, 'feedback.read feedback.collaborate')
+  })
+
   it('defaults resource, honours a narrower scope, and stores no state when absent', async () => {
     const { t, register, pkce, authorize, authorizeQuery, user } = await setup()
     const clientId = await register()

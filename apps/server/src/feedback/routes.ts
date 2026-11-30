@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { REPORT_LIMITS } from '@nooted/shared'
 import type { Mark } from '@nooted/shared'
-import { FEEDBACK_STATUSES } from '@nooted/shared/status'
+import { AGENT_STATUSES } from '@nooted/shared/status'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppDeps } from '../app.ts'
@@ -24,7 +24,8 @@ type DetailCapture = {
 }
 
 // Mounted inside the projects router, which has already required a session.
-const statusBody = z.object({ status: z.enum(FEEDBACK_STATUSES) })
+const statusBody = z.object({ status: z.enum(AGENT_STATUSES) })
+const commentBody = z.object({ body: z.string().trim().min(1).max(4000) })
 
 export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createReportStore(deps)) {
   const projects = createProjectRepo(deps.db, deps.blobs)
@@ -36,11 +37,35 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
     return feedback.getForProject(projectId, itemId)
   }
 
+  async function loadThread(itemId: string) {
+    const [rows, atts] = await Promise.all([feedback.listComments(itemId), feedback.listAttachments(itemId)])
+    const byComment = new Map<string, { id: string; n: number; contentType: string }[]>()
+    for (const a of atts) {
+      const list = byComment.get(a.commentId!) ?? []
+      list.push({ id: a.id, n: list.length + 1, contentType: a.contentType })
+      byComment.set(a.commentId!, list)
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      authorKind: r.authorKind,
+      authorLabel: r.authorLabel,
+      body: r.body,
+      createdAt: r.createdAt,
+      attachments: byComment.get(r.id) ?? [],
+    }))
+  }
+
   return new Hono<AuthEnv>()
     .get('/:id/feedback/:itemId', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
       const report = await store.loadReport(item)
+      let approval: { by: string; at: number } | null = null
+      if (item.status === 'approved' && item.approvedBy !== null && item.approvedAt !== null) {
+        const u = await deps.db.selectFrom('users').select('name').where('id', '=', item.approvedBy).executeTakeFirst()
+        approval = { by: u?.name ?? 'Unknown', at: item.approvedAt }
+      }
+      const comments = await loadThread(item.id)
       const base = {
         id: item.id,
         note: item.note,
@@ -50,6 +75,10 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         capturedAt: item.capturedAt,
         release: item.release,
         reporter: item.reporter,
+        updatedAt: item.updatedAt,
+        previewUrl: item.previewUrl,
+        approval,
+        comments,
       }
       const body =
         report.kind === 'v2'
@@ -86,6 +115,37 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const { status } = c.req.valid('json')
       await feedback.setStatus(c.req.param('id'), item.id, status)
       return c.json({ status })
+    })
+    .post('/:id/feedback/:itemId/approve', async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      const result = await feedback.approve(c.req.param('id'), item.id, c.var.user.id)
+      return result === 'ok' ? c.json({ status: 'approved' as const }) : c.json({ error: result }, result === 'not_found' ? 404 : 409)
+    })
+    .get('/:id/feedback/:itemId/comments', async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      return c.json({ comments: await loadThread(item.id) })
+    })
+    .post('/:id/feedback/:itemId/comments', validate('json', commentBody), async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      const user = c.var.user
+      const comment = await feedback.addComment(c.req.param('id'), item.id, { kind: 'user', userId: user.id, label: user.name }, c.req.valid('json').body)
+      if (!comment) return c.json(notFound, 404)
+      return c.json({ id: comment.id, authorKind: comment.authorKind, authorLabel: comment.authorLabel, body: comment.body, createdAt: comment.createdAt, attachments: [] }, 201)
+    })
+    .get('/:id/feedback/:itemId/attachments/:attId', async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      const att = await feedback.getAttachment(item.id, c.req.param('attId'))
+      if (!att || att.commentId === null) return c.json(notFound, 404)
+      const bytes = await deps.blobs.get(att.blobKey)
+      if (!bytes) return c.json(notFound, 404)
+      c.header('Content-Type', att.contentType)
+      c.header('X-Content-Type-Options', 'nosniff')
+      c.header('Cache-Control', 'private, max-age=31536000, immutable')
+      return c.body(bytes as Uint8Array<ArrayBuffer>)
     })
     .get('/:id/feedback/:itemId/captures/:n/events', async (c) => {
       const n = Number(c.req.param('n'))

@@ -3,6 +3,7 @@ import type { Context } from 'hono'
 import { getSessionUser } from '../auth/middleware.ts'
 import {
   REQUEST_TTL_MS,
+  DEFAULT_SCOPES,
   SCOPES,
   nowOf,
   parseScopes,
@@ -68,7 +69,7 @@ export function createAuthorizeRoutes(deps: OauthDeps) {
     if (requestedResource !== undefined && requestedResource !== resource) {
       return fail('invalid_target', `resource must be ${resource}`)
     }
-    let scopes: string[] = [...SCOPES]
+    let scopes: string[] = [...DEFAULT_SCOPES]
     const scopeParam = q('scope')
     if (scopeParam !== undefined) {
       const parsed = parseScopes(scopeParam)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { FEEDBACK_STATUSES, STATUS_LABELS, isFeedbackStatus } from './status.ts'
+import { AGENT_STATUSES, FEEDBACK_STATUSES, STATUS_LABELS, isAgentStatus, isFeedbackStatus } from './status.ts'
 
 describe('status', () => {
   it('accepts exactly the defined statuses', () => {
@@ -10,5 +10,10 @@ describe('status', () => {
   it('has a label for each', () => {
     assert.deepEqual(Object.keys(STATUS_LABELS), [...FEEDBACK_STATUSES])
     assert.equal(STATUS_LABELS.in_progress, 'In progress')
+  })
+  it('agent statuses are all but approved', () => {
+    assert.deepEqual([...AGENT_STATUSES], FEEDBACK_STATUSES.filter((s) => s !== 'approved'))
+    assert.ok(!isAgentStatus('approved'))
+    assert.ok(isAgentStatus('done'))
   })
 })

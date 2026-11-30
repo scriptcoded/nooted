@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Alert, Menu, MenuItem, Snackbar } from '@mui/material'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { FEEDBACK_STATUSES } from '@nooted/shared/status'
-import type { FeedbackStatus } from '@nooted/shared/status'
+import { AGENT_STATUSES } from '@nooted/shared/status'
+import type { AgentStatus } from '@nooted/shared/status'
 import { api } from '../api.ts'
 import { toApiError } from '../queries.ts'
 import { StatusChip } from './StatusChip.tsx'
@@ -17,7 +17,7 @@ export function StatusSelect({ projectId, itemId, status }: { projectId: string;
   const itemKey = ['feedback', projectId, itemId]
 
   const mutation = useMutation({
-    mutationFn: async (next: FeedbackStatus) => {
+    mutationFn: async (next: AgentStatus) => {
       const res = await api.projects[':id'].feedback[':itemId'].$patch({ param: { id: projectId, itemId }, json: { status: next } })
       if (!res.ok) throw await toApiError(res)
     },
@@ -49,7 +49,7 @@ export function StatusSelect({ projectId, itemId, status }: { projectId: string;
         sx={{ alignSelf: 'flex-start' }}
       />
       <Menu anchorEl={anchor} open={anchor !== null} onClose={() => setAnchor(null)}>
-        {FEEDBACK_STATUSES.map((s) => (
+        {AGENT_STATUSES.map((s) => (
           <MenuItem
             key={s}
             selected={s === status}

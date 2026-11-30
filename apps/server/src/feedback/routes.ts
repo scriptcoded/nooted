@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { AppDeps } from '../app.ts'
 import { validate } from '../validation.ts'
 import type { AuthEnv } from '../auth/middleware.ts'
+import { issuePreviewToken } from '../sdk/tokens.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, toView } from './activity-repo.ts'
@@ -146,6 +147,27 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       if (!item) return c.json(notFound, 404)
       const result = await feedback.approve(c.req.param('id'), item.id, c.var.user.id)
       return result === 'ok' ? c.json({ status: 'approved' as const }) : c.json({ error: result }, result === 'not_found' ? 404 : 409)
+    })
+    .post('/:id/feedback/:itemId/preview-token', async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      if (item.status === 'done' || item.status === 'dismissed') return c.json({ error: 'request_finished' as const }, 409)
+      let preview: URL | null = null
+      try {
+        preview = item.previewUrl ? new URL(item.previewUrl) : null
+      } catch {
+        preview = null
+      }
+      if (!preview || preview.protocol !== 'https:') return c.json({ error: 'no_preview' as const }, 409)
+      preview.hash = ''
+      const { token, expiresAt } = await issuePreviewToken(deps.db, {
+        userId: c.var.user.id,
+        projectId: c.req.param('id'),
+        itemId: item.id,
+        audienceOrigin: preview.origin,
+      })
+      c.header('Cache-Control', 'no-store')
+      return c.json({ url: `${preview.href}#nooted=${token}`, expiresAt }, 200)
     })
     .get('/:id/feedback/:itemId/comments', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))

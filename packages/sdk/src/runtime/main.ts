@@ -3,12 +3,13 @@
 // replayed in order.
 import type { InitOptions } from '../index.ts'
 import type { ApiMethod } from '../loader/types.ts'
+import { leavePreview, startPreview } from './auth/preview.ts'
 import { signOut } from './auth/sign-in.ts'
 import { setRelease } from './upload/config.ts'
 import { startRetry, stopRetry } from './upload/retry.ts'
 import { captureNonce } from './preview/load-replay.ts'
 import { guard, log } from './safe.ts'
-import { setState } from './state.ts'
+import { getState, setState } from './state.ts'
 import { installTestHooks } from './test-hook.ts'
 import { close, trigger } from './trigger.ts'
 import { startKeyboard } from './triggers/keyboard.ts'
@@ -60,6 +61,7 @@ const methods: Record<ApiMethod, (arg?: unknown) => void | Promise<void>> = {
   async signOut() {
     setState({ token: null })
     await signOut()
+    if (getState().previewMode) leavePreview()
   },
   disable() {
     setEnabled(false)
@@ -118,6 +120,8 @@ function boot(): void {
   installTestHooks()
   // After the queue, so `init({ button: false })` is known before the first render, and a queued
   // disable() leaves everything off.
+  // A preview link turns Nooted on for this tab only (no flag on the device).
+  startPreview()
   if (enabled) start()
 }
 

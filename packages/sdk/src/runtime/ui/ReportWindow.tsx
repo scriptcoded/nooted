@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ReplayApi } from '../../replay/types.ts'
 import { projectKey, startSignIn } from '../auth/sign-in.ts'
 import type { SignInSession } from '../auth/sign-in.ts'
+import { PREVIEW_EXPIRED_TEXT, PREVIEW_INFO_TEXT, expirePreview } from '../auth/preview.ts'
 import { clearToken } from '../auth/token.ts'
 import { getState, setState } from '../state.ts'
 import { removeCapture, startPoint, startRecord } from '../capture/controller.ts'
@@ -169,6 +170,9 @@ export function ReportWindow() {
     if (outcome === 'delivered' || outcome === 'queued') {
       setPhase(outcome === 'delivered' ? 'sent' : 'queued')
       closeTimer.current = setTimeout(close, outcome === 'delivered' ? 1200 : 2200)
+    } else if (outcome === 'unauthorized' && getState().previewMode) {
+      setPhase('idle')
+      expirePreview()
     } else if (outcome === 'unauthorized') {
       clearToken(projectKey())
       setPhase('idle')
@@ -340,6 +344,17 @@ export function ReportWindow() {
               </button>
             </div>
           </form>
+        ) : state.previewMode ? (
+          <div>
+            <div class="messages">
+              <p class="msg error" role="alert">
+                {state.previewExpired ? PREVIEW_EXPIRED_TEXT : "Couldn't reach Nooted yet. Close this window and try again."}
+              </p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" onClick={close}>Cancel</button>
+            </div>
+          </div>
         ) : (
           <div>
             <p class="intro">Sign in with your Nooted account to send this request.</p>
@@ -357,7 +372,7 @@ export function ReportWindow() {
         )}
         {signedIn && (
           <div class="footer">
-            <span class="who">Signed in as {state.token?.user.email}</span>
+            <span class="who">{state.previewMode ? PREVIEW_INFO_TEXT : `Signed in as ${state.token?.user.email}`}</span>
           </div>
         )}
       </div>

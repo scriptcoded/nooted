@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 7)
+    assert.equal(executed.length, 8)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 7)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 8)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -354,5 +354,24 @@ describe('migrations', () => {
   it('007 creates no comments on a fresh database', async () => {
     await migrateToLatest(db)
     assert.deepEqual(await db.selectFrom('feedback_comments').selectAll().execute(), [])
+  })
+
+  it('008 adds preview columns to upload_tokens, keeps old rows ordinary, and cascades with the request', async () => {
+    await migrateToLatest(db)
+    const now = Date.now()
+    await db.insertInto('users').values({ id: 'u1', issuer: 'iss', subject: 'sub', email: 'a@example.com', email_verified: 1, name: 'A', created_at: now }).execute()
+    await db.insertInto('projects').values({ id: 'p1', name: 'Shop', public_key: 'pk_1', retention_days: null, created_at: now }).execute()
+    await db
+      .insertInto('feedback_items')
+      .values({ id: 'f1', project_id: 'p1', client_report_id: 'c1', reporter_id: 'u1', note: 'n', url: 'https://x', captured_at: now, release: null, blob_key: 'k', created_at: now })
+      .execute()
+    const base = { user_id: 'u1', project_id: 'p1', expires_at: now + 1, revoked_at: null, created_at: now }
+    await db.insertInto('upload_tokens').values({ id: 't1', hash: 'h1', ...base }).execute()
+    await db.insertInto('upload_tokens').values({ id: 't2', hash: 'h2', ...base, item_id: 'f1', audience_origin: 'https://p.example' }).execute()
+    const rows = await db.selectFrom('upload_tokens').selectAll().orderBy('id').execute()
+    assert.deepEqual(rows.map((r) => [r.item_id, r.audience_origin, r.report_count]), [[null, null, 0], ['f1', 'https://p.example', 0]])
+    await assert.rejects(db.insertInto('upload_tokens').values({ id: 't3', hash: 'h3', ...base, item_id: 'nope' }).execute())
+    await db.deleteFrom('feedback_items').where('id', '=', 'f1').execute()
+    assert.deepEqual((await db.selectFrom('upload_tokens').select('id').execute()).map((r) => r.id), ['t1'])
   })
 })

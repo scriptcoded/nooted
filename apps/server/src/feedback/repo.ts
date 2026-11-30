@@ -366,6 +366,8 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
       reporter: { id: string; name: string },
       report: { payload: ReportPayload; compressed: Uint8Array },
       deps: { blobs: BlobStore },
+      /** Runs inside the insert's transaction, before the comment is stored; throwing aborts it (and removes the blob). */
+      hooks: { inTransaction?: (trx: Kysely<DB>) => Promise<void> } = {},
     ): Promise<FeedbackComment | null> {
       const inProject = await db.selectFrom('feedback_items').select('id').where('project_id', '=', projectId).where('id', '=', itemId).executeTakeFirst()
       if (!inProject) return null
@@ -392,6 +394,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
             await deps.blobs.delete(blobKey)
             return null
           }
+          await hooks.inTransaction?.(trx)
           const row: CommentRow = {
             id,
             item_id: itemId,

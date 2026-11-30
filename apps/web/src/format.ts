@@ -19,6 +19,10 @@ export function absoluteTime(iso: string | number): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
+export function clockTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString(undefined, { timeStyle: 'short' })
+}
+
 export function pageLabel(url: string): string {
   try {
     const u = new URL(url)

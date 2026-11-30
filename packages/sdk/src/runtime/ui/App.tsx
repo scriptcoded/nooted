@@ -14,7 +14,7 @@ export function App({ shakeThreshold }: { shakeThreshold: () => number | undefin
   }, [state.open])
   return (
     <>
-      {!capturing && (state.open ? state.minimized : state.button) && (
+      {!capturing && (state.open ? state.minimized : state.button || state.previewMode) && (
         <FloatingButton pending={state.pending} shakeThreshold={shakeThreshold} minimized={state.open && state.minimized} />
       )}
       {state.open && !state.minimized && !capturing && <ReportWindow />}

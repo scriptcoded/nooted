@@ -79,12 +79,21 @@ export function insertLegacyItem(): string {
   const db = new DatabaseSync(join(dataDir, 'nooted.db'))
   try {
     db.exec('PRAGMA busy_timeout = 5000')
-    const user = db.prepare('SELECT id FROM users WHERE email = ?').get(ADMIN_EMAIL) as { id: string } | undefined
+    const user = db.prepare('SELECT id, name FROM users WHERE email = ?').get(ADMIN_EMAIL) as { id: string; name: string } | undefined
     if (!user) throw new Error('the admin user is missing')
+    const createdAt = Date.now() - 86_400_000
+    const clientReportId = randomUUID()
     db.prepare(
-      `INSERT INTO feedback_items (id, project_id, client_report_id, reporter_id, note, url, captured_at, status, release, blob_key, capture_count, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'new', NULL, ?, 0, ?)`,
-    ).run(id, projectId, randomUUID(), user.id, note, url, blob.capturedAt, blobKey, Date.now() - 86_400_000)
+      `INSERT INTO feedback_items (id, project_id, client_report_id, reporter_id, note, url, captured_at, status, release, blob_key, capture_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'new', NULL, ?, 0, ?, ?)`,
+    ).run(id, projectId, clientReportId, user.id, note, url, blob.capturedAt, blobKey, createdAt, createdAt)
+    // Every request's first comment is its original report (ingest and the report-comments migration both create it,
+    // with the request's id), so an item written by hand needs one too.
+    db.prepare(
+      `INSERT INTO feedback_comments (id, item_id, author_kind, author_user_id, author_label, body, created_at,
+                                      kind, report_blob_key, capture_count, page_url, captured_at, release, client_report_id)
+       VALUES (?, ?, 'user', ?, ?, ?, ?, 'report', ?, 0, ?, ?, NULL, ?)`,
+    ).run(id, id, user.id, user.name || 'Reporter', note, createdAt, blobKey, url, blob.capturedAt, clientReportId)
   } finally {
     db.close()
   }

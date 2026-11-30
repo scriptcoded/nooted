@@ -13,9 +13,21 @@ export async function isOriginAllowedForProject(db: Kysely<DB>, projectId: strin
   return row !== undefined
 }
 
+// Configured on some project, or the audience of a live preview token (not revoked, not expired, request active).
 async function isOriginAllowedAnywhere(db: Kysely<DB>, origin: string): Promise<boolean> {
   const row = await db.selectFrom('project_origins').select('origin').where('origin', '=', origin).executeTakeFirst()
-  return row !== undefined
+  if (row !== undefined) return true
+  const preview = await db
+    .selectFrom('upload_tokens')
+    .innerJoin('feedback_items', 'feedback_items.id', 'upload_tokens.item_id')
+    .select('upload_tokens.id')
+    .where('upload_tokens.audience_origin', '=', origin)
+    .where('upload_tokens.revoked_at', 'is', null)
+    .where('upload_tokens.expires_at', '>', Date.now())
+    .where('feedback_items.status', 'not in', ['done', 'dismissed'])
+    .limit(1)
+    .executeTakeFirst()
+  return preview !== undefined
 }
 
 // Runs before token verification: a preflight carries no Authorization header, so it
@@ -27,7 +39,7 @@ export function sdkPreflight(deps: { db: Kysely<DB> }) {
     if (!origin || !(await isOriginAllowedAnywhere(deps.db, origin))) return c.body(null, 403)
     return c.body(null, 204, {
       'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'POST, DELETE',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type, Content-Encoding',
       'Access-Control-Max-Age': '600',
       Vary: 'Origin',
@@ -40,7 +52,10 @@ export function sdkOriginCheck(deps: { db: Kysely<DB> }) {
   return createMiddleware<UploadEnv>(async (c, next) => {
     const origin = c.req.header('origin')
     if (origin === undefined) return next()
-    if (!(await isOriginAllowedForProject(deps.db, c.var.upload.projectId, origin))) {
+    const { audienceOrigin, projectId } = c.var.upload
+    // A preview token is accepted only from its own origin; the project's list is ignored for it.
+    const allowed = audienceOrigin !== null ? origin === audienceOrigin : await isOriginAllowedForProject(deps.db, projectId, origin)
+    if (!allowed) {
       return c.json({ error: 'origin_not_allowed' as const }, 403)
     }
     await next()

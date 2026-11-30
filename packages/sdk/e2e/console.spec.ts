@@ -30,7 +30,9 @@ test.afterAll(async () => {
   await admin?.close()
 })
 
-const card = (page: Page, n: number) => page.locator(`#capture-${n}`)
+// Capture cards have comment-scoped ids (`capture-<commentId>-<n>`); the original request is pinned first,
+// so its capture n is the first match.
+const card = (page: Page, n: number) => page.locator(`[id^="capture-"][id$="-${n}"]`).first()
 
 test('the report reached the server with three captures', async () => {
   const items = await listItems()

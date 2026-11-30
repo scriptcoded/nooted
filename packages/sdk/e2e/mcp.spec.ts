@@ -89,7 +89,18 @@ test('authorizing in the browser shows the consent page and Allow returns a code
 test('MCP lists tools, projects and the report, and the digest has the note, selector and recording', async () => {
   mcp = await connectMcp(tokens.access_token)
   const names = (await mcp.listTools()).tools.map((t) => t.name).sort()
-  expect(names).toEqual(['get_capture_frames', 'get_feedback', 'list_feedback', 'list_projects', 'set_feedback_status'])
+  expect(names).toEqual([
+    'add_comment',
+    'get_capture_frames',
+    'get_feedback',
+    'list_changes',
+    'list_feedback',
+    'list_projects',
+    'set_agent_activity',
+    'set_feedback_status',
+    'set_preview_url',
+    'upload_attachment',
+  ])
 
   const { id: projectId } = readProject()
   const projects = await callTool(mcp, 'list_projects')

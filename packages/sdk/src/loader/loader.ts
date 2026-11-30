@@ -61,6 +61,21 @@ export default function load(c: LoaderConfig): void {
     try {
       on = localStorage.getItem(key) == '1'
     } catch {}
+    // A preview link carries a token in the fragment: keep it for this tab only and take it out of the address.
+    const h = location.hash
+    const m = /[#&]nooted=([\w-]+)/.exec(h)
+    const pk = 'nooted:preview'
+    if (m) {
+      try {
+        sessionStorage.setItem(pk, m[1]!)
+      } catch {}
+      const rest = h.slice(1).split('&').filter((p) => !/^nooted=/.test(p)).join('&')
+      history.replaceState(history.state, '', location.pathname + location.search + (rest ? '#' + rest : ''))
+      on = true
+    }
+    try {
+      on = on || !!sessionStorage.getItem(pk)
+    } catch {}
     if (on) n.l()
   } catch (e) {
     console.warn('[nooted]', e)

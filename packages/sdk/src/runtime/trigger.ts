@@ -1,4 +1,5 @@
 // The single path every trigger (shake, shortcut, button, nooted.open()) goes through.
+import { hydratePreview } from './auth/preview.ts'
 import { currentToken } from './auth/sign-in.ts'
 import { cancelCapture } from './capture/controller.ts'
 import { getState, setState } from './state.ts'
@@ -17,6 +18,8 @@ export function trigger(): boolean {
   if (open) return false
   const draft = { note: '', captures: [], lastN: 0, openedAt: Date.now(), url: location.href }
   setState({ open: true, minimized: false, draft, note: '', token: currentToken(), editorCaret: undefined })
+  // After a network error the preview token was kept; ask again now that the person wants to report.
+  if (getState().previewMode && !getState().token) void hydratePreview()
   // Observable by tests and by the host page.
   document.documentElement.dataset.nootedOpened = String(Number(document.documentElement.dataset.nootedOpened ?? 0) + 1)
   window.dispatchEvent(new CustomEvent('nooted:open'))

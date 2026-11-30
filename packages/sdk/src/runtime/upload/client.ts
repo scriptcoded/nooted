@@ -2,6 +2,7 @@
 import { classify } from './classify.ts'
 import type { UploadOutcome, UploadResult } from './classify.ts'
 import { log } from '../safe.ts'
+import { getState } from '../state.ts'
 
 const REQUEST_TIMEOUT_MS = 60_000
 
@@ -19,7 +20,8 @@ export async function upload(bytes: Uint8Array, token: string, nootedUrl: string
       body: bytes as unknown as BodyInit,
       signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined,
     })
-    result = { status: response.status }
+    // A preview token ends with 401 or 403 (wrong origin, replaced): both mean "open the preview again".
+    result = { status: getState().previewMode && response.status === 403 ? 401 : response.status }
     // Drain so the connection can be reused; the body is not needed.
     void response.arrayBuffer().catch(() => undefined)
   } catch {

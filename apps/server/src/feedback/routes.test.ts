@@ -594,3 +594,87 @@ describe('agent activity in the console API', () => {
     assert.equal((await s.get('/p1/feedback', other.cookie)).status, 404)
   })
 })
+
+describe('POST /:id/feedback/:itemId/preview-token', () => {
+  const PREVIEW = 'https://abc.trycloudflare.com'
+  const mint = (s: Awaited<ReturnType<typeof setup>>, itemId: string, cookie: string | null = s.member.cookie, headers: Record<string, string> = {}) =>
+    s.t.app.request(`/api/projects/p1/feedback/${itemId}/preview-token`, { method: 'POST', headers: { ...(cookie ? { cookie } : {}), ...headers } })
+  const withPreview = async (s: Awaited<ReturnType<typeof setup>>, previewUrl: string | null) => {
+    const id = await s.upload(payload())
+    await createFeedbackRepo(s.t.db).setPreviewUrl('p1', id, previewUrl)
+    return id
+  }
+
+  it('answers the preview URL with the token as a fragment, no-store, and the token round-trips', async () => {
+    const s = await setup()
+    const id = await withPreview(s, PREVIEW)
+    const before = Date.now()
+    const res = await mint(s, id)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    const body = (await res.json()) as { url: string; expiresAt: number }
+    assert.deepEqual(Object.keys(body).sort(), ['expiresAt', 'url'])
+    const m = /^https:\/\/abc\.trycloudflare\.com\/#nooted=(nt_[A-Za-z0-9_-]+)$/.exec(body.url)
+    assert.ok(m)
+    assert.ok(body.expiresAt >= before + 4 * 60 * 60 * 1000 && body.expiresAt <= Date.now() + 4 * 60 * 60 * 1000)
+    const details = await s.t.app.request('/api/sdk/token', { headers: { authorization: `Bearer ${m![1]}`, origin: PREVIEW } })
+    assert.equal(details.status, 200)
+    assert.deepEqual(await details.json(), { expiresAt: body.expiresAt, user: { name: 'Dev', email: 'dev@example.com' } })
+  })
+
+  it('strips a stored fragment and keeps path and query', async () => {
+    const s = await setup()
+    const id = await withPreview(s, `${PREVIEW}/app?x=1#old`)
+    const body = (await (await mint(s, id)).json()) as { url: string }
+    assert.match(body.url, /^https:\/\/abc\.trycloudflare\.com\/app\?x=1#nooted=nt_/)
+    assert.equal(body.url.split('#').length, 2)
+  })
+
+  it('a second call replaces the first token', async () => {
+    const s = await setup()
+    const id = await withPreview(s, PREVIEW)
+    const tokenOf = async () => ((await (await mint(s, id)).json()) as { url: string }).url.split('#nooted=')[1]!
+    const first = await tokenOf()
+    const second = await tokenOf()
+    const check = (token: string) => s.t.app.request('/api/sdk/token', { headers: { authorization: `Bearer ${token}`, origin: PREVIEW } })
+    assert.equal((await check(first)).status, 401)
+    assert.equal((await check(second)).status, 200)
+  })
+
+  it('409 no_preview without a preview URL or with an http one', async () => {
+    const s = await setup()
+    for (const url of [null, 'http://abc.trycloudflare.com']) {
+      const id = await withPreview(s, url)
+      const res = await mint(s, id)
+      assert.equal(res.status, 409)
+      assert.deepEqual(await res.json(), { error: 'no_preview' })
+    }
+    assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
+  })
+
+  it('409 request_finished for a done or dismissed request', async () => {
+    const s = await setup()
+    const id = await withPreview(s, PREVIEW)
+    for (const status of ['done', 'dismissed'] as const) {
+      await createFeedbackRepo(s.t.db).setStatus('p1', id, status)
+      const res = await mint(s, id)
+      assert.equal(res.status, 409)
+      assert.deepEqual(await res.json(), { error: 'request_finished' })
+    }
+    assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
+  })
+
+  it('404 for a non-member and an unknown item; 401 without a session or with an access token', async () => {
+    const s = await setup()
+    const id = await withPreview(s, PREVIEW)
+    const stranger = await signIn(s.t, { email: 'stranger@example.com' })
+    assert.equal((await mint(s, id, stranger.cookie)).status, 404)
+    const unknown = await mint(s, 'nope')
+    assert.equal(unknown.status, 404)
+    assert.deepEqual(await unknown.json(), { error: 'not_found' })
+    assert.equal((await mint(s, id, null)).status, 401)
+    const { token } = await issueUploadToken(s.t.db, { userId: s.userId, projectId: 'p1' })
+    assert.equal((await mint(s, id, null, { authorization: `Bearer ${token}` })).status, 401)
+    assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
+  })
+})

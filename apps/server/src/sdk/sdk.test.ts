@@ -43,7 +43,7 @@ describe('upload tokens', () => {
     const row = await t.db.selectFrom('upload_tokens').selectAll().executeTakeFirstOrThrow()
     assert.match(row.hash, /^[0-9a-f]{64}$/)
     assert.notEqual(row.hash, token)
-    assert.deepEqual(await verifyUploadToken(t.db, token), { tokenId: row.id, userId, projectId: 'p1', expiresAt })
+    assert.deepEqual(await verifyUploadToken(t.db, token), { tokenId: row.id, userId, projectId: 'p1', expiresAt, itemId: null, audienceOrigin: null })
   })
 
   it('verify returns null for unknown, expired and revoked tokens', async () => {
@@ -105,7 +105,7 @@ describe('SDK CORS', () => {
       const res = await t.app.request('/api/sdk/token', { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST' } })
       assert.equal(res.status, 204)
       assert.equal(res.headers.get('access-control-allow-origin'), origin)
-      assert.equal(res.headers.get('access-control-allow-methods'), 'POST, DELETE')
+      assert.equal(res.headers.get('access-control-allow-methods'), 'GET, POST, DELETE')
       assert.equal(res.headers.get('access-control-allow-headers'), 'Authorization, Content-Type, Content-Encoding')
       assert.equal(res.headers.get('access-control-max-age'), '600')
       assert.equal(res.headers.get('vary'), 'Origin')

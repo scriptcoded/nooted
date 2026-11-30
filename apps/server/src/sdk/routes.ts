@@ -19,7 +19,8 @@ export function createSdkApiRoutes(deps: AppDeps) {
       const row = await findUploadToken(db, token)
       const origin = c.req.header('origin')
       if (row && origin !== undefined) {
-        if (!(await isOriginAllowedForProject(db, row.project_id, origin))) {
+        const allowed = row.audience_origin !== null ? origin === row.audience_origin : await isOriginAllowedForProject(db, row.project_id, origin)
+        if (!allowed) {
           return c.json({ error: 'origin_not_allowed' as const }, 403)
         }
         c.header('Access-Control-Allow-Origin', origin)
@@ -28,10 +29,18 @@ export function createSdkApiRoutes(deps: AppDeps) {
       if (row) await revokeUploadToken(db, token)
       return c.body(null, 204)
     })
+    .get('/token', sdkCorsOnUnauthorized(deps), requireUploadToken(deps, { allowPreview: true }), sdkOriginCheck(deps), async (c) => {
+      const { itemId, userId, expiresAt } = c.var.upload
+      // Only preview tokens have details to give; an ordinary token is not a thing this route knows about.
+      if (itemId === null) return c.json({ error: 'not_found' as const }, 404)
+      const user = await db.selectFrom('users').select(['name', 'email']).where('id', '=', userId).executeTakeFirst()
+      c.header('Cache-Control', 'no-store')
+      return c.json({ expiresAt, user: { name: user?.name ?? '', email: user?.email ?? '' } }, 200)
+    })
     .post(
       '/reports',
       sdkCorsOnUnauthorized(deps),
-      requireUploadToken(deps),
+      requireUploadToken(deps, { allowPreview: true }),
       sdkOriginCheck(deps),
       async (c, next) => {
         if (c.req.header('content-encoding')?.trim().toLowerCase() !== 'gzip') {
@@ -47,7 +56,10 @@ export function createSdkApiRoutes(deps: AppDeps) {
         // Hono does not decompress; these are the raw gzip bytes as received.
         const bytes = new Uint8Array(await c.req.arrayBuffer())
         const result = await ingestReport(deps, c.var.upload, bytes)
-        if (result.ok) return c.json({ id: result.id }, result.status)
+        if (result.ok) {
+          return result.commentId === undefined ? c.json({ id: result.id }, result.status) : c.json({ id: result.id, commentId: result.commentId }, result.status)
+        }
+        if (result.status === 404 || result.status === 429) return c.json({ error: result.error }, result.status)
         if (result.error === 'invalid_report') return c.json({ error: result.error, issues: result.issues }, 400)
         if (result.status === 413) return c.json({ error: result.error }, 413)
         return c.json({ error: result.error }, 400)

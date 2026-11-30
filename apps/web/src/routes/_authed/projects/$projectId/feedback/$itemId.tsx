@@ -6,7 +6,7 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import { api } from '../../../../../api.ts'
 import { ApiError, feedbackItemQuery, toApiError } from '../../../../../queries.ts'
-import { absoluteTime, isHttpUrl, pageLabel, relativeTime } from '../../../../../format.ts'
+import { absoluteTime, clockTime, isHttpUrl, pageLabel, relativeTime } from '../../../../../format.ts'
 import { summarizeUserAgent } from '@nooted/shared/ua'
 import { StatusSelect } from '../../../../../components/StatusSelect.tsx'
 import { MuiRouterLink, NoteText } from '../../../../../components/NoteText.tsx'
@@ -137,6 +137,9 @@ function FeedbackItemPage() {
               <Field label="Preview">
                 <PreviewLink url={data.previewUrl} />
               </Field>
+            )}
+            {data.previewUrl && isHttpsUrl(data.previewUrl) && ['new', 'in_progress', 'approved'].includes(data.status) && (
+              <OpenPreviewButton projectId={projectId} itemId={itemId} />
             )}
             <Field label="Reporter">
               <Typography variant="body2">{data.reporter.name || data.reporter.email}</Typography>
@@ -298,6 +301,81 @@ function ApproveButton({ projectId, itemId, agentWorking }: { projectId: string;
           </Button>
         </span>
       </Tooltip>
+      {error && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {error}
+        </Alert>
+      )}
+    </Box>
+  )
+}
+
+function isHttpsUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const PREVIEW_ERRORS: Record<string, string> = {
+  no_preview: 'This request has no https preview yet.',
+  request_finished: 'This request is finished.',
+}
+
+// Opens the preview signed in as the viewer, so reports sent there land on this request.
+function OpenPreviewButton({ projectId, itemId }: { projectId: string; itemId: string }) {
+  const [error, setError] = useState<string | null>(null)
+  const [fallback, setFallback] = useState<string | null>(null)
+  const [expiresAt, setExpiresAt] = useState<number | null>(null)
+  const open = useMutation({
+    mutationFn: async (w: Window | null) => {
+      const res = await api.projects[':id'].feedback[':itemId']['preview-token'].$post({ param: { id: projectId, itemId } })
+      if (!res.ok) throw await toApiError(res)
+      return res.json()
+    },
+    onSuccess: ({ url, expiresAt: exp }, w) => {
+      setExpiresAt(exp)
+      if (w) {
+        w.opener = null
+        w.location.href = url
+      } else {
+        setFallback(url)
+      }
+    },
+    onError: (err, w) => {
+      w?.close()
+      setError(PREVIEW_ERRORS[err.message] ?? err.message)
+    },
+  })
+  const click = () => {
+    setError(null)
+    setFallback(null)
+    // Open the tab synchronously so pop-up blockers allow it; navigate once the link is ready.
+    const w = window.open('about:blank', '_blank')
+    open.mutate(w)
+  }
+  return (
+    <Box>
+      <Button variant="outlined" fullWidth disabled={open.isPending} onClick={click} startIcon={<OpenInNewIcon />} data-testid="open-preview-feedback-button">
+        Open preview and leave feedback
+      </Button>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+        Opens the preview signed in as you for 4 hours. Reports you send there are added to this request.
+      </Typography>
+      {expiresAt != null && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+          Link valid until {clockTime(expiresAt)}
+        </Typography>
+      )}
+      {fallback && (
+        <Alert severity="info" sx={{ mt: 1 }}>
+          Your browser blocked the new tab. Open the preview with feedback:{' '}
+          <Link href={fallback} target="_blank" rel="noopener noreferrer">
+            Open preview
+          </Link>
+        </Alert>
+      )}
       {error && (
         <Alert severity="error" sx={{ mt: 1 }}>
           {error}

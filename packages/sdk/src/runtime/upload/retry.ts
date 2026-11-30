@@ -1,4 +1,5 @@
 import { clearToken, loadToken } from '../auth/token.ts'
+import { expirePreview } from '../auth/preview.ts'
 import { nootedUrl, projectKey } from '../auth/sign-in.ts'
 import { log } from '../safe.ts'
 import { getState, setState, subscribe } from '../state.ts'
@@ -63,6 +64,7 @@ export async function pass(): Promise<void> {
       if (outcome === 'unauthorized') {
         clearToken(projectKey())
         setState({ token: null })
+        expirePreview()
         return
       }
       if (outcome === 'temporary') {

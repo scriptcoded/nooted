@@ -55,6 +55,10 @@ export interface UploadTokensTable {
   expires_at: number
   revoked_at: number | null
   created_at: number
+  // Preview tokens (migration 008): tied to one request and one origin. Ordinary upload tokens leave both null.
+  item_id: Generated<string | null>
+  audience_origin: Generated<string | null>
+  report_count: Generated<number>
 }
 
 export interface FeedbackItemsTable {

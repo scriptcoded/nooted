@@ -10,7 +10,9 @@ import { createFeedbackRepo } from './repo.ts'
 const gunzipAsync = promisify(gunzip)
 
 export type IngestResult =
-  | { ok: true; status: 200 | 201; id: string }
+  | { ok: true; status: 200 | 201; id: string; commentId?: string }
+  | { ok: false; status: 404; error: 'not_found' }
+  | { ok: false; status: 429; error: 'too_many_reports' }
   | { ok: false; status: 400 | 413; error: 'invalid_gzip' | 'invalid_json' | 'payload_too_large' }
   | { ok: false; status: 400; error: 'invalid_report'; issues: { path: string; message: string }[] }
 
@@ -23,11 +25,13 @@ function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/i.test(error.message)
 }
 
-export async function ingestReport(
-  deps: { db: Kysely<DB>; blobs: BlobStore },
-  upload: { userId: string; projectId: string },
-  compressed: Uint8Array,
-): Promise<IngestResult> {
+export const MAX_REPORTS_PER_PREVIEW_TOKEN = 50
+
+class TooManyReports extends Error {}
+
+type Parsed = { ok: true; report: ReportPayload } | Extract<IngestResult, { ok: false }>
+
+async function parseReport(compressed: Uint8Array): Promise<Parsed> {
   let raw: Buffer
   try {
     raw = await gunzipAsync(compressed, { maxOutputLength: REPORT_LIMITS.maxDecompressedBytes })
@@ -52,7 +56,58 @@ export async function ingestReport(
       issues: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
     }
   }
-  const report = parsed.data
+  return { ok: true, report: parsed.data }
+}
+
+// A report sent with a preview token: a report comment on the token's request, as the member it was issued to.
+// Idempotent by (request, client report id); a retry does not count against the token's cap.
+async function ingestPreviewReport(
+  deps: { db: Kysely<DB>; blobs: BlobStore },
+  upload: { userId: string; projectId: string; tokenId: string; itemId: string },
+  payload: ReportPayload,
+  compressed: Uint8Array,
+): Promise<IngestResult> {
+  const repo = createFeedbackRepo(deps.db)
+  const member = await deps.db.selectFrom('users').select(['name', 'email']).where('id', '=', upload.userId).executeTakeFirst()
+  const reporter = { id: upload.userId, name: member?.name || member?.email || 'Reporter' }
+  const known = await deps.db
+    .selectFrom('feedback_comments')
+    .select('id')
+    .where('item_id', '=', upload.itemId)
+    .where('client_report_id', '=', payload.clientReportId)
+    .executeTakeFirst()
+  if (known) return { ok: true, status: 200, id: upload.itemId, commentId: known.id }
+  try {
+    const comment = await repo.addReportComment(upload.projectId, upload.itemId, reporter, { payload, compressed }, { blobs: deps.blobs }, {
+      // Conditional update in the comment's own transaction: race-safe, and a rolled-back insert does not count.
+      inTransaction: async (trx) => {
+        const bumped = await trx
+          .updateTable('upload_tokens')
+          .set((eb) => ({ report_count: eb('report_count', '+', 1) }))
+          .where('id', '=', upload.tokenId)
+          .where('report_count', '<', MAX_REPORTS_PER_PREVIEW_TOKEN)
+          .executeTakeFirst()
+        if (Number(bumped.numUpdatedRows) === 0) throw new TooManyReports()
+      },
+    })
+    if (!comment) return { ok: false, status: 404, error: 'not_found' }
+    // addReportComment answers with the existing comment when a concurrent retry won; both look the same to the caller.
+    return { ok: true, status: 201, id: upload.itemId, commentId: comment.id }
+  } catch (error) {
+    if (error instanceof TooManyReports) return { ok: false, status: 429, error: 'too_many_reports' }
+    throw error
+  }
+}
+
+export async function ingestReport(
+  deps: { db: Kysely<DB>; blobs: BlobStore },
+  upload: { userId: string; projectId: string; tokenId?: string; itemId?: string | null },
+  compressed: Uint8Array,
+): Promise<IngestResult> {
+  const parsed = await parseReport(compressed)
+  if (!parsed.ok) return parsed
+  const report = parsed.report
+  if (upload.itemId && upload.tokenId) return ingestPreviewReport(deps, { ...upload, tokenId: upload.tokenId, itemId: upload.itemId }, report, compressed)
 
   const repo = createFeedbackRepo(deps.db)
   const existing = await repo.findByClientReportId(upload.projectId, report.clientReportId)

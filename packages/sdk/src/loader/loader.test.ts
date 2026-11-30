@@ -6,6 +6,7 @@ import { loaderCode } from './code.generated.ts'
 interface Env {
   w: any
   store: Map<string, string>
+  session: Map<string, string>
   scripts: any[]
   listeners: string[]
   warns: string[]
@@ -13,8 +14,9 @@ interface Env {
 }
 
 // Runs the built loader against a fake browser.
-function run(opts: { hash?: string; enabled?: boolean; nonce?: string; existing?: object } = {}): Env {
+function run(opts: { hash?: string; enabled?: boolean; nonce?: string; existing?: object; held?: string; noSession?: boolean } = {}): Env {
   const store = new Map<string, string>(opts.enabled ? [['nooted:enabled', '1']] : [])
+  const session = new Map<string, string>(opts.held ? [['nooted:preview', opts.held]] : [])
   const scripts: any[] = []
   const listeners: string[] = []
   const warns: string[] = []
@@ -43,14 +45,27 @@ function run(opts: { hash?: string; enabled?: boolean; nonce?: string; existing?
     setItem: (k: string, v: string) => void store.set(k, v),
     removeItem: (k: string) => void store.delete(k),
   }
+  const sessionStorage = opts.noSession
+    ? {
+        getItem: () => {
+          throw new Error('blocked')
+        },
+        setItem: () => {
+          throw new Error('blocked')
+        },
+      }
+    : {
+        getItem: (k: string) => session.get(k) ?? null,
+        setItem: (k: string, v: string) => void session.set(k, v),
+      }
   const location = { hash: opts.hash ?? '', pathname: '/cart', search: '?a=1' }
   const history = { state: { s: 1 }, replaceState: (...a: unknown[]) => void replaced.push(a) }
   const console = { warn: (...a: unknown[]) => void warns.push(a.join(' ')) }
   const config = { k: 'key1', u: 'https://nooted.test', r: '1.0' }
-  new Function('window', 'document', 'localStorage', 'location', 'history', 'console', `(${loaderCode})(${JSON.stringify(config)})`)(
-    w, document, localStorage, location, history, console,
+  new Function('window', 'document', 'localStorage', 'sessionStorage', 'location', 'history', 'console', `(${loaderCode})(${JSON.stringify(config)})`)(
+    w, document, localStorage, sessionStorage, location, history, console,
   )
-  return { w, store, scripts, listeners, warns, replaced }
+  return { w, store, session, scripts, listeners, warns, replaced }
 }
 
 test('defines the stub without side effects when disabled', () => {
@@ -117,6 +132,52 @@ test('load failure logs exactly one warning naming the URL and script-src', () =
   env.w.nooted.l()
   assert.equal(env.warns.length, 1)
   assert.match(env.warns[0]!, /^\[nooted\].*https:\/\/nooted\.test\/sdk\/v1\/nooted\.js.*script-src/)
+})
+
+test('a preview link is consumed: token kept for this tab, fragment gone, SDK loaded, device not enabled', () => {
+  const env = run({ hash: '#nooted=abc_DEF-123' })
+  assert.equal(env.session.get('nooted:preview'), 'abc_DEF-123')
+  assert.equal(env.store.has('nooted:enabled'), false)
+  assert.equal(env.scripts.length, 1)
+  assert.equal(env.scripts[0].src, 'https://nooted.test/sdk/v1/nooted.js')
+  assert.deepEqual(env.listeners, [])
+  assert.deepEqual(env.replaced, [[{ s: 1 }, '', '/cart?a=1']])
+})
+
+test('only the nooted parameter is removed from the fragment', () => {
+  const cases: [string, string][] = [
+    ['#/settings&nooted=T1', '/cart?a=1#/settings'],
+    ['#a=1&nooted=T1&b=2', '/cart?a=1#a=1&b=2'],
+    ['#nooted=T1&x', '/cart?a=1#x'],
+  ]
+  for (const [hash, url] of cases) {
+    const env = run({ hash })
+    assert.equal(env.session.get('nooted:preview'), 'T1')
+    assert.deepEqual(env.replaced, [[{ s: 1 }, '', url]])
+    assert.equal(env.scripts.length, 1)
+  }
+})
+
+test('a preview link still loads the SDK when storage is unavailable', () => {
+  const env = run({ hash: '#nooted=T1', noSession: true })
+  assert.equal(env.scripts.length, 1)
+  assert.equal(env.replaced.length, 1)
+  assert.equal(env.store.size, 0)
+})
+
+test('a token already held in this tab loads the SDK without touching the address', () => {
+  const env = run({ held: 'T1' })
+  assert.equal(env.scripts.length, 1)
+  assert.equal(env.replaced.length, 0)
+  assert.equal(env.store.has('nooted:enabled'), false)
+})
+
+test('disabled device with no token and no fragment makes no request and adds no listeners', () => {
+  const env = run({ hash: '#/settings' })
+  assert.equal(env.scripts.length, 0)
+  assert.deepEqual(env.listeners, [])
+  assert.equal(env.replaced.length, 0)
+  assert.equal(env.session.size, 0)
 })
 
 test('minified loader is at most 1 KB gzipped', () => {

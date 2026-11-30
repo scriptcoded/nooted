@@ -35,11 +35,15 @@ export interface AppState {
   minimized: boolean
   /** Show the floating button (`init({ button: false })` turns it off). */
   button: boolean
+  /** This tab was opened from a request in Nooted with a preview token: no sign-in, the button is always shown. */
+  previewMode: boolean
+  /** The preview token was rejected (expired, replaced or ended). */
+  previewExpired?: boolean
 }
 
 type Listener = (state: AppState) => void
 
-let state: AppState = { open: false, note: '', token: null, pending: 0, button: true, minimized: false }
+let state: AppState = { open: false, note: '', token: null, pending: 0, button: true, minimized: false, previewMode: false }
 const listeners = new Set<Listener>()
 
 export function getState(): AppState {

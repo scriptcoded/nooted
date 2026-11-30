@@ -20,6 +20,21 @@ Project members SHALL be able to approve an item from its console page. Approvin
 - **WHEN** a request to the approve endpoint carries an MCP access token instead of a session
 - **THEN** the response is 401 and the status is unchanged
 
+### Requirement: One primary action per stage
+The console request page SHALL offer one primary action for the stage the request is in: **Start work** (which sets the status to In progress) while the request is New, and **Approve** while it is In progress. Approve SHALL be disabled, with an explanation, while a live activity report says the agent is working or the request is queued. Neither SHALL be offered once the request is Approved, Done or Dismissed.
+
+#### Scenario: New request
+- **WHEN** a member opens a New request
+- **THEN** the page offers Start work and not Approve, and pressing Start work sets it to In progress
+
+#### Scenario: Agent still working
+- **WHEN** a member opens an In progress request whose live activity is `implementing`
+- **THEN** Approve is shown disabled with a note that the agent is still working
+
+#### Scenario: Ready for review
+- **WHEN** the agent is waiting for review, or the runner is not responding, or no activity is reported
+- **THEN** Approve is enabled
+
 ### Requirement: Approval is current
 An approval SHALL cover the item as it stood when approved. If an agent posts a comment, uploads and references an attachment, or changes the preview URL after approval, the item SHALL return to In progress and the approval record SHALL be cleared. A human comment SHALL NOT withdraw approval.
 

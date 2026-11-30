@@ -92,6 +92,21 @@ When a tracked request becomes Done or Dismissed, or after it is released, the r
 - **WHEN** a member dismisses a request in implementation
 - **THEN** the processes stop, the worktree and branch are removed and the preview link no longer resolves
 
+### Requirement: Work is saved before cleanup
+Before it removes the worktree of a request that became Done or Dismissed without being released, the runner SHALL commit any uncommitted changes there and keep a hidden reference (`refs/nooted/saved/<short-id>-<time>`) to the branch tip whenever it has commits beyond the default branch, and SHALL post one comment saying where the work was saved and how to restore it. If saving fails, it SHALL keep the worktree and branch and retry, never removing unsaved work.
+
+#### Scenario: Accidental dismiss
+- **WHEN** a member dismisses a request whose agent has made changes
+- **THEN** the changes are committed, a hidden reference keeps them after the branch is deleted, and the thread says how to restore them
+
+#### Scenario: Nothing to save
+- **WHEN** the request's branch has no changes beyond the default branch
+- **THEN** nothing is saved and no comment is posted
+
+#### Scenario: Saving fails
+- **WHEN** the work cannot be saved
+- **THEN** the worktree and branch are kept and cleanup is retried later
+
 ### Requirement: Recovery
 After a restart the runner SHALL rebuild each tracked request's state from the state file and check the real world: it SHALL restart the preview for requests in implementation or review and SHALL NOT restart it for Approved requests, which proceed to release. Requests whose worktree is missing SHALL be marked needs-attention.
 

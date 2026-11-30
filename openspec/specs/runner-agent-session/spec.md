@@ -49,6 +49,21 @@ The runner SHALL host a local endpoint on the loopback interface, reachable only
 - **WHEN** the agent asks for a screenshot of `https://example.com` or an internal address
 - **THEN** the call is refused and nothing is uploaded
 
+### Requirement: Screenshots say what they show
+The runner SHALL tell the agent what each screenshot actually captured: the final address after redirects, the HTTP status and the page title, with runner-written warnings when the page ended on a different path than requested, looks like a sign-in page, or answered with an error. When a comment attaches screenshots taken in the session, the runner SHALL append to the comment a footer, written by the runner and not the agent, giving each image's final address, status and title and any warning, so a person can see what an image really shows. The agent SHALL be instructed not to present a warned image as evidence of its change.
+
+#### Scenario: Login wall
+- **WHEN** the agent screenshots `/explore` and the preview redirects to `/login`
+- **THEN** the tool result says the page ended on `/login` and looks like a sign-in page, and a comment attaching it carries a footer with that warning
+
+#### Scenario: Normal page
+- **WHEN** the page loads where requested
+- **THEN** the footer shows its address, status and title with no warning
+
+#### Scenario: Image not from the screenshot tool
+- **WHEN** a comment attaches an image that was not taken by the screenshot tool in this session
+- **THEN** it gets no footer line
+
 ### Requirement: Phase permissions
 In triage and discussion before go-ahead the agent SHALL be limited to reading files and the session tools. During implementation it SHALL additionally be able to edit files and run the repo's ordinary development commands in the worktree, with commands that push, merge, release or call hosting CLIs denied.
 

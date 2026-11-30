@@ -68,7 +68,8 @@ Set in `apps/server/.env` for `pnpm dev`, or in `docker-compose.yml` for the con
 Project members review reports in the console (`/projects/<id>`). Captures are visible to project members only: the item and capture endpoints answer `404` to everyone else, and the console shows nothing of them.
 
 - **Feedback list.** One row per report with its note, page, reporter, status and a Captures column with the number of captures (a dash for reports sent before captures existed). Note references such as `[1]` are drawn as small chips. The list never loads capture data.
-- **Item page.** Click a row. The note comes first with its `[n]` chips; click one to scroll to that capture and highlight it. Next to it (below it on narrow screens) are the reporter, page, time, device and viewport, and release.
+- **Item page.** Click a row. The original request is pinned at the top: its note with `[n]` chips (click one to scroll to that capture and highlight it), and next to it (below it on narrow screens) the reporter, page, time, device and viewport, and release. Under it is the thread: the composer first, then the comments, newest first.
+- **Every report is a comment.** The original request is the thread's first comment (its id is the request's id). A later report on the same request, with its own note and its own captures, is another comment: it shows a small "Report" marker, its note with `[n]` chips, its page and release, and its own capture cards. Capture numbers start at 1 within each report, so `[1]` in a comment's note means that comment's capture 1. Plain comments have no captures. Reports from before this model were converted by a one-time migration, so nothing is shown differently for older requests.
 - **Captures.** Each capture is a card with a thumbnail. A screenshot capture lists the elements the reporter pointed at (name, role, text) and their CSS selector with a button to copy it. The thumbnail frames the selection with the marks drawn on it; a capture without marks is the whole page. A recording shows its length and a play glyph.
 - **Large view.** Click a thumbnail to open it larger. Screenshot captures can toggle between the framed selection and the whole page. Recordings play inside the dialog (Play, Pause).
 - **Older reports.** Reports sent before captures existed show a notice instead of captures.
@@ -94,7 +95,7 @@ Every project you can see, with the same rights you have: membership changes app
 Agents also see the captures as images, drawn on the server from the stored snapshot:
 
 - **Timeline.** For a recording, the digest lists what the person did with timestamps: clicks, typing, navigation and errors, naming the elements involved.
-- **Images in `get_feedback`.** Up to 4 captures, each labelled `[n]`: a point capture as the page with the pointed-at elements outlined, a recording as its last frame. Images are JPEGs of at most 1568 px.
+- **Images in `get_feedback`.** Up to 4 captures of the original request and up to 4 of the newest later report comment, each labelled `Original request [n]` or `Comment <id> [n]`: a point capture as the page with the pointed-at elements outlined, a recording as its last frame. Images are JPEGs of at most 1568 px. The digest lists each report comment with its id, note and its own captures; fetch the rest with `get_capture_frames`.
 - **Storyboards.** `get_capture_frames` shows one recording as up to 6 captioned stills in time order, with the clicked elements outlined. For a point capture it returns its still.
 - **Origins.** An image loads resources (stylesheets, images, fonts) only from the project's allowed origins. Anything else is left out, so it can look plainer than the live page. Typed values stay masked, as in the console.
 
@@ -107,7 +108,7 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `list_projects` | The projects you can see. |
 | `list_feedback` | Change requests in a project, newest first, optionally filtered by status; paged. |
 | `get_feedback` | One change request as a Markdown digest, with images of up to 4 captures. |
-| `get_capture_frames` | One capture as images: a recording as up to 6 captioned stills in time order. |
+| `get_capture_frames` | One capture as images: a recording as up to 6 captioned stills in time order. `commentId` (optional) names the report comment the capture belongs to; the default is the original request. Take it from the digest. |
 | `set_feedback_status` | Sets the status to `new`, `in_progress`, `done` or `dismissed`. Needs write access. Cannot set `approved`. |
 | `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. |
 | `upload_attachment` | Uploads a base64 PNG, JPEG or WebP of at most 2 MB for an item and returns an attachment id. Needs `feedback.collaborate`. |
@@ -152,7 +153,9 @@ It lives in `apps/runner` (`@nooted/runner`, command `nooted-runner`). It is a N
 1. **New.** The runner picks up a new request on its next poll, creates a worktree on branch `nooted/<short-id>` and runs a read-only triage. The agent replies in the thread with a question, or with what it would change. No preview starts yet.
 2. **Discuss.** Each member comment resumes the same agent session and gets a reply. Comments sent within a few seconds of each other (`commentDebounceMs`) are handled as one turn.
 3. **Go.** A member sets the request to **In progress** in the console. Only that status change starts implementation. A comment that says "go ahead" does nothing, and the runner never sets In progress itself.
-4. **Review.** The runner runs the preview, the agent makes the change and attaches screenshots, and the runner commits the worktree and records that commit as the reviewed commit. Each further member comment starts another round with a new reviewed commit.
+4. **Review.** The runner runs the preview, the agent makes the change and attaches screenshots, and the runner commits the worktree and records that commit as the reviewed commit. It then posts "Ready for your review: commit …" with what to do next. Each further member comment starts another round with a new reviewed commit.
+
+   The runner cannot judge what a screenshot shows, but it records where the browser really ended up. The agent is told the final address, the HTTP status and the page title, with a warning when the page ended somewhere other than where it was asked to go, looks like a sign-in page, or answered with an error. When a comment attaches screenshots, the runner appends a footer to it (written by the runner, not the agent) giving each image's address, status, title and any warning. If your app has a login wall, tell the agent in `NOOTED.md` how to get past it for screenshots, or it will capture the sign-in page and the footer will say so.
 5. **Approve and release.** A member presses **Approve**. The runner re-reads the request, checks the release gates, merges and pushes, marks the request **Done**, comments the commit and tears the preview down.
 
 If an agent comments or changes the preview after approval, Nooted withdraws the approval and the request goes back to In progress. The runner does nothing about that by itself. It releases only after someone approves again, and a member's next comment resumes the agent.
@@ -368,6 +371,8 @@ Options: `--config <path>` and `-h`/`--help`. Exit codes are `0` for success, `1
 - **`run --dry-run`** does every release step, including the gates and the test command, but does not merge or push. It comments what it would have released, and the request stays Approved. Try this first, on a throwaway clone of your repository and a throwaway Nooted project, before you let it near real work.
 - **`status`** lists the tracked requests from the state file, and does not need a running `run`. Columns are ITEM, ORIGIN, PROJECT, PHASE, BRANCH, PREVIEW and NOTE. Phases are `triage`, `discussion`, `implementing`, `review`, `releasing`, `push_pending`, `needs_attention` and `done`. Below the table, an `origins:` line shows each origin that has tracked requests as `signed in`, `not signed in` (no token file) or `needs login (...) — run: nooted-runner login <origin>`. The last one is written by a running `run` when an origin's sign-in fails, and is ignored once a newer token file shows you logged in again. `signed in` only means a token file exists and nothing current is recorded against it.
 - **`adopt <item-id>`** queues an older request for tracking. A running `run` picks it up within a few seconds, or the next `run` does at startup. Pass `--project <id>` (an id or a name) when the config has several projects. If that id or name exists on more than one origin, `adopt` stops with an error; pass `--origin <url>` (a trusted origin) to choose. `init` takes `--origin` the same way. A request that is already Done or Dismissed is logged as an error and skipped.
+
+When a request is dismissed (or marked Done without being released), the runner stops its preview, drops its preview database and removes its worktree and branch. Before it does, it commits anything uncommitted and keeps a hidden reference to the work, `refs/nooted/saved/<short-id>-<time>` in your repository, which survives branch deletion and `git gc`. It posts a comment in the thread with the commit and how to restore it, for example `git branch my-branch refs/nooted/saved/<short-id>-<time>`. If the save fails it removes nothing and retries. Nothing is saved when the branch has no changes beyond the default branch.
 
 ### Preview manifest
 

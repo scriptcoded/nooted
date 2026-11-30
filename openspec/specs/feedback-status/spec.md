@@ -6,7 +6,7 @@ Gives each change request a status from a fixed set, so people and agents can tr
 ## Requirements
 
 ### Requirement: Defined statuses
-A feedback item's status SHALL be one of New, In progress, Done or Dismissed (`new`, `in_progress`, `done`, `dismissed`). New reports SHALL start as New. The system SHALL reject any other value.
+A feedback item's status SHALL be one of New, In progress, Approved, Done or Dismissed (`new`, `in_progress`, `approved`, `done`, `dismissed`). New reports SHALL start as New. The system SHALL reject any other value. `approved` SHALL be set only by the Approve action (see `feedback-approval`), never by a plain status change.
 
 #### Scenario: New report
 - **WHEN** a report is accepted
@@ -16,8 +16,12 @@ A feedback item's status SHALL be one of New, In progress, Done or Dismissed (`n
 - **WHEN** a status change to `archived` is requested
 - **THEN** it is rejected and the status is unchanged
 
+#### Scenario: Approved through a status change
+- **WHEN** a plain status change to `approved` is requested, from the console or MCP
+- **THEN** it is rejected and the status is unchanged
+
 ### Requirement: Change status in the console
-Project members SHALL be able to change an item's status from its console page. The list SHALL show each item's status.
+Project members SHALL be able to change an item's status from its console page, to any status except `approved`. The list SHALL show each item's status.
 
 #### Scenario: Member changes status
 - **WHEN** a member sets an item to In progress on its page

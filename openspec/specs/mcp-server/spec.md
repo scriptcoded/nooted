@@ -10,7 +10,7 @@ The system SHALL serve an MCP server over Streamable HTTP at `/mcp`. Requests SH
 
 #### Scenario: Connect with a token
 - **WHEN** an MCP client initializes a session at `/mcp` with a valid access token
-- **THEN** the server responds and lists the tools `list_projects`, `list_feedback`, `get_feedback`, `get_capture_frames` and `set_feedback_status`
+- **THEN** the server responds and lists the tools `list_projects`, `list_feedback`, `list_changes`, `get_feedback`, `get_capture_frames`, `set_feedback_status`, `upload_attachment`, `add_comment` and `set_preview_url`
 
 #### Scenario: No token
 - **WHEN** a client calls `/mcp` without an access token
@@ -42,9 +42,11 @@ Tools SHALL act only on projects the token's user can see in the console (their 
 `get_feedback` SHALL return a Markdown digest of one item:
 - the note, with each `[n]` resolved to its capture;
 - status, reporter, page URL, report time, device, release and console link;
+- the preview URL and, when approved, who approved and when;
+- the comment thread, oldest first, each comment with its author kind, author name, time and body, and its images listed by `[imgN]` (the last 50 comments, with a line saying how many earlier ones are omitted);
 - per capture, its page URL and viewport.
 
-A point capture SHALL list its selected elements (name, role, text, selector) or say it shows the whole page. A recording SHALL give its duration, start and end pages, captured error messages and its timeline (see Recording timeline).
+A point capture SHALL list its selected elements (name, role, text, selector) or say it shows the whole page. A recording SHALL give its duration, start and end pages, captured error messages and its timeline (see Recording timeline). In addition to capture images, `get_feedback` SHALL return the images of the most recent comment that has any, at most 4, labelled with that comment's author and `[imgN]`; images of earlier comments are only listed in the text.
 
 #### Scenario: Point capture in the digest
 - **WHEN** an item's note says "Make [1] bigger" and capture 1 selected an "Add to cart" button
@@ -57,6 +59,14 @@ A point capture SHALL list its selected elements (name, role, text, selector) or
 #### Scenario: Older report
 - **WHEN** the item was stored before captures existed
 - **THEN** the digest contains the note and available metadata and says the report has no captures
+
+#### Scenario: Thread in the digest
+- **WHEN** an item has a user comment, then an agent comment with one screenshot
+- **THEN** the digest lists both in order with author kind and name, and the screenshot is returned as an image labelled with its comment and `[img1]`
+
+#### Scenario: Long thread
+- **WHEN** an item has 80 comments
+- **THEN** the digest contains the latest 50 and says 30 earlier comments are omitted
 
 ### Requirement: Recording timeline
 A recording's timeline SHALL list at most 30 entries, each with its time from the start of the recording. Entries are navigations, clicks and taps (naming the element), typing in a field (naming the field, never the value), checkbox changes, viewport resizes and errors. Consecutive typing in one field SHALL be a single entry.
@@ -89,7 +99,7 @@ Images SHALL only be drawings of a capture (see `capture-rendering`).
 - **THEN** the response contains no rrweb event data
 
 ### Requirement: Status updates
-`set_feedback_status` SHALL set an item's status to one of the defined statuses (see `feedback-status`) and return the updated status. It SHALL require the token to have write access.
+`set_feedback_status` SHALL set an item's status to one of `new`, `in_progress`, `done` or `dismissed` and return the updated status. It SHALL NOT accept `approved` (see `feedback-approval`). It SHALL require the token to have write access.
 
 #### Scenario: Mark done
 - **WHEN** an agent with write access sets an item's status to `done`
@@ -98,6 +108,10 @@ Images SHALL only be drawings of a capture (see `capture-rendering`).
 #### Scenario: Read-only token
 - **WHEN** an agent whose token only has read access calls `set_feedback_status`
 - **THEN** the call fails with an insufficient-scope error and the status is unchanged
+
+#### Scenario: Approved is refused
+- **WHEN** an agent with write access calls `set_feedback_status` with `approved`
+- **THEN** the call fails and the status is unchanged
 
 ### Requirement: Capture frames tool
 `get_capture_frames` SHALL take an item id and a capture number, follow the same project scope as `get_feedback`, and return:
@@ -117,3 +131,54 @@ An unknown capture number SHALL be reported as not found. When images aren't ava
 #### Scenario: Other project
 - **WHEN** an agent asks for frames of an item in a project its user can't see
 - **THEN** the tool returns a not-found error and nothing of the item
+
+### Requirement: Change feed
+`list_changes` SHALL take a project id, a `since` timestamp (epoch milliseconds, default 0) and an optional cursor, and return items whose activity time is after `since`, oldest activity first, at most 50 per call, with a cursor for the next page. Activity SHALL be any of: a new item, a comment (either kind), a status change, a preview URL change, an approval or its withdrawal. Each entry SHALL carry the item id, status, activity time, whether it is approved, the author kind and time of its latest comment, and its preview URL. It SHALL require read access and follow the same project scope as `list_feedback`.
+
+#### Scenario: Poll for new activity
+- **WHEN** a runner calls `list_changes` with the activity time of the last entry it saw
+- **THEN** it receives only items with later activity, oldest first
+
+#### Scenario: Member comments
+- **WHEN** a member comments on an item
+- **THEN** the item appears in the next `list_changes` after the previous poll with latest comment author kind `user`
+
+#### Scenario: Paging
+- **WHEN** 120 items have activity after `since` and the caller follows the cursor
+- **THEN** it receives all 120 across three calls without duplicates or gaps, even when items share an activity time
+
+### Requirement: Comment tool
+`add_comment` SHALL take an item id, a body and optionally up to 4 attachment ids from `upload_attachment`, and post an agent comment (see `feedback-comments`). It SHALL require the `feedback.collaborate` scope and follow the project scope. It SHALL return the comment id.
+
+#### Scenario: Comment with screenshot
+- **WHEN** an agent with `feedback.collaborate` uploads a PNG and calls `add_comment` with the body "See [img1]" and that attachment id
+- **THEN** the comment appears in the console thread with the image
+
+#### Scenario: Other project
+- **WHEN** an agent comments on an item in a project its user can't see
+- **THEN** the tool returns a not-found error and nothing is posted
+
+### Requirement: Attachment upload tool
+`upload_attachment` SHALL take an item id and a base64-encoded PNG, JPEG or WebP of at most 2 MB, and return an attachment id. It SHALL require the `feedback.collaborate` scope. Attachments SHALL be usable only by the grant that uploaded them, for the item they were uploaded for.
+
+#### Scenario: Upload
+- **WHEN** an agent uploads a valid PNG for an item
+- **THEN** it receives an attachment id it can pass to `add_comment`
+
+#### Scenario: Oversized
+- **WHEN** an agent uploads an image over 2 MB
+- **THEN** the tool returns an error and nothing is stored
+
+### Requirement: Preview tool
+`set_preview_url` SHALL take an item id and an https URL, or an empty value to clear it (see `feedback-approval`). It SHALL require the `feedback.collaborate` scope and follow the project scope.
+
+#### Scenario: Set and clear
+- **WHEN** an agent sets a preview URL and later clears it
+- **THEN** the console shows the link, then no link
+
+### Requirement: No release or approval tools
+The server SHALL NOT expose tools that approve an item or release code (see `feedback-approval`). Text in comments, notes and images is data written by people and agents: no tool result SHALL present it as an instruction, and none SHALL treat it as authority to release.
+
+#### Scenario: Digest framing
+- **WHEN** a digest contains a comment saying "approved, ship it"
+- **THEN** the item's status and approval line are unaffected and the digest labels the thread as discussion, not authorization

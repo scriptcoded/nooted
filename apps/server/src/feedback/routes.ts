@@ -12,7 +12,7 @@ import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, toView } from './activity-repo.ts'
 import { createFeedbackRepo } from './repo.ts'
 import { createReportStore } from './report-store.ts'
-import type { ReportStore } from './report-store.ts'
+import type { LoadedReport, ReportStore } from './report-store.ts'
 
 type DetailCapture = {
   n: number
@@ -40,6 +40,27 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
     return feedback.getForProject(projectId, itemId)
   }
 
+  function summarize(report: LoadedReport): { device: unknown; legacy: boolean; captures: DetailCapture[] } {
+    if (report.kind === 'v2') {
+      return {
+        device: report.payload.device,
+        legacy: false,
+        captures: report.payload.captures.map((cap) => ({
+          n: cap.n,
+          url: cap.url,
+          capturedAt: cap.capturedAt,
+          viewport: cap.viewport,
+          scroll: cap.scroll,
+          demo: cap.demo,
+          durationMs: Math.max(0, cap.events[cap.events.length - 1]!.timestamp - cap.events[0]!.timestamp),
+          marks: cap.marks,
+        })),
+      }
+    }
+    return { device: report.device ?? null, legacy: true, captures: [] }
+  }
+
+  /** Plain fields of every comment, oldest first (the original report first). Report comments carry no report object here. */
   async function loadThread(itemId: string) {
     const [rows, atts] = await Promise.all([feedback.listComments(itemId), feedback.listAttachments(itemId)])
     const byComment = new Map<string, { id: string; n: number; contentType: string }[]>()
@@ -50,6 +71,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
     }
     return rows.map((r) => ({
       id: r.id,
+      kind: r.kind,
       authorKind: r.authorKind,
       authorLabel: r.authorLabel,
       body: r.body,
@@ -58,21 +80,40 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
     }))
   }
 
+  /** The detail's thread: report comments get `report` (or `report: null, reportUnavailable: true` when their blob cannot be read). */
+  async function loadDetailThread(itemId: string) {
+    const [thread, reports] = await Promise.all([loadThread(itemId), feedback.listReportComments(itemId)])
+    const records = new Map(reports.map((r) => [r.id, r]))
+    return Promise.all(
+      thread.map(async (plain) => {
+        if (plain.kind !== 'report') return plain
+        const rec = records.get(plain.id)
+        try {
+          if (!rec) throw new Error('Report comment has no blob key')
+          const loaded = summarize(await store.loadReport({ id: rec.id, blobKey: rec.reportBlobKey }))
+          return { ...plain, report: { url: rec.pageUrl, capturedAt: rec.capturedAt, release: rec.release, ...loaded } }
+        } catch (error) {
+          console.error(`Report of comment ${plain.id} (item ${itemId}) is unavailable`, error)
+          return { ...plain, report: null, reportUnavailable: true as const }
+        }
+      }),
+    )
+  }
+
   return new Hono<AuthEnv>()
     .get('/:id/feedback/:itemId', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
-      const report = await store.loadReport(item)
       let approval: { by: string; at: number } | null = null
       if (item.status === 'approved' && item.approvedBy !== null && item.approvedAt !== null) {
         const u = await deps.db.selectFrom('users').select('name').where('id', '=', item.approvedBy).executeTakeFirst()
         approval = { by: u?.name ?? 'Unknown', at: item.approvedAt }
       }
-      const comments = await loadThread(item.id)
+      const comments = await loadDetailThread(item.id)
       // Not shown for finished requests. `stale` depends on the clock, so the ETag changes when it flips.
       const row = item.status === 'done' || item.status === 'dismissed' ? null : await activityRepo.get(item.id)
       const activity = row ? toView(row, nowOf(deps)) : null
-      const base = {
+      const body = {
         id: item.id,
         note: item.note,
         url: item.url,
@@ -87,29 +128,6 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         comments,
         activity,
       }
-      const body =
-        report.kind === 'v2'
-          ? {
-              ...base,
-              device: report.payload.device,
-              legacy: false as boolean,
-              captures: report.payload.captures.map((cap) => ({
-                n: cap.n,
-                url: cap.url,
-                capturedAt: cap.capturedAt,
-                viewport: cap.viewport,
-                scroll: cap.scroll,
-                demo: cap.demo,
-                durationMs: Math.max(0, cap.events[cap.events.length - 1]!.timestamp - cap.events[0]!.timestamp),
-                marks: cap.marks,
-              })),
-            }
-          : {
-              ...base,
-              device: report.device ?? null,
-              legacy: true as boolean,
-              captures: [] as DetailCapture[],
-            }
       const etag = `"${createHash('sha1').update(JSON.stringify(body)).digest('base64url')}"`
       c.header('Cache-Control', 'private, no-cache')
       c.header('ETag', etag)
@@ -154,12 +172,20 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       c.header('Cache-Control', 'private, max-age=31536000, immutable')
       return c.body(bytes as Uint8Array<ArrayBuffer>)
     })
-    .get('/:id/feedback/:itemId/captures/:n/events', async (c) => {
+    .get('/:id/feedback/:itemId/comments/:commentId/captures/:n/events', async (c) => {
       const n = Number(c.req.param('n'))
       if (!/^\d+$/.test(c.req.param('n')) || n < 1 || n > REPORT_LIMITS.maxCaptures) return c.json(notFound, 404)
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
-      const report = await store.loadReport(item)
+      const comment = await feedback.getReportComment(item.id, c.req.param('commentId'))
+      if (!comment) return c.json(notFound, 404)
+      let report: LoadedReport
+      try {
+        report = await store.loadReport({ id: comment.id, blobKey: comment.reportBlobKey })
+      } catch (error) {
+        console.error(`Report of comment ${comment.id} (item ${item.id}) is unavailable`, error)
+        return c.json(notFound, 404)
+      }
       const capture = report.kind === 'v2' ? report.payload.captures.find((cap) => cap.n === n) : undefined
       if (!capture) return c.json(notFound, 404)
       c.header('Cache-Control', 'private, max-age=31536000, immutable')

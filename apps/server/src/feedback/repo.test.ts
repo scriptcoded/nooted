@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, it } from 'node:test'
+import { gzipSync } from 'node:zlib'
+import { sql } from 'kysely'
+import type { ReportPayload } from '@nooted/shared'
+import { createFsBlobStore } from '../blobs.ts'
 import { createKysely, openDatabase } from '../db/node-sqlite-adapter.ts'
 import { migrateToLatest } from '../db/migrate.ts'
 import type { DB } from '../db/schema.ts'
@@ -182,5 +189,148 @@ describe('feedback repo collaboration', () => {
     const later = await t.repo.listChanges('p1', { since: 1000, limit: 50 })
     assert.deepEqual(later.entries.map((e) => e.id), ['f2', 'f3', 'f0'])
     assert.equal(later.entries.every((e) => e.updatedAt > 1000), true)
+  })
+})
+
+const capture = (n: number) => ({
+  n,
+  url: 'https://shop.example.com/cart',
+  capturedAt: 1_700_000_000_000,
+  viewport: { width: 800, height: 600 },
+  scroll: { x: 0, y: 0 },
+  demo: false,
+  events: [
+    { type: 4, timestamp: 1, data: {} },
+    { type: 2, timestamp: 2, data: {} },
+  ],
+  marks: [],
+})
+
+function report(clientReportId: string, note = 'Follow-up [1]', captures = 1) {
+  const payload = {
+    clientReportId,
+    note,
+    url: 'https://shop.example.com/pay',
+    capturedAt: 1_700_000_001_000,
+    release: 'v9',
+    device: { userAgent: 'test', viewport: { width: 800, height: 600, devicePixelRatio: 2 } },
+    captures: Array.from({ length: captures }, (_, i) => capture(i + 1)),
+  } as ReportPayload
+  return { payload, compressed: gzipSync(Buffer.from(JSON.stringify(payload))) }
+}
+
+describe('report comments', () => {
+  let t: Awaited<ReturnType<typeof setup>>
+  let blobs: ReturnType<typeof createFsBlobStore>
+  const reporter = { id: 'u1', name: 'Ada' }
+  const origin = (id: string, createdAt: number, projectId = 'p1') =>
+    t.db
+      .insertInto('feedback_comments')
+      .values({
+        id, item_id: id, kind: 'report', author_kind: 'user', author_user_id: 'u1', author_label: 'A', body: 'n',
+        report_blob_key: `k-${id}`, capture_count: 2, page_url: 'https://x', captured_at: 1, client_report_id: `c-${id}`, created_at: createdAt,
+      })
+      .execute()
+  beforeEach(async () => {
+    t = await setup()
+    blobs = createFsBlobStore(await mkdtemp(join(tmpdir(), 'nooted-repo-blobs-')))
+    await t.addItem('f1')
+    await origin('f1', 1000)
+  })
+
+  it('stores a follow-up report under its own id, numbering captures per comment', async () => {
+    t.tick(2000)
+    const r = report('cr-1', 'See [1]')
+    const c = await t.repo.addReportComment('p1', 'f1', reporter, r, { blobs })
+    assert.ok(c)
+    assert.notEqual(c.id, 'f1')
+    assert.equal(c.itemId, 'f1')
+    assert.equal(c.kind, 'report')
+    assert.equal(c.authorKind, 'user')
+    assert.equal(c.authorUserId, 'u1')
+    assert.equal(c.authorLabel, 'Ada')
+    assert.equal(c.body, 'See [1]')
+    assert.equal(c.pageUrl, 'https://shop.example.com/pay')
+    assert.equal(c.capturedAt, 1_700_000_001_000)
+    assert.equal(c.release, 'v9')
+    assert.equal(c.captureCount, 1)
+    assert.equal(c.clientReportId, 'cr-1')
+    assert.equal(c.createdAt, 2000)
+    assert.ok(!('reportBlobKey' in c))
+    const stored = await blobs.get(`projects/p1/reports/${c.id}.json.gz`)
+    assert.ok(stored && Buffer.compare(Buffer.from(stored), Buffer.from(r.compressed)) === 0)
+
+    // The original (2 captures) and the follow-up (capture 1) are separate comments with separate counts.
+    const listed = await t.repo.listComments('f1')
+    assert.deepEqual(listed.map((x) => [x.id, x.kind, x.captureCount]), [['f1', 'report', 2], [c.id, 'report', 1]])
+    const records = await t.repo.listReportComments('f1')
+    assert.deepEqual(records.map((x) => x.reportBlobKey), ['k-f1', `projects/p1/reports/${c.id}.json.gz`])
+    assert.equal((await t.repo.getOriginalReport('f1'))?.id, 'f1')
+    assert.equal((await t.repo.getReportComment('f1', c.id))?.captureCount, 1)
+    assert.deepEqual(await t.repo.getComment('f1', c.id), c)
+    assert.equal(await t.repo.getComment('f1', 'nope'), null)
+  })
+
+  it('bumps updated_at and keeps an approval in place', async () => {
+    t.tick(1500)
+    assert.equal(await t.repo.approve('p1', 'f1', 'u1'), 'ok')
+    t.tick(3000)
+    await t.repo.addReportComment('p1', 'f1', reporter, report('cr-1'), { blobs })
+    const i = await t.item('f1')
+    assert.equal(i.status, 'approved')
+    assert.equal(i.approvedBy, 'u1')
+    assert.equal(i.approvedAt, 1500)
+    assert.equal(i.updatedAt, 3000)
+  })
+
+  it('is idempotent by client report id and stores no second blob', async () => {
+    const first = await t.repo.addReportComment('p1', 'f1', reporter, report('cr-1'), { blobs })
+    const puts: string[] = []
+    const put = blobs.put
+    blobs.put = (k, b) => (puts.push(k), put(k, b))
+    t.tick(5000)
+    const again = await t.repo.addReportComment('p1', 'f1', reporter, report('cr-1'), { blobs })
+    assert.deepEqual(again, first)
+    assert.deepEqual(puts, [])
+    assert.equal((await t.repo.listReportComments('f1')).length, 2)
+    assert.equal((await t.item('f1')).updatedAt, 1000) // the retry did not bump again
+  })
+
+  it('returns null for an item of another project and stores nothing', async () => {
+    const puts: string[] = []
+    const put = blobs.put
+    blobs.put = (k, b) => (puts.push(k), put(k, b))
+    assert.equal(await t.repo.addReportComment('p2', 'f1', reporter, report('cr-1'), { blobs }), null)
+    assert.equal(await t.repo.addReportComment('p1', 'nope', reporter, report('cr-1'), { blobs }), null)
+    assert.deepEqual(puts, [])
+    assert.equal((await t.repo.listComments('f1')).length, 1)
+  })
+
+  it('removes the blob when the insert fails', async () => {
+    const deleted: string[] = []
+    const del = blobs.delete
+    blobs.delete = (k) => (deleted.push(k), del(k))
+    await sql`CREATE TRIGGER boom BEFORE INSERT ON feedback_comments BEGIN SELECT RAISE(ABORT, 'boom'); END`.execute(t.db)
+    await assert.rejects(t.repo.addReportComment('p1', 'f1', reporter, report('cr-1'), { blobs }), /boom/)
+    assert.equal((await t.item('f1')).updatedAt, 1000) // the bump rolled back too
+    assert.equal(deleted.length, 1)
+    assert.equal(await blobs.get(deleted[0]!), null)
+  })
+
+  it('lists plain comments as plain, and the original first on equal timestamps', async () => {
+    t.tick(1000)
+    const plain = await t.repo.addComment('p1', 'f1', user, 'hello')
+    assert.equal(plain?.kind, 'comment')
+    assert.equal(plain?.captureCount, 0)
+    assert.equal(plain?.pageUrl, null)
+    assert.equal(plain?.clientReportId, null)
+    assert.deepEqual((await t.repo.listComments('f1')).map((c) => c.id), ['f1', plain!.id])
+    assert.deepEqual((await t.repo.listReportComments('f1')).map((c) => c.id), ['f1'])
+    assert.equal(await t.repo.getReportComment('f1', plain!.id), null)
+  })
+
+  it('does not treat an item without a report comment as having an original', async () => {
+    await t.addItem('bare')
+    assert.equal(await t.repo.getOriginalReport('bare'), null)
   })
 })

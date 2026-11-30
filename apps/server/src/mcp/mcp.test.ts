@@ -7,6 +7,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { setup as oauthSetup } from '../oauth/test-utils.ts'
 import { RenderError } from '../render/errors.ts'
 import type { CaptureRenderer, RenderContext } from '../render/renderer.ts'
+import { ReportPayload } from '@nooted/shared'
+import { createFeedbackRepo } from '../feedback/repo.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
 import { MCP_BODY_LIMIT } from './routes.ts'
 
@@ -27,6 +29,13 @@ const pointCapture = {
   ],
   marks: [{ nodeId: 5, tag: 'button', role: 'button', name: 'Add to cart', text: 'Add to cart', selector: '#fx-counter', rect: { x: 1, y: 2, width: 3, height: 4 } }],
 }
+const PAY_URL = 'https://shop.example.com/pay'
+const payCapture = (n: number) => ({
+  ...pointCapture,
+  n,
+  url: PAY_URL,
+  marks: [{ nodeId: 7, tag: 'button', role: 'button', name: 'Pay now', text: 'Pay now', selector: '#pay-now', rect: { x: 1, y: 2, width: 3, height: 4 } }],
+})
 const recordingCapture = {
   ...pointCapture,
   n: 2,
@@ -73,6 +82,25 @@ async function setup(renderer?: CaptureRenderer) {
     return ((await res.json()) as { id: string }).id
   }
 
+  // Adds a later report comment to an item through the repo (there is no public endpoint for it yet).
+  let clock = Date.now() + 10_000
+  const followUp = async (projectId: string, itemId: string, captures: unknown[], note: string) => {
+    const payload = ReportPayload.parse({
+      clientReportId: randomUUID(),
+      note,
+      url: PAY_URL,
+      capturedAt: 1_700_000_100_000,
+      release: 'v2',
+      device: { userAgent: CHROME, viewport: { width: 800, height: 600, devicePixelRatio: 2 } },
+      captures,
+    })
+    const compressed = new Uint8Array(gzipSync(Buffer.from(JSON.stringify(payload))))
+    const repo = createFeedbackRepo(t.db, { now: () => clock++ })
+    const comment = await repo.addReportComment(projectId, itemId, { id: userRow.id, name: 'Ada' }, { payload, compressed }, { blobs: t.blobs })
+    assert.ok(comment)
+    return comment.id
+  }
+
   async function client(accessToken: string) {
     const transport = new StreamableHTTPClientTransport(new URL('http://localhost:5173/mcp'), {
       requestInit: { headers: { authorization: `Bearer ${accessToken}` } },
@@ -115,7 +143,7 @@ async function setup(renderer?: CaptureRenderer) {
         .execute()
     }
   }
-  return { ...s, userRow, upload, client, connectClient, call, bulk }
+  return { ...s, userRow, upload, followUp, client, connectClient, call, bulk }
 }
 
 describe('/mcp', () => {
@@ -368,8 +396,8 @@ describe('/mcp', () => {
       const kinds = res.content.map((x) => x.type)
       assert.deepEqual(kinds, ['text', 'text', 'image', 'text', 'image'])
       assert.match(res.content[0]!.text!, new RegExp(`# Change request ${id}`))
-      assert.match(res.content[1]!.text!, /^\[1\] Pointed at/)
-      assert.match(res.content[3]!.text!, /^\[2\] Recording, 0:12/)
+      assert.match(res.content[1]!.text!, /^Original request \[1\] Pointed at/)
+      assert.match(res.content[3]!.text!, /^Original request \[2\] Recording, 0:12/)
       const images = imagesOf(res.content)
       assert.ok(images.every((x) => x.mimeType === 'image/jpeg'))
       assert.deepEqual(bytesOf(images[0]!), [...jpeg(1)])
@@ -543,6 +571,209 @@ describe('/mcp', () => {
       }
       await c.close()
     })
+    describe('follow-up report comments', () => {
+      function spyRenderer() {
+        const calls: { commentId: string; n: number; kind: 'still' | 'frames' }[] = []
+        const { renderer } = fakeRenderer({
+          still: async (ctx) => (calls.push({ commentId: ctx.commentId, n: ctx.capture.n, kind: 'still' }), jpeg(ctx.capture.n)),
+          frames: async (ctx) => {
+            calls.push({ commentId: ctx.commentId, n: ctx.capture.n, kind: 'frames' })
+            return [{ t: 0, caption: '0:00  start', image: jpeg(100 + ctx.capture.n) }]
+          },
+        })
+        return { renderer, calls }
+      }
+      const imageLabels = (content: { type: string; text?: string }[]) =>
+        content.flatMap((x, i) => (x.type === 'text' && content[i + 1]?.type === 'image' ? [x.text!] : []))
+
+      it('lists the follow-up with its id, note and its own capture, apart from the original', async () => {
+        const s = await setup()
+        const id = await s.upload('p1', [pointCapture], 'Original [1]')
+        const fid = await s.followUp('p1', id, [payCapture(1)], 'Later [1]')
+        const { c } = await s.connectClient()
+        const res = await s.call(c, 'get_feedback', { itemId: id })
+        assert.ok(!res.isError, res.text)
+        assert.match(res.text, new RegExp(`comment ${fid}\\b`))
+        assert.match(res.text, /Follow-up report · Page: https:\/\/shop\.example\.com\/pay · Release: v2/)
+        assert.match(res.text, /Later \[1\]/)
+        assert.match(res.text, new RegExp(`#### Captures of comment ${fid}\\n##### \\[1\\] Pointed at, on /pay`))
+        assert.match(res.text, /- "Pay now" \(button\): selector `#pay-now`/)
+        // The original's capture 1 is still its own.
+        const [head, thread] = res.text.split('## Discussion')
+        assert.match(head!, /## Captures\n### \[1\] Pointed at, on \/cart[\s\S]*"Add to cart"/)
+        assert.ok(!head!.includes('Pay now'))
+        assert.ok(!thread!.includes('Add to cart'))
+        await c.close()
+      })
+
+      it('returns stills for the original and the follow-up, labelled by report', async () => {
+        const { renderer, calls } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [pointCapture], 'Original [1]')
+        const fid = await s.followUp('p1', id, [payCapture(1), { ...payCapture(2), demo: false }], 'Later [1] [2]')
+        const { c } = await s.connectClient()
+        const res = await s.call(c, 'get_feedback', { itemId: id })
+        assert.ok(!res.isError, res.text)
+        assert.equal(imagesOf(res.content).length, 3)
+        const labels = imageLabels(res.content)
+        assert.equal(labels.length, 3)
+        assert.match(labels[0]!, /^Original request \[1\] Pointed at/)
+        assert.match(labels[1]!, new RegExp(`^Comment ${fid} \\[1\\] Pointed at`))
+        assert.match(labels[2]!, new RegExp(`^Comment ${fid} \\[2\\] Pointed at`))
+        assert.deepEqual(calls.map((x) => [x.commentId === id ? 'orig' : 'follow', x.n]).sort(), [['follow', 1], ['follow', 2], ['orig', 1]])
+        await c.close()
+      })
+
+      it('draws only the newest later report comment that has captures', async () => {
+        const { renderer, calls } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [pointCapture], 'Original [1]')
+        const older = await s.followUp('p1', id, [payCapture(1)], 'Older')
+        const newer = await s.followUp('p1', id, [payCapture(1)], 'Newer')
+        await s.followUp('p1', id, [], 'Newest, no captures')
+        const { c } = await s.connectClient()
+        const res = await s.call(c, 'get_feedback', { itemId: id })
+        assert.equal(imagesOf(res.content).length, 2)
+        const labels = imageLabels(res.content)
+        assert.match(labels[1]!, new RegExp(`^Comment ${newer} \\[1\\]`))
+        assert.ok(!calls.some((x) => x.commentId === older))
+        // Both are still listed in the text.
+        assert.match(res.text, new RegExp(`comment ${older}`))
+        await c.close()
+      })
+
+      it('caps each source at 4 images and says how to fetch the rest', async () => {
+        const { renderer, calls } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [1, 2, 3, 4, 5].map(captureN), 'Original')
+        const fid = await s.followUp('p1', id, [1, 2, 3, 4, 5, 6].map(payCapture), 'Later')
+        const { c } = await s.connectClient()
+        const res = await s.call(c, 'get_feedback', { itemId: id })
+        assert.equal(imagesOf(res.content).length, 8)
+        assert.equal(calls.length, 8)
+        const intro = res.content[0]!.text!
+        assert.match(intro, /Images for \[5\] aren't included: call get_capture_frames with the item id and the capture number\./)
+        assert.match(intro, new RegExp(`Images for \\[5\\], \\[6\\] of Comment ${fid} aren't included: call get_capture_frames with the item id, the capture number and commentId ${fid}\\.`))
+        await c.close()
+      })
+
+      it('notes failed and unavailable renders in one line each', async () => {
+        const failing = fakeRenderer({
+          still: async (ctx) => {
+            if (ctx.capture.n === 1) throw new RenderError('failed', 'boom')
+            return jpeg(1)
+          },
+        })
+        const s = await setup(failing.renderer)
+        const id = await s.upload('p1', [pointCapture], 'Original')
+        const fid = await s.followUp('p1', id, [payCapture(1)], 'Later')
+        const { c } = await s.connectClient()
+        const res = await s.call(c, 'get_feedback', { itemId: id })
+        assert.ok(!res.isError)
+        assert.match(res.text, /Image for \[1\] could not be drawn\./)
+        assert.match(res.text, new RegExp(`Image for Comment ${fid} \\[1\\] could not be drawn\\.`))
+        await c.close()
+
+        const s2 = await setup()
+        const id2 = await s2.upload('p1', [pointCapture], 'Original')
+        await s2.followUp('p1', id2, [payCapture(1)], 'Later')
+        const { c: c2 } = await s2.connectClient()
+        const res2 = await s2.call(c2, 'get_feedback', { itemId: id2 })
+        assert.equal(res2.text.match(/Images aren't available on this server\./g)?.length, 1)
+        await c2.close()
+      })
+
+      it('still answers when a follow-up blob is unreadable', async () => {
+        const { renderer } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [pointCapture], 'Original [1]')
+        const fid = await s.followUp('p1', id, [payCapture(1)], 'Later [1]')
+        await s.t.blobs.delete(`projects/p1/reports/${fid}.json.gz`)
+        const { c } = await s.connectClient()
+        const res = await s.call(c, 'get_feedback', { itemId: id })
+        assert.ok(!res.isError, res.text)
+        assert.match(res.text, /The captures of this report are unavailable\./)
+        assert.match(res.text, /Later \[1\]/)
+        assert.equal(imagesOf(res.content).length, 1) // the original's
+        const frames = await s.call(c, 'get_capture_frames', { itemId: id, capture: 1, commentId: fid })
+        assert.equal(frames.isError, true)
+        await c.close()
+      })
+
+      it('get_capture_frames takes the capture from the chosen report comment', async () => {
+        const { renderer, calls } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [pointCapture, recordingCapture], 'Original')
+        const fid = await s.followUp('p1', id, [payCapture(1), { ...recordingCapture, n: 2, url: PAY_URL, events: recordingCapture.events.map((e) => (e.type === 5 ? { ...e, data: { ...e.data, payload: { ...e.data.payload, message: 'pay failed' } } } : e)) }], 'Later')
+        const { c } = await s.connectClient()
+
+        const original = await s.call(c, 'get_capture_frames', { itemId: id, capture: 1 })
+        assert.match(original.text, /"Add to cart"/)
+        assert.ok(!original.text.includes('Pay now'))
+        const explicit = await s.call(c, 'get_capture_frames', { itemId: id, capture: 1, commentId: id })
+        assert.match(explicit.text, /"Add to cart"/)
+
+        const later = await s.call(c, 'get_capture_frames', { itemId: id, capture: 1, commentId: fid })
+        assert.ok(!later.isError, later.text)
+        assert.match(later.text, /"Pay now"/)
+        assert.ok(!later.text.includes('Add to cart'))
+        const rec = await s.call(c, 'get_capture_frames', { itemId: id, capture: 2, commentId: fid })
+        assert.match(rec.text, /Recording, 0:12/)
+        assert.match(rec.text, /- pay failed/)
+        assert.ok(!rec.text.includes('x is undefined'))
+        assert.deepEqual(calls.map((x) => [x.commentId === id ? 'orig' : 'follow', x.n, x.kind]), [['orig', 1, 'still'], ['orig', 1, 'still'], ['follow', 1, 'still'], ['follow', 2, 'frames']])
+        await c.close()
+      })
+
+      it('reports unknown, foreign, plain and other-project comments and unknown captures as not found', async () => {
+        const { renderer, calls } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [pointCapture], 'A')
+        const fid = await s.followUp('p1', id, [payCapture(1)], 'Later')
+        const otherItem = await s.upload('p1', [pointCapture], 'B')
+        const foreign = await s.followUp('p1', otherItem, [payCapture(1)], 'Other later')
+        await s.t.db
+          .insertInto('feedback_comments')
+          .values({ id: 'plain1', item_id: id, author_kind: 'user', author_user_id: s.userRow.id, author_label: 'Ada', body: 'hi', created_at: 5 })
+          .execute()
+        const p2Item = await s.upload('p2', [pointCapture], 'P2')
+        const p2Follow = await s.followUp('p2', p2Item, [payCapture(1)], 'P2 later')
+        const { c } = await s.connectClient()
+        const cases = [
+          { itemId: id, capture: 1, commentId: 'nope' },
+          { itemId: id, capture: 1, commentId: foreign },
+          { itemId: id, capture: 1, commentId: 'plain1' },
+          { itemId: id, capture: 2, commentId: fid },
+          { itemId: p2Item, capture: 1, commentId: p2Follow },
+          { itemId: p2Item, capture: 1 },
+        ]
+        for (const args of cases) {
+          const res = await s.call(c, 'get_capture_frames', args)
+          assert.equal(res.isError, true, JSON.stringify(args))
+          assert.equal(res.text, 'Not found.', JSON.stringify(args))
+        }
+        assert.deepEqual(calls, [])
+        await c.close()
+      })
+
+      it('never puts rrweb data in any response involving a follow-up', async () => {
+        const { renderer } = spyRenderer()
+        const s = await setup(renderer)
+        const id = await s.upload('p1', [pointCapture], 'Original')
+        const fid = await s.followUp('p1', id, [payCapture(1), { ...recordingCapture, n: 2 }], 'Later')
+        const { c } = await s.connectClient()
+        const responses = [
+          await s.call(c, 'get_feedback', { itemId: id }),
+          await s.call(c, 'get_capture_frames', { itemId: id, capture: 1, commentId: fid }),
+          await s.call(c, 'get_capture_frames', { itemId: id, capture: 2, commentId: fid }),
+        ]
+        for (const res of responses) {
+          const whole = JSON.stringify(res.content.filter((x) => x.type === 'text'))
+          for (const bad of RRWEB_MARKERS) assert.ok(!whole.includes(bad), bad)
+        }
+        await c.close()
+      })
+    })
   })
 
   describe('collaboration tools', () => {
@@ -564,7 +795,7 @@ describe('/mcp', () => {
         assert.equal(res.isError, true, name)
         assert.match(res.text, /permission to collaborate/)
       }
-      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'comment').execute()).length, 0)
       await c.close()
     })
 
@@ -580,7 +811,7 @@ describe('/mcp', () => {
       assert.equal(att.blob_key, `attachments/${id}/${attachmentId}`)
       const res = await s.call(c, 'add_comment', { itemId: id, body: 'See [img1]', attachmentIds: [attachmentId] })
       assert.ok(!res.isError, res.text)
-      const row = await s.t.db.selectFrom('feedback_comments').selectAll().executeTakeFirstOrThrow()
+      const row = await s.t.db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'comment').executeTakeFirstOrThrow()
       assert.equal(row.id, (res.r.structuredContent as { commentId: string }).commentId)
       assert.equal(row.author_kind, 'agent')
       assert.equal(row.author_label, 'Claude Code')
@@ -623,7 +854,7 @@ describe('/mcp', () => {
       assert.equal(foreign.isError, true)
       const wrongItem = await s.call(a.c, 'add_comment', { itemId: other, body: 'wrong', attachmentIds: [mine] })
       assert.equal(wrongItem.isError, true)
-      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'comment').execute()).length, 0)
       const ok = await s.call(a.c, 'add_comment', { itemId: id, body: 'ok', attachmentIds: [mine] })
       assert.ok(!ok.isError, ok.text)
       await a.c.close()
@@ -706,7 +937,7 @@ describe('/mcp', () => {
       assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'clear' })).isError)
       assert.equal(await row(), undefined)
       assert.deepEqual({ ...(await item()) }, before)
-      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'comment').execute()).length, 0)
       await c.close()
     })
 
@@ -767,6 +998,8 @@ describe('/mcp', () => {
       assert.ok(text.includes('Comment number 79'))
       assert.ok(text.includes('Comment number 30'))
       assert.ok(!text.includes('Comment number 29\n'))
+      // The original report is above the thread, not one of its comments.
+      assert.equal(text.split('Mine [1]').length, 2)
       await c.close()
     })
 
@@ -807,6 +1040,7 @@ describe('/mcp', () => {
         .values({ id: 'h1', item_id: id, author_kind: 'user', author_user_id: s.userRow.id, author_label: 'Ada', body: 'hi', created_at: 4_242 })
         .execute()
       await s.t.db.updateTable('feedback_items').set({ updated_at: 4_242 }).where('id', '=', id).execute()
+      await s.t.db.updateTable('feedback_comments').set({ created_at: 1 }).where('id', '=', id).execute() // the original report
       const res = await s.call(c, 'list_changes', { projectId: 'p1', since: 4_000 })
       const entry = (res.r.structuredContent as { entries: { id: string; latestComment: { authorKind: string; createdAt: number } }[] }).entries[0]
       assert.equal(entry?.id, id)

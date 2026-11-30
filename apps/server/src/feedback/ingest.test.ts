@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { hc } from 'hono/client'
+import { sql } from 'kysely'
 import type { AppType } from '../app.ts'
 import { issueUploadToken, revokeUploadToken } from '../sdk/tokens.ts'
 import { createTestApp, signIn } from '../test-helpers.ts'
@@ -100,6 +101,65 @@ describe('POST /api/sdk/reports', () => {
     const res = await t.app.request('/api/projects/p1/feedback', { headers: { cookie: member.cookie } })
     const { items } = (await res.json()) as { items: { captureCount: number }[] }
     assert.equal(items[0]?.captureCount, 2)
+  })
+
+  it('creates the first report comment together with the request', async () => {
+    const { t, tokenFor, upload, rows, userId } = await setup()
+    const body = gz(payload({ note: 'see [1]', captures: [capture(1)] }))
+    const { id } = (await (await upload(await tokenFor('p1'), body)).json()) as { id: string }
+    const [row] = await rows()
+    const comments = await t.db.selectFrom('feedback_comments').selectAll().execute()
+    assert.equal(comments.length, 1)
+    const c = comments[0]!
+    assert.equal(c.id, id)
+    assert.equal(c.item_id, id)
+    assert.equal(c.kind, 'report')
+    assert.equal(c.author_kind, 'user')
+    assert.equal(c.author_user_id, userId)
+    assert.equal(c.author_label, 'Dev')
+    assert.equal(c.body, 'see [1]')
+    assert.equal(c.report_blob_key, `projects/p1/reports/${id}.json.gz`)
+    assert.equal(c.capture_count, 1)
+    assert.equal(c.page_url, 'https://shop.example.com/cart')
+    assert.equal(c.captured_at, 1_700_000_000_000)
+    assert.equal(c.release, 'v1.2.3')
+    assert.equal(c.client_report_id, row?.client_report_id)
+    assert.equal(c.created_at, row?.created_at)
+  })
+
+  it('a retry returns 200 with the same id and creates no second comment or blob', async () => {
+    const { t, tokenFor, upload, puts } = await setup()
+    const token = await tokenFor('p1')
+    const body = gz(payload())
+    const first = (await (await upload(token, body)).json()) as { id: string }
+    const putsBefore = puts.length
+    const retry = await upload(token, body)
+    assert.equal(retry.status, 200)
+    assert.deepEqual(await retry.json(), first)
+    assert.equal(puts.length, putsBefore)
+    assert.equal((await t.db.selectFrom('feedback_comments').selectAll().execute()).length, 1)
+  })
+
+  it('concurrent duplicates leave one request, one comment and one blob', async () => {
+    const { t, tokenFor, upload } = await setup()
+    const token = await tokenFor('p1')
+    const body = gz(payload())
+    const results = await Promise.all([upload(token, body), upload(token, body), upload(token, body)])
+    const ids = new Set(await Promise.all(results.map(async (r) => ((await r.json()) as { id: string }).id)))
+    assert.equal(ids.size, 1)
+    assert.equal((await t.db.selectFrom('feedback_items').selectAll().execute()).length, 1)
+    assert.equal((await t.db.selectFrom('feedback_comments').selectAll().execute()).length, 1)
+    assert.ok(await t.blobs.get(`projects/p1/reports/${[...ids][0]}.json.gz`))
+  })
+
+  it('a failing comment insert leaves neither request nor blob', async () => {
+    const { t, tokenFor, upload, rows, puts } = await setup()
+    await sql`CREATE TRIGGER boom BEFORE INSERT ON feedback_comments BEGIN SELECT RAISE(ABORT, 'boom'); END`.execute(t.db)
+    const res = await upload(await tokenFor('p1'), gz(payload()))
+    assert.equal(res.status, 500)
+    assert.equal((await rows()).length, 0)
+    assert.equal(puts.length, 1)
+    assert.equal(await t.blobs.get(puts[0]!), null)
   })
 
   it('rejects a missing token with 401', async () => {

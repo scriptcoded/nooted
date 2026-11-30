@@ -9,12 +9,16 @@ import { useCaptureEvents } from '../replay/useCaptureEvents.ts'
 interface CaptureCardProps {
   projectId: string
   itemId: string
+  /** The comment (report) the capture belongs to; capture numbers are only unique within it. */
+  commentId: string
   capture: DialogCapture & { capturedAt: string | number }
   highlighted: boolean
   onCopy: (selector: string) => void
 }
 
-export function CaptureCard({ projectId, itemId, capture, highlighted, onCopy }: CaptureCardProps) {
+export const captureDomId = (commentId: string, n: number) => `capture-${commentId}-${n}`
+
+export function CaptureCard({ projectId, itemId, commentId, capture, highlighted, onCopy }: CaptureCardProps) {
   const [visible, setVisible] = useState(false)
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -40,12 +44,12 @@ export function CaptureCard({ projectId, itemId, capture, highlighted, onCopy }:
     return () => observer.disconnect()
   }, [])
 
-  const events = useCaptureEvents(projectId, itemId, capture.n, visible)
+  const events = useCaptureEvents(projectId, itemId, commentId, capture.n, visible)
 
   return (
     <Paper
       ref={root}
-      id={`capture-${capture.n}`}
+      id={captureDomId(commentId, capture.n)}
       data-testid="capture-card"
       data-highlighted={highlighted ? 'true' : undefined}
       variant="outlined"
@@ -114,7 +118,7 @@ export function CaptureCard({ projectId, itemId, capture, highlighted, onCopy }:
             </Stack>
           ))}
       </Box>
-      <CaptureDialog projectId={projectId} itemId={itemId} capture={capture} open={open} onClose={() => setOpen(false)} />
+      <CaptureDialog projectId={projectId} itemId={itemId} commentId={commentId} capture={capture} open={open} onClose={() => setOpen(false)} />
     </Paper>
   )
 }

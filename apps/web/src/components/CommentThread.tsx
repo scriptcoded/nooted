@@ -1,10 +1,12 @@
-import { useState } from 'react'
-import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
+import { useState, type ComponentProps } from 'react'
+import { Alert, Box, Button, Chip, Link, Paper, Stack, TextField, Typography } from '@mui/material'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { splitComment } from '@nooted/shared/comment'
 import { api } from '../api.ts'
 import { toApiError } from '../queries.ts'
-import { absoluteTime } from '../format.ts'
+import { absoluteTime, isHttpUrl, pageLabel } from '../format.ts'
+import { CaptureCard } from './CaptureCard.tsx'
+import { NoteText } from './NoteText.tsx'
 
 export const MAX_COMMENT_LENGTH = 4000
 
@@ -15,6 +17,81 @@ export interface ThreadComment {
   body: string
   createdAt: number
   attachments: { id: string; n: number; contentType: string }[]
+  kind?: string
+  report?: ThreadReport | null
+  reportUnavailable?: boolean
+}
+
+export interface ThreadReport {
+  url: string
+  capturedAt?: string | number
+  release: string | null
+  device?: { userAgent: string; viewport: { width: number; height: number; devicePixelRatio: number } } | null
+  legacy?: boolean
+  captures: ComponentProps<typeof CaptureCard>['capture'][]
+}
+
+/** The `highlighted` key for a capture: capture numbers are per comment. */
+export const captureKey = (commentId: string, n: number) => `${commentId}:${n}`
+
+// A report comment: its note with `[n]` refs scoped to its own captures, page, release and capture cards.
+function ReportBody({
+  projectId,
+  itemId,
+  comment,
+  highlighted,
+  onJump,
+  onCopy,
+}: {
+  projectId: string
+  itemId: string
+  comment: ThreadComment
+  highlighted: string | null
+  onJump: (n: number, commentId?: string) => void
+  onCopy: (selector: string) => void
+}) {
+  const report = comment.report
+  const captures = report?.captures ?? []
+  return (
+    <Stack spacing={1.5}>
+      <Typography variant="body2" data-testid="report-note" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        <NoteText note={comment.body} scope={comment.id} onRef={onJump} available={captures.map((c) => c.n)} />
+      </Typography>
+      {report && (
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ overflowWrap: 'anywhere' }}>
+          {isHttpUrl(report.url) ? (
+            <Link href={report.url} target="_blank" rel="noopener noreferrer" variant="caption">
+              {pageLabel(report.url)}
+            </Link>
+          ) : (
+            pageLabel(report.url)
+          )}
+          {report.release && (
+            <Box component="span" sx={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+              {' · '}
+              {report.release}
+            </Box>
+          )}
+        </Typography>
+      )}
+      {comment.reportUnavailable && (
+        <Typography variant="body2" color="text.secondary">
+          The captures of this report are unavailable.
+        </Typography>
+      )}
+      {captures.map((c) => (
+        <CaptureCard
+          key={c.n}
+          projectId={projectId}
+          itemId={itemId}
+          commentId={comment.id}
+          capture={c}
+          highlighted={highlighted === captureKey(comment.id, c.n)}
+          onCopy={onCopy}
+        />
+      ))}
+    </Stack>
+  )
 }
 
 // The body is rendered as React text children only (never as HTML), with `[imgN]` swapped for the Nth attachment.
@@ -40,7 +117,21 @@ function CommentBody({ projectId, itemId, comment }: { projectId: string; itemId
   )
 }
 
-export function CommentThread({ projectId, itemId, comments }: { projectId: string; itemId: string; comments: ThreadComment[] }) {
+export function CommentThread({
+  projectId,
+  itemId,
+  comments,
+  highlighted,
+  onJump,
+  onCopy,
+}: {
+  projectId: string
+  itemId: string
+  comments: ThreadComment[]
+  highlighted: string | null
+  onJump: (n: number, commentId?: string) => void
+  onCopy: (selector: string) => void
+}) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -120,8 +211,13 @@ export function CommentThread({ projectId, itemId, comments }: { projectId: stri
               <Typography variant="caption" color="text.secondary">
                 {absoluteTime(c.createdAt)}
               </Typography>
+              {c.kind === 'report' && <Chip label="Report" size="small" variant="outlined" sx={{ height: 20, fontSize: '0.7rem' }} />}
             </Stack>
-            <CommentBody projectId={projectId} itemId={itemId} comment={c} />
+            {c.kind === 'report' ? (
+              <ReportBody projectId={projectId} itemId={itemId} comment={c} highlighted={highlighted} onJump={onJump} onCopy={onCopy} />
+            ) : (
+              <CommentBody projectId={projectId} itemId={itemId} comment={c} />
+            )}
           </Paper>
         )
       })}

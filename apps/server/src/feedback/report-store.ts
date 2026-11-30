@@ -50,6 +50,7 @@ async function readReport(deps: { blobs: BlobStore }, item: { blobKey: string })
   throw new Error(`Report blob is not a JSON object: ${item.blobKey}`)
 }
 
+/** `blobKey` is the report blob of one report comment; the comment id (equal to the item id for the original) is only a cache key. */
 export function loadReport(deps: { blobs: BlobStore }, item: { blobKey: string }): Promise<LoadedReport> {
   return readReport(deps, item).then((r) => r.report)
 }
@@ -61,6 +62,7 @@ export function createReportStore(deps: { blobs: BlobStore }, options: { maxCach
   let total = 0
 
   return {
+    /** `id` is the REPORT COMMENT id (for the original report: the item id), so two comments never share an entry. */
     async loadReport(item: { id: string; blobKey: string }): Promise<LoadedReport> {
       const hit = cache.get(item.id)
       if (hit) {

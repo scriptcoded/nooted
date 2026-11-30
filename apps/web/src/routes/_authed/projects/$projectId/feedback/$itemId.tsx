@@ -11,8 +11,9 @@ import { summarizeUserAgent } from '@nooted/shared/ua'
 import { StatusSelect } from '../../../../../components/StatusSelect.tsx'
 import { MuiRouterLink, NoteText } from '../../../../../components/NoteText.tsx'
 import { ActivityBanner } from '../../../../../components/ActivityBanner.tsx'
-import { CommentThread } from '../../../../../components/CommentThread.tsx'
-import { CaptureCard } from '../../../../../components/CaptureCard.tsx'
+import { isWorkingState } from '@nooted/shared/activity'
+import { CommentThread, captureKey, type ThreadComment } from '../../../../../components/CommentThread.tsx'
+import { CaptureCard, captureDomId } from '../../../../../components/CaptureCard.tsx'
 
 export const Route = createFileRoute('/_authed/projects/$projectId/feedback/$itemId')({
   component: FeedbackItemPage,
@@ -21,14 +22,15 @@ export const Route = createFileRoute('/_authed/projects/$projectId/feedback/$ite
 function FeedbackItemPage() {
   const { projectId, itemId } = Route.useParams()
   const item = useQuery(feedbackItemQuery(projectId, itemId))
-  const [highlighted, setHighlighted] = useState<number | null>(null)
+  const [highlighted, setHighlighted] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
 
-  const jumpTo = useCallback((n: number) => {
-    document.getElementById(`capture-${n}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    setHighlighted(n)
+  const jumpTo = useCallback((n: number, commentId?: string) => {
+    if (!commentId) return
+    document.getElementById(captureDomId(commentId, n))?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setHighlighted(captureKey(commentId, n))
     clearTimeout(timer.current)
     timer.current = setTimeout(() => setHighlighted(null), 1200)
   }, [])
@@ -60,7 +62,14 @@ function FeedbackItemPage() {
       )
   } else {
     const data = item.data
-    const numbers = data.captures.map((c) => c.n)
+    // The JSON-typed client output is looser than the documented shape (device is a generic JSON value).
+    const comments = data.comments as unknown as ThreadComment[]
+    const original = comments.find((c) => c.id === itemId)
+    const report = original?.kind === 'report' ? original.report : null
+    const captures = report?.captures ?? []
+    const device = report?.device ?? null
+    const numbers = captures.map((c) => c.n)
+    const thread = comments.filter((c) => c.id !== itemId)
     body = (
       <Box
         sx={{
@@ -80,37 +89,45 @@ function FeedbackItemPage() {
               data-testid="feedback-note"
               sx={{ fontSize: '1.125rem', lineHeight: 1.65, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
             >
-              <NoteText note={data.note} onRef={jumpTo} available={numbers} />
+              <NoteText note={data.note} scope={itemId} onRef={jumpTo} available={numbers} />
             </Typography>
           </Paper>
-          {data.legacy && (
+          {original?.reportUnavailable && (
+            <Alert severity="info">The captures and details of the original report are unavailable.</Alert>
+          )}
+          {report?.legacy && (
             <Alert severity="info">This report was sent by an older SDK and has no viewable captures.</Alert>
           )}
-          {data.captures.length > 0 && (
+          {captures.length > 0 && (
             <Stack spacing={2} component="section" aria-label="Captures">
               <Typography variant="overline" color="text.secondary" sx={{ lineHeight: 1 }}>
-                {data.captures.length === 1 ? '1 capture' : `${data.captures.length} captures`}
+                {captures.length === 1 ? '1 capture' : `${captures.length} captures`}
               </Typography>
-              {data.captures.map((c) => (
+              {captures.map((c) => (
                 <CaptureCard
                   key={c.n}
                   projectId={projectId}
                   itemId={itemId}
+                  commentId={itemId}
                   capture={c}
-                  highlighted={highlighted === c.n}
+                  highlighted={highlighted === captureKey(itemId, c.n)}
                   onCopy={copy}
                 />
               ))}
             </Stack>
           )}
-          <CommentThread projectId={projectId} itemId={itemId} comments={data.comments} />
+          <CommentThread projectId={projectId} itemId={itemId} comments={thread} highlighted={highlighted} onJump={jumpTo} onCopy={copy} />
         </Stack>
         <Paper variant="outlined" component="aside" data-testid="feedback-meta" sx={{ p: 2.5, position: { md: 'sticky' }, top: { md: 16 }, order: { xs: -1, md: 0 } }}>
           <Stack spacing={2}>
             <Field label="Status">
               <StatusSelect projectId={projectId} itemId={itemId} status={data.status} />
             </Field>
-            {(data.status === 'new' || data.status === 'in_progress') && <ApproveButton projectId={projectId} itemId={itemId} />}
+            {/* One primary action for the stage: start the work while New, approve once it is in progress. */}
+            {data.status === 'new' && <StartWorkButton projectId={projectId} itemId={itemId} />}
+            {data.status === 'in_progress' && (
+              <ApproveButton projectId={projectId} itemId={itemId} agentWorking={isAgentBusy(data.activity)} />
+            )}
             {data.approval && (
               <Typography variant="body2" data-testid="approval-line">
                 Approved by {data.approval.by} on {absoluteTime(data.approval.at)}
@@ -163,15 +180,15 @@ function FeedbackItemPage() {
                 </Tooltip>
               </Field>
             )}
-            {data.device && (
+            {device && (
               <Field label="Device">
-                <Tooltip title={data.device.userAgent} placement="bottom-start">
+                <Tooltip title={device.userAgent} placement="bottom-start">
                   <Typography variant="body2" component="span" sx={{ width: 'fit-content' }}>
-                    {summarizeUserAgent(data.device.userAgent)}
+                    {summarizeUserAgent(device.userAgent)}
                   </Typography>
                 </Tooltip>
                 <Typography variant="caption" color="text.secondary">
-                  {data.device.viewport.width}×{data.device.viewport.height} @{data.device.viewport.devicePixelRatio}x
+                  {device.viewport.width}×{device.viewport.height} @{device.viewport.devicePixelRatio}x
                 </Typography>
               </Field>
             )}
@@ -203,7 +220,46 @@ function FeedbackItemPage() {
   )
 }
 
-function ApproveButton({ projectId, itemId }: { projectId: string; itemId: string }) {
+/** True while a live (not stale) runner report says the agent is working or the request is queued. */
+function isAgentBusy(activity: { state: string; stale: boolean } | null): boolean {
+  if (!activity || activity.stale) return false
+  return activity.state === 'queued' || isWorkingState(activity.state)
+}
+
+function StartWorkButton({ projectId, itemId }: { projectId: string; itemId: string }) {
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+  const start = useMutation({
+    mutationFn: async () => {
+      const res = await api.projects[':id'].feedback[':itemId'].$patch({ param: { id: projectId, itemId }, json: { status: 'in_progress' } })
+      if (!res.ok) throw await toApiError(res)
+    },
+    onSuccess: () => setError(null),
+    onError: (err) => setError(err.message),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['feedback', projectId, itemId] }),
+        queryClient.invalidateQueries({ queryKey: ['feedback', projectId], exact: true }),
+      ]),
+  })
+  return (
+    <Box>
+      <Button variant="contained" color="primary" fullWidth disabled={start.isPending} onClick={() => start.mutate()} data-testid="start-work-button">
+        Start work
+      </Button>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+        Sets this request to In progress, which tells a connected agent to start making the change.
+      </Typography>
+      {error && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {error}
+        </Alert>
+      )}
+    </Box>
+  )
+}
+
+function ApproveButton({ projectId, itemId, agentWorking }: { projectId: string; itemId: string; agentWorking: boolean }) {
   const queryClient = useQueryClient()
   const [error, setError] = useState<string | null>(null)
   const refetch = () =>
@@ -228,9 +284,20 @@ function ApproveButton({ projectId, itemId }: { projectId: string; itemId: strin
   })
   return (
     <Box>
-      <Button variant="contained" color="secondary" fullWidth disabled={approve.isPending} onClick={() => approve.mutate()} data-testid="approve-button">
-        Approve
-      </Button>
+      <Tooltip title={agentWorking ? 'The agent is still working. You can approve once it has finished and asked for your review.' : ''}>
+        <span>
+          <Button
+            variant="contained"
+            color="secondary"
+            fullWidth
+            disabled={approve.isPending || agentWorking}
+            onClick={() => approve.mutate()}
+            data-testid="approve-button"
+          >
+            Approve
+          </Button>
+        </span>
+      </Tooltip>
       {error && (
         <Alert severity="error" sx={{ mt: 1 }}>
           {error}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import { gzipSync } from 'node:zlib'
+import { ReportPayload } from '@nooted/shared'
 import { hc } from 'hono/client'
 import type { AppType } from '../app.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
@@ -69,46 +70,94 @@ async function setup(clock?: () => number) {
   return { t, member, userId, upload, get }
 }
 
+type Comment = Record<string, any>
+type Detail = Record<string, any> & { comments: Comment[] }
+
+async function followUp(s: Awaited<ReturnType<typeof setup>>, itemId: string, overrides: Record<string, unknown> = {}) {
+  const body = payload({ note: 'Follow-up on [1]', url: 'https://shop.example.com/pay', release: 'v2', captures: [capture(7, { n: 1, url: 'https://shop.example.com/pay' })], ...overrides })
+  const comment = await createFeedbackRepo(s.t.db).addReportComment('p1', itemId, { id: s.userId, name: 'Dev' }, { payload: ReportPayload.parse(body), compressed: new Uint8Array(gz(body)) }, { blobs: s.t.blobs })
+  return comment!
+}
+
 describe('GET /api/projects/:id/feedback/:itemId', () => {
-  it('returns the detail without any events', async () => {
+  it('returns the detail without any events, the original report as the first comment', async () => {
     const { upload, get } = await setup()
     const id = await upload(payload())
     const res = await get(`/p1/feedback/${id}`)
     assert.equal(res.status, 200)
     assert.equal(res.headers.get('cache-control'), 'private, no-cache')
     const text = await res.text()
-    assert.ok(!text.includes('events') && !text.includes('marker') && !text.includes('blob'))
-    const body = JSON.parse(text)
+    assert.ok(!text.includes('events') && !text.includes('marker') && !text.includes('blob') && !text.includes('Blob'))
+    const body = JSON.parse(text) as Detail
     assert.equal(body.id, id)
     assert.equal(body.note, 'Look at [1] and [2]')
     assert.equal(body.status, 'new')
     assert.equal(body.release, 'v1')
-    assert.equal(body.legacy, false)
-    assert.deepEqual(body.device, device)
+    for (const k of ['captures', 'device', 'legacy']) assert.ok(!(k in body), k)
     assert.deepEqual(body.reporter, { id: body.reporter.id, name: 'Dev', email: 'dev@example.com' })
-    assert.equal(body.captures.length, 2)
-    assert.deepEqual(Object.keys(body.captures[0]).sort(), ['capturedAt', 'demo', 'durationMs', 'marks', 'n', 'scroll', 'url', 'viewport'])
-    assert.equal(body.captures[0].n, 1)
-    assert.equal(body.captures[0].durationMs, 4000)
-    assert.equal(body.captures[0].marks[0].selector, '#pay')
+    assert.equal(body.comments.length, 1)
+    const first = body.comments[0]!
+    assert.equal(first.id, id)
+    assert.equal(first.kind, 'report')
+    assert.equal(first.body, 'Look at [1] and [2]')
+    assert.equal(first.authorKind, 'user')
+    assert.deepEqual(first.attachments, [])
+    assert.deepEqual(Object.keys(first.report).sort(), ['capturedAt', 'captures', 'device', 'legacy', 'release', 'url'])
+    assert.equal(first.report.url, 'https://shop.example.com/cart')
+    assert.equal(first.report.release, 'v1')
+    assert.equal(first.report.legacy, false)
+    assert.deepEqual(first.report.device, device)
+    assert.equal(first.report.captures.length, 2)
+    assert.deepEqual(Object.keys(first.report.captures[0]).sort(), ['capturedAt', 'demo', 'durationMs', 'marks', 'n', 'scroll', 'url', 'viewport'])
+    assert.equal(first.report.captures[0].n, 1)
+    assert.equal(first.report.captures[0].durationMs, 4000)
+    assert.equal(first.report.captures[0].marks[0].selector, '#pay')
   })
 
-  it('answers 304 for a matching If-None-Match and a new ETag after a status change', async () => {
-    const { t, upload, get } = await setup()
-    const id = await upload(payload())
+  it('lists an original and a follow-up report comment, each with its own captures', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const extra = await followUp(s, id)
+    const text = await (await s.get(`/p1/feedback/${id}`)).text()
+    assert.ok(!text.includes('events') && !text.includes('marker') && !text.includes('reports/'))
+    const body = JSON.parse(text) as Detail
+    assert.deepEqual(body.comments.map((c) => c.id), [id, extra.id])
+    const [orig, next] = body.comments as [Comment, Comment]
+    assert.equal(orig.report.captures.length, 2)
+    assert.equal(next.kind, 'report')
+    assert.equal(next.body, 'Follow-up on [1]')
+    assert.equal(next.report.url, 'https://shop.example.com/pay')
+    assert.equal(next.report.release, 'v2')
+    assert.equal(next.report.captures.length, 1)
+    assert.equal(next.report.captures[0].n, 1)
+    assert.equal(next.report.captures[0].url, 'https://shop.example.com/pay')
+    assert.notEqual(next.report.captures[0].url, orig.report.captures[0].url)
+    assert.equal(body.note, 'Look at [1] and [2]', 'the item summary stays the original')
+  })
+
+  it('answers 304 for a matching If-None-Match, a new ETag after a status change and after a report comment is added', async () => {
+    const s = await setup()
+    const { t, get } = s
+    const id = await s.upload(payload())
     const first = await get(`/p1/feedback/${id}`)
     const etag = first.headers.get('etag')
     assert.ok(etag)
     const again = await get(`/p1/feedback/${id}`, undefined, { 'if-none-match': etag })
     assert.equal(again.status, 304)
     assert.equal(await again.text(), '')
+    assert.equal((await get(`/p1/feedback/${id}`)).headers.get('etag'), etag, 'stable')
+    await followUp(s, id)
+    const added = await get(`/p1/feedback/${id}`, undefined, { 'if-none-match': etag })
+    assert.equal(added.status, 200)
+    const etag2 = added.headers.get('etag')!
+    assert.notEqual(etag2, etag)
     await t.db.updateTable('feedback_items').set({ status: 'done' }).where('id', '=', id).execute()
-    const changed = await get(`/p1/feedback/${id}`, undefined, { 'if-none-match': etag })
+    const changed = await get(`/p1/feedback/${id}`, undefined, { 'if-none-match': etag2 })
     assert.equal(changed.status, 200)
-    assert.notEqual(changed.headers.get('etag'), etag)
+    assert.notEqual(changed.headers.get('etag'), etag2)
   })
 
-  it('serves a pre-capture report as legacy', async () => {
+  it('serves a pre-capture report as a legacy report comment', async () => {
     const { t, userId, get } = await setup()
     const blob = gz({
       clientReportId: randomUUID(), note: 'old note', url: 'https://shop.example.com/x', capturedAt: 1_600_000_000_000,
@@ -123,25 +172,69 @@ describe('GET /api/projects/:id/feedback/:itemId', () => {
         blob_key: 'projects/p1/reports/old.json.gz', created_at: 1,
       })
       .execute()
+    await t.db
+      .insertInto('feedback_comments')
+      .values({
+        id: 'old', item_id: 'old', author_kind: 'user', author_user_id: userId, author_label: 'Dev', body: 'old note', created_at: 1,
+        kind: 'report', report_blob_key: 'projects/p1/reports/old.json.gz', capture_count: 0, page_url: 'https://shop.example.com/x',
+        captured_at: 1_600_000_000_000, release: null, client_report_id: 'c-old',
+      })
+      .execute()
     const res = await get('/p1/feedback/old')
     assert.equal(res.status, 200)
     const text = await res.text()
     assert.ok(!text.includes('events'))
-    const body = JSON.parse(text)
-    assert.equal(body.legacy, true)
-    assert.deepEqual(body.captures, [])
+    const body = JSON.parse(text) as Detail
     assert.equal(body.note, 'old note')
-    assert.equal(body.url, 'https://shop.example.com/x')
-    assert.deepEqual(body.device, device)
-    assert.equal((await get('/p1/feedback/old/captures/1/events')).status, 404)
+    const c0 = body.comments[0]!
+    assert.equal(c0.kind, 'report')
+    assert.equal(c0.report.legacy, true)
+    assert.deepEqual(c0.report.captures, [])
+    assert.equal(c0.report.url, 'https://shop.example.com/x')
+    assert.deepEqual(c0.report.device, device)
+    assert.equal((await get('/p1/feedback/old/comments/old/captures/1/events')).status, 404)
   })
 
-  it('answers 500 when the blob is missing', async () => {
-    const { t, upload, get } = await setup()
-    const id = await upload(payload())
-    const row = await t.db.selectFrom('feedback_items').select('blob_key').where('id', '=', id).executeTakeFirstOrThrow()
-    await t.blobs.delete(row.blob_key)
-    assert.equal((await get(`/p1/feedback/${id}`)).status, 500)
+  it('keeps plain agent and user comments in their shape next to report comments', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const repo = createFeedbackRepo(s.t.db)
+    const user = await repo.addComment('p1', id, { kind: 'user', userId: s.userId, label: 'Dev' }, 'hello')
+    const agent = await repo.addComment('p1', id, { kind: 'agent', userId: s.userId, label: 'Agent X' }, 'ok')
+    const body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Detail
+    assert.deepEqual(body.comments.slice(1), [
+      { id: user!.id, kind: 'comment', authorKind: 'user', authorLabel: 'Dev', body: 'hello', createdAt: user!.createdAt, attachments: [] },
+      { id: agent!.id, kind: 'comment', authorKind: 'agent', authorLabel: 'Agent X', body: 'ok', createdAt: agent!.createdAt, attachments: [] },
+    ])
+  })
+
+  it('answers 200 with report null and reportUnavailable when a blob is missing, keeping the other comments', async () => {
+    const s = await setup()
+    const { t, get } = s
+    const id = await s.upload(payload())
+    const extra = await followUp(s, id)
+    const plain = await createFeedbackRepo(t.db).addComment('p1', id, { kind: 'user', userId: s.userId, label: 'Dev' }, 'still here')
+    const row = await t.db.selectFrom('feedback_comments').select('report_blob_key').where('id', '=', id).executeTakeFirstOrThrow()
+    await t.blobs.delete(row.report_blob_key!)
+    const errors = console.error
+    console.error = () => {}
+    let res: Response
+    try {
+      res = await get(`/p1/feedback/${id}`)
+    } finally {
+      console.error = errors
+    }
+    assert.equal(res.status, 200)
+    const body = (await res.json()) as Detail
+    assert.equal(body.comments.length, 3)
+    assert.equal(body.comments[0]!.report, null)
+    assert.equal(body.comments[0]!.reportUnavailable, true)
+    assert.equal(body.comments[0]!.kind, 'report')
+    assert.equal(body.comments[1]!.id, extra.id)
+    assert.equal(body.comments[1]!.report.captures.length, 1)
+    assert.equal(body.comments[1]!.reportUnavailable, undefined)
+    assert.equal(body.comments[2]!.id, plain!.id)
+    assert.equal(body.comments[2]!.body, 'still here')
   })
 
   it('404s for non-members, other projects, unknown items, unknown projects; 401 without session', async () => {
@@ -154,31 +247,74 @@ describe('GET /api/projects/:id/feedback/:itemId', () => {
     assert.equal((await get(`/nope/feedback/${id}`)).status, 404)
     assert.deepEqual(await (await get('/p1/feedback/nope')).json(), { error: 'not_found' })
     assert.equal((await get(`/p1/feedback/${id}`, null)).status, 401)
-    assert.equal((await get(`/p1/feedback/${id}/captures/1/events`, other.cookie)).status, 404)
+    assert.equal((await get(`/p1/feedback/${id}/comments/${id}/captures/1/events`, other.cookie)).status, 404)
   })
 
   it('is typed on the hc client', () => {
     const client = hc<AppType>('http://localhost')
     assert.equal(typeof client.api.projects[':id'].feedback[':itemId'].$get, 'function')
-    assert.equal(typeof client.api.projects[':id'].feedback[':itemId'].captures[':n'].events.$get, 'function')
+    assert.equal(typeof client.api.projects[':id'].feedback[':itemId'].comments[':commentId'].captures[':n'].events.$get, 'function')
   })
 })
 
-describe('GET /api/projects/:id/feedback/:itemId/captures/:n/events', () => {
-  it('returns exactly that capture\'s events, immutable', async () => {
+describe('GET /api/projects/:id/feedback/:itemId/comments/:commentId/captures/:n/events', () => {
+  it("returns exactly that capture's events, immutable, for the original (comment id = item id)", async () => {
     const { upload, get } = await setup()
     const id = await upload(payload())
-    const res = await get(`/p1/feedback/${id}/captures/2/events`)
+    const res = await get(`/p1/feedback/${id}/comments/${id}/captures/2/events`)
     assert.equal(res.status, 200)
     assert.equal(res.headers.get('cache-control'), 'private, max-age=31536000, immutable')
     assert.deepEqual(await res.json(), events(2))
+  })
+
+  it("serves the follow-up comment's own capture 1, different from the original's", async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const extra = await followUp(s, id)
+    const orig = await (await s.get(`/p1/feedback/${id}/comments/${id}/captures/1/events`)).json()
+    const res = await s.get(`/p1/feedback/${id}/comments/${extra.id}/captures/1/events`)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+    const next = await res.json()
+    assert.deepEqual(next, events(7))
+    assert.notDeepEqual(next, orig)
+    assert.equal((await s.get(`/p1/feedback/${id}/comments/${extra.id}/captures/2/events`)).status, 404)
   })
 
   it('404s for unknown or invalid capture numbers', async () => {
     const { upload, get } = await setup()
     const id = await upload(payload())
     for (const n of ['3', '0', '11', '-1', '1.5', 'abc']) {
-      assert.equal((await get(`/p1/feedback/${id}/captures/${n}/events`)).status, 404, n)
+      assert.equal((await get(`/p1/feedback/${id}/comments/${id}/captures/${n}/events`)).status, 404, n)
+    }
+  })
+
+  it('404s for unknown, plain, foreign comments, a missing blob, non-members and the removed per-item route', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const id2 = await s.upload(payload())
+    const extra2 = await followUp(s, id2)
+    const plain = await createFeedbackRepo(s.t.db).addComment('p1', id, { kind: 'user', userId: s.userId, label: 'Dev' }, 'hi')
+    const other = await signIn(s.t, { email: 'other@example.com', name: 'Other' })
+    const url = (item: string, comment: string, n = 1) => `/p1/feedback/${item}/comments/${comment}/captures/${n}/events`
+    assert.equal((await s.get(url(id, 'nope'))).status, 404)
+    assert.equal((await s.get(url(id, plain!.id))).status, 404)
+    assert.equal((await s.get(url(id, extra2.id))).status, 404, 'comment of another item')
+    assert.equal((await s.get(url(id2, id))).status, 404, 'original of another item')
+    assert.equal((await s.get(url('nope', id))).status, 404)
+    assert.equal((await s.get(url(id, id), other.cookie)).status, 404)
+    assert.equal((await s.get(url(id, id), null)).status, 401)
+    assert.equal((await s.get(`/p2/feedback/${id}/comments/${id}/captures/1/events`)).status, 404)
+    assert.deepEqual(await (await s.get(url(id, 'nope'))).json(), { error: 'not_found' })
+    assert.equal((await s.get(`/p1/feedback/${id}/captures/1/events`)).status, 404, 'old route is gone')
+    const row = await s.t.db.selectFrom('feedback_comments').select('report_blob_key').where('id', '=', extra2.id).executeTakeFirstOrThrow()
+    await s.t.blobs.delete(row.report_blob_key!)
+    const errors = console.error
+    console.error = () => {}
+    try {
+      assert.equal((await s.get(url(id2, extra2.id))).status, 404)
+    } finally {
+      console.error = errors
     }
   })
 })
@@ -306,9 +442,10 @@ describe('collaboration routes', () => {
       assert.equal((await send(s, 'POST', `/p1/feedback/${id}/comments`, s.member.cookie, { body })).status, 400)
     }
     assert.equal((await send(s, 'POST', `/p1/feedback/${id}/comments`, s.member.cookie, { body: 'x'.repeat(4000) })).status, 201)
-    const list = (await (await send(s, 'GET', `/p1/feedback/${id}/comments`, s.member.cookie)).json()) as { comments: { body: string }[] }
-    assert.equal(list.comments.length, 2)
-    assert.equal(list.comments[0]!.body, 'Which button?')
+    const list = (await (await send(s, 'GET', `/p1/feedback/${id}/comments`, s.member.cookie)).json()) as { comments: { id: string; body: string }[] }
+    assert.equal(list.comments.length, 3) // the original report comes first, then the two posted
+    assert.equal(list.comments[0]!.id, id)
+    assert.equal(list.comments[1]!.body, 'Which button?')
   })
 
   it('404s for non-members and 401s without a session or with an MCP token', async () => {
@@ -355,8 +492,9 @@ describe('collaboration routes', () => {
     assert.equal(body.approval, null)
     assert.equal(body.previewUrl, 'https://x.trycloudflare.com')
     assert.equal(typeof body.updatedAt, 'number')
-    assert.deepEqual(body.comments, [
-      { id: comment.id, authorKind: 'agent', authorLabel: 'Agent X', body: 'see [img1]', createdAt: comment.createdAt, attachments: [{ id: att.id, n: 1, contentType: 'image/png' }] },
+    assert.equal(body.comments[0].id, id) // the original report comment leads the thread
+    assert.deepEqual(body.comments.slice(1), [
+      { id: comment.id, kind: 'comment', authorKind: 'agent', authorLabel: 'Agent X', body: 'see [img1]', createdAt: comment.createdAt, attachments: [{ id: att.id, n: 1, contentType: 'image/png' }] },
     ])
     assert.equal((await send(s, 'POST', `/p1/feedback/${id}/approve`, s.member.cookie)).status, 200)
     body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Record<string, any>

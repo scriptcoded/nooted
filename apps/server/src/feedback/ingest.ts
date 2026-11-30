@@ -63,23 +63,46 @@ export async function ingestReport(
   await deps.blobs.put(blobKey, compressed)
   const createdAt = Date.now()
   try {
-    await deps.db
-      .insertInto('feedback_items')
-      .values({
-        id,
-        project_id: upload.projectId,
-        client_report_id: report.clientReportId,
-        reporter_id: upload.userId,
-        note: report.note,
-        url: report.url,
-        captured_at: report.capturedAt,
-        release: report.release ?? null,
-        blob_key: blobKey,
-        capture_count: report.captures.length,
-        created_at: createdAt,
-        updated_at: createdAt,
-      })
-      .execute()
+    // One transaction: the request and its first report comment (whose id is the request's id).
+    await deps.db.transaction().execute(async (trx) => {
+      const reporter = await trx.selectFrom('users').select(['name', 'email']).where('id', '=', upload.userId).executeTakeFirst()
+      await trx
+        .insertInto('feedback_items')
+        .values({
+          id,
+          project_id: upload.projectId,
+          client_report_id: report.clientReportId,
+          reporter_id: upload.userId,
+          note: report.note,
+          url: report.url,
+          captured_at: report.capturedAt,
+          release: report.release ?? null,
+          blob_key: blobKey,
+          capture_count: report.captures.length,
+          created_at: createdAt,
+          updated_at: createdAt,
+        })
+        .execute()
+      await trx
+        .insertInto('feedback_comments')
+        .values({
+          id,
+          item_id: id,
+          kind: 'report',
+          author_kind: 'user',
+          author_user_id: upload.userId,
+          author_label: reporter?.name || reporter?.email || 'Reporter',
+          body: report.note,
+          report_blob_key: blobKey,
+          capture_count: report.captures.length,
+          page_url: report.url,
+          captured_at: report.capturedAt,
+          release: report.release ?? null,
+          client_report_id: report.clientReportId,
+          created_at: createdAt,
+        })
+        .execute()
+    })
   } catch (error) {
     await deps.blobs.delete(blobKey)
     if (isUniqueViolation(error)) {

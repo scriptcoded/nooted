@@ -17,6 +17,7 @@ export interface DialogCapture extends PlayerCapture {
 interface CaptureDialogProps {
   projectId: string
   itemId: string
+  commentId: string
   capture: DialogCapture
   open: boolean
   onClose: () => void
@@ -28,16 +29,16 @@ export function captureTitle(capture: DialogCapture): string {
   return `Screenshot of ${capture.marks.map((m) => m.name || m.text || m.tag).join(', ')}`
 }
 
-export function CaptureDialog({ projectId, itemId, capture, open, onClose }: CaptureDialogProps) {
+export function CaptureDialog({ projectId, itemId, commentId, capture, open, onClose }: CaptureDialogProps) {
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth aria-labelledby={`capture-dialog-title-${capture.n}`}>
-      {open && <DialogBody projectId={projectId} itemId={itemId} capture={capture} onClose={onClose} />}
+    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth aria-labelledby={`capture-dialog-title-${commentId}-${capture.n}`}>
+      {open && <DialogBody projectId={projectId} itemId={itemId} commentId={commentId} capture={capture} onClose={onClose} />}
     </Dialog>
   )
 }
 
-function DialogBody({ projectId, itemId, capture, onClose }: Omit<CaptureDialogProps, 'open'>) {
-  const events = useCaptureEvents(projectId, itemId, capture.n, true)
+function DialogBody({ projectId, itemId, commentId, capture, onClose }: Omit<CaptureDialogProps, 'open'>) {
+  const events = useCaptureEvents(projectId, itemId, commentId, capture.n, true)
   const handle = useRef<PlayerHandle>(null)
   const [zoomed, setZoomed] = useState(true)
   const [playing, setPlaying] = useState(false)
@@ -45,7 +46,7 @@ function DialogBody({ projectId, itemId, capture, onClose }: Omit<CaptureDialogP
 
   return (
     <>
-      <DialogTitle id={`capture-dialog-title-${capture.n}`} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, pr: 7 }}>
+      <DialogTitle id={`capture-dialog-title-${commentId}-${capture.n}`} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, pr: 7 }}>
         <Chip label={capture.n} color="primary" variant="outlined" size="small" sx={{ fontWeight: 700 }} />
         <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '1.1rem' }}>
           {captureTitle(capture)}

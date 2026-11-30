@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { sql } from 'kysely'
 import type { Kysely } from 'kysely'
 import { Migrator } from 'kysely/migration'
 import { migrateToLatest } from './migrate.ts'
@@ -8,6 +9,9 @@ import * as m002 from './migrations/002_capture_count.ts'
 import * as m003 from './migrations/003_oauth.ts'
 import * as m004 from './migrations/004_oauth_token_binding.ts'
 import * as m005 from './migrations/005_collaboration.ts'
+import * as m006 from './migrations/006_agent_activity.ts'
+import { BACKFILL_REPORT_COMMENTS } from './migrations/007_report_comments.ts'
+import { createFeedbackRepo } from '../feedback/repo.ts'
 import { createKysely, openDatabase } from './node-sqlite-adapter.ts'
 import type { DB } from './schema.ts'
 
@@ -25,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 6)
+    assert.equal(executed.length, 7)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 6)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 7)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -252,5 +256,103 @@ describe('migrations', () => {
     await assert.rejects(db.insertInto('agent_activity').values({ item_id: 'nope', state: 'testing', detail: null, since: now, heartbeat_at: now }).execute(), /FOREIGN/)
     await db.deleteFrom('feedback_items').execute()
     assert.equal((await db.selectFrom('agent_activity').selectAll().execute()).length, 0)
+  })
+
+  it('007 turns every request into a first report comment, idempotently, without touching items', async () => {
+    const first = new Migrator({
+      db,
+      provider: {
+        getMigrations: async () => ({
+          '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004,
+          '005_collaboration': m005, '006_agent_activity': m006,
+        }),
+      },
+    })
+    assert.equal((await first.migrateToLatest()).error, undefined)
+    const now = 1_000_000
+    const user = (id: string, name: string, email: string) =>
+      db.insertInto('users').values({ id, issuer: 'i', subject: id, email, email_verified: 1, name, created_at: now }).execute()
+    await user('u1', 'Ada', 'ada@example.com')
+    await user('u2', '', 'nameless@example.com')
+    await user('u3', 'Gone', 'gone@example.com')
+    await db.insertInto('projects').values({ id: 'p1', name: 'P', public_key: 'pk_1', retention_days: 90, created_at: now }).execute()
+    const longNote = 'x'.repeat(10_000)
+    const items = [
+      { id: 'f1', reporter_id: 'u1', note: 'one [1]', release: 'v1', capture_count: 2, created_at: 100 },
+      { id: 'f2', reporter_id: 'u2', note: 'two', release: null, capture_count: 0, created_at: 200 },
+      { id: 'f3', reporter_id: 'u3', note: longNote, release: null, capture_count: 1, created_at: 300 },
+      { id: 'f4', reporter_id: 'u1', note: 'four', release: 'v2', capture_count: 0, created_at: 400 },
+    ]
+    for (const i of items) {
+      await db
+        .insertInto('feedback_items')
+        .values({
+          ...i, project_id: 'p1', client_report_id: `c-${i.id}`, url: `https://x/${i.id}`, captured_at: i.created_at + 5,
+          blob_key: `projects/p1/reports/${i.id}.json.gz`, updated_at: i.created_at,
+        })
+        .execute()
+    }
+    const comment = (id: string, item_id: string, created_at: number) =>
+      db.insertInto('feedback_comments').values({ id, item_id, author_kind: 'user', author_user_id: 'u1', author_label: 'Ada', body: id, created_at } as never).execute()
+    await comment('later', 'f1', 150)
+    await comment('earlier-id', 'f2', 200) // same created_at as the item; id sorts before 'f2'
+    await comment('zzz-tie', 'f4', 400) // same created_at, id sorts after
+    // A reporter whose user row was removed (FKs are off for the removal only).
+    await sql`PRAGMA foreign_keys = OFF`.execute(db)
+    await sql`DELETE FROM users WHERE id = 'u3'`.execute(db)
+    await sql`PRAGMA foreign_keys = ON`.execute(db)
+    // The pre-007 comment rows carry no report fields at all.
+    const itemsBefore = await db.selectFrom('feedback_items').selectAll().orderBy('id').execute()
+
+    await migrateToLatest(db)
+
+    const reports = await db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'report').orderBy('id').execute()
+    assert.deepEqual(reports.map((r) => r.id), ['f1', 'f2', 'f3', 'f4'])
+    for (const r of reports) {
+      const i = items.find((x) => x.id === r.id)!
+      assert.equal(r.item_id, i.id)
+      assert.equal(r.author_kind, 'user')
+      assert.equal(r.author_user_id, i.reporter_id)
+      assert.equal(r.body, i.note)
+      assert.equal(r.report_blob_key, `projects/p1/reports/${i.id}.json.gz`)
+      assert.equal(r.capture_count, i.capture_count)
+      assert.equal(r.page_url, `https://x/${i.id}`)
+      assert.equal(r.captured_at, i.created_at + 5)
+      assert.equal(r.release, i.release)
+      assert.equal(r.client_report_id, `c-${i.id}`)
+      assert.equal(r.created_at, i.created_at)
+    }
+    assert.deepEqual(reports.map((r) => r.author_label), ['Ada', 'nameless@example.com', 'Reporter', 'Ada'])
+    assert.equal(reports.find((r) => r.id === 'f3')?.body.length, 10_000)
+    // Plain comments stay plain.
+    const plain = await db.selectFrom('feedback_comments').selectAll().where('id', 'in', ['later', 'earlier-id', 'zzz-tie']).execute()
+    assert.ok(plain.every((c) => c.kind === 'comment' && c.report_blob_key === null && c.capture_count === 0 && c.client_report_id === null))
+
+    // The report comment sorts first, also on equal timestamps.
+    const repo = createFeedbackRepo(db)
+    assert.deepEqual((await repo.listComments('f1')).map((c) => c.id), ['f1', 'later'])
+    assert.deepEqual((await repo.listComments('f2')).map((c) => c.id), ['f2', 'earlier-id'])
+    assert.deepEqual((await repo.listComments('f4')).map((c) => c.id), ['f4', 'zzz-tie'])
+    assert.deepEqual((await repo.listComments('f3')).map((c) => c.kind), ['report'])
+
+    // Items are untouched.
+    assert.deepEqual(await db.selectFrom('feedback_items').selectAll().orderBy('id').execute(), itemsBefore)
+
+    // Running the backfill again adds nothing.
+    await BACKFILL_REPORT_COMMENTS.execute(db)
+    assert.equal((await db.selectFrom('feedback_comments').selectAll().execute()).length, 7)
+
+    // The unique index only covers non-null client report ids.
+    await assert.rejects(
+      db.insertInto('feedback_comments').values({ id: 'dup', item_id: 'f1', author_kind: 'user', author_user_id: 'u1', author_label: 'A', body: 'b', created_at: 1, kind: 'report', client_report_id: 'c-f1' }).execute(),
+      /UNIQUE/,
+    )
+    await db.insertInto('feedback_comments').values({ id: 'n1', item_id: 'f1', author_kind: 'user', author_user_id: 'u1', author_label: 'A', body: 'b', created_at: 1 }).execute()
+    await db.insertInto('feedback_comments').values({ id: 'n2', item_id: 'f1', author_kind: 'user', author_user_id: 'u1', author_label: 'A', body: 'b', created_at: 1 }).execute()
+  })
+
+  it('007 creates no comments on a fresh database', async () => {
+    await migrateToLatest(db)
+    assert.deepEqual(await db.selectFrom('feedback_comments').selectAll().execute(), [])
   })
 })

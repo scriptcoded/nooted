@@ -8,7 +8,7 @@ import { createTestApp } from '../test-helpers.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { RENDER_VERSION, createRenderCache, stillKey } from './cache.ts'
 
-const target = { projectId: 'p1', itemId: 'i1', n: 2 }
+const target = { projectId: 'p1', commentId: 'i1', n: 2 }
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 1])
 
 describe('render cache', () => {
@@ -42,6 +42,27 @@ describe('render cache', () => {
     await assert.rejects(cache.still(target, async () => { throw new Error('boom') }), /boom/)
     assert.equal(await blobs.get(stillKey(target)), null)
     assert.deepEqual(await cache.still(target, async () => jpeg), jpeg)
+  })
+
+  it('caches the same capture number separately per comment', async () => {
+    const blobs = createFsBlobStore(await mkdtemp(join(tmpdir(), 'nooted-cache-')))
+    const cache = createRenderCache(blobs)
+    const other = { ...target, commentId: 'c2' }
+    const second = Buffer.from([0xff, 0xd8, 0xff, 9])
+    assert.deepEqual(await cache.still(target, async () => jpeg), jpeg)
+    assert.deepEqual(await cache.still(other, async () => second), second)
+    assert.deepEqual(await cache.still(target, async () => { throw new Error('cached') }), jpeg)
+    assert.deepEqual(await cache.still(other, async () => { throw new Error('cached') }), second)
+    assert.equal(stillKey(other), `projects/p1/renders/c2/v${RENDER_VERSION}/2-still.jpg`)
+  })
+
+  it('hits a render stored under the request id before reports were comments', async () => {
+    const blobs = createFsBlobStore(await mkdtemp(join(tmpdir(), 'nooted-cache-')))
+    const cache = createRenderCache(blobs)
+    // The key as written before this change: renders/<itemId>/v<N>/<n>-still.jpg; the original's comment id is the item id.
+    await blobs.put(`projects/p1/renders/i1/v${RENDER_VERSION}/2-still.jpg`, jpeg)
+    assert.equal(RENDER_VERSION, 2)
+    assert.deepEqual(await cache.still(target, async () => { throw new Error('should be cached') }), jpeg)
   })
 
   it('round-trips a storyboard', async () => {

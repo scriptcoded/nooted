@@ -5,13 +5,15 @@ import { splitNote } from '@nooted/shared/note'
 interface NoteTextProps {
   note: string
   /** Makes `[n]` chips clickable. Without it they are inert. */
-  onRef?: (n: number) => void
+  /** Which comment's captures the refs point to; passed back to `onRef`. */
+  scope?: string
+  onRef?: (n: number, scope?: string) => void
   /** Reference numbers that exist; other `[n]` tokens stay plain text. All are chips when omitted. */
   available?: readonly number[]
 }
 
 // A note with its [n] tokens drawn as small chips.
-export function NoteText({ note, onRef, available }: NoteTextProps) {
+export function NoteText({ note, scope, onRef, available }: NoteTextProps) {
   return (
     <>
       {splitNote(note).map((part, i) => {
@@ -27,10 +29,11 @@ export function NoteText({ note, onRef, available }: NoteTextProps) {
             variant="outlined"
             component={onRef ? 'button' : 'span'}
             clickable={Boolean(onRef)}
-            onClick={onRef ? () => onRef(ref) : undefined}
+            onClick={onRef ? () => onRef(ref, scope) : undefined}
             aria-label={onRef ? `Capture ${ref}` : undefined}
             data-testid="note-ref"
             data-ref={ref}
+            data-scope={scope}
             sx={{
               height: 20,
               mx: 0.25,

@@ -137,7 +137,7 @@ describe('storyboard rendering', () => {
     const blobs = createFsBlobStore(await mkdtemp(join(tmpdir(), 'nooted-storyboard-')))
     const renderer = createCaptureRenderer({ config: { captureImages: 'auto', chromiumPath: undefined, sdkDistDir }, blobs, manager })
     const { capture } = clickThenNavigate()
-    const ctx = { projectId: 'p1', itemId: 'item1', capture, allowedOrigins: [] }
+    const ctx = { projectId: 'p1', commentId: 'item1', capture, allowedOrigins: [] }
 
     const frames = await renderer.frames(ctx)
     assert.equal(counter.renders, 1)

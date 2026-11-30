@@ -19,7 +19,19 @@ export type DigestItem = {
   reporter: { name: string; email: string }
 }
 
-export type DigestComment = { authorKind: string; authorLabel: string; createdAt: number; body: string; imageCount: number }
+/** What a report comment adds to its thread entry. `loaded` is null when its blob could not be read. */
+export type DigestReport = { pageUrl: string | null; release: string | null; loaded: LoadedReport | null }
+
+export type DigestComment = {
+  id: string
+  authorKind: string
+  authorLabel: string
+  createdAt: number
+  body: string
+  imageCount: number
+  /** Set for a report comment (never for the original report: that one is shown above the thread). */
+  report?: DigestReport
+}
 
 /** Collaboration state of the item; omitted for items that have none. */
 export type DigestCollab = {
@@ -84,8 +96,24 @@ function threadSection(collab: DigestCollab): string[] {
   if (collab.omitted > 0) out.push(`(${collab.omitted} earlier comment${collab.omitted === 1 ? '' : 's'} omitted)`)
   for (const c of collab.comments) {
     const images = c.imageCount > 0 ? ` · images: ${Array.from({ length: c.imageCount }, (_, i) => `[img${i + 1}]`).join(' ')}` : ''
-    out.push('', `### ${c.authorKind === 'agent' ? 'Agent' : 'User'} ${quote(c.authorLabel)} · ${formatTimestamp(c.createdAt)}${images}`)
-    out.push(...fenced('Comment text:', c.body))
+    const who = `${c.authorKind === 'agent' ? 'Agent' : 'User'} ${quote(c.authorLabel)}`
+    out.push('', `### ${who} · ${formatTimestamp(c.createdAt)} · comment ${singleLine(c.id)}${images}`)
+    if (!c.report) {
+      out.push(...fenced('Comment text:', c.body))
+      continue
+    }
+    const { pageUrl, release, loaded } = c.report
+    const meta = [pageUrl ? `Page: ${singleLine(pageUrl)}` : '', release ? `Release: ${singleLine(release)}` : ''].filter((m) => m !== '')
+    out.push(`Follow-up report${meta.length > 0 ? ` · ${meta.join(' · ')}` : ''}`)
+    out.push(...fencedNote(c.body))
+    if (!loaded) {
+      out.push('The captures of this report are unavailable.')
+    } else if (loaded.kind === 'legacy') {
+      out.push('This report was sent by an older SDK and has no captures.')
+    } else if (loaded.payload.captures.length > 0) {
+      out.push(`#### Captures of comment ${singleLine(c.id)}`)
+      for (const capture of loaded.payload.captures) out.push(...captureSection(capture, loaded.payload.url, '#####'))
+    }
   }
   return out
 }
@@ -130,7 +158,7 @@ function viewportText(capture: Capture): string {
   return `viewport ${capture.viewport.width}×${capture.viewport.height}`
 }
 
-export function captureSection(capture: Capture, base: string): string[] {
+export function captureSection(capture: Capture, base: string, heading = '###'): string[] {
   const here = displayPath(capture.url, base)
   const lines: string[] = []
   if (capture.demo) {
@@ -140,7 +168,7 @@ export function captureSection(capture: Capture, base: string): string[] {
     const start = displayPath(metas[0] ?? capture.url, base)
     const end = displayPath(metas[metas.length - 1] ?? capture.url, base)
     const route = start === end ? `on ${start}` : `from ${start} to ${end}`
-    lines.push(`### [${capture.n}] Recording, ${formatDuration(last.timestamp - first.timestamp)}, ${route}`)
+    lines.push(`${heading} [${capture.n}] Recording, ${formatDuration(last.timestamp - first.timestamp)}, ${route}`)
     const errors = errorMessages(capture)
     if (errors.length > 0) {
       lines.push('Errors during the recording:')
@@ -159,9 +187,9 @@ export function captureSection(capture: Capture, base: string): string[] {
   }
   const where = `on ${here} (${viewportText(capture)}, scrolled to ${Math.round(capture.scroll.x)},${Math.round(capture.scroll.y)})`
   if (capture.marks.length === 0) {
-    lines.push(`### [${capture.n}] Pointed at the whole page, ${where}`)
+    lines.push(`${heading} [${capture.n}] Pointed at the whole page, ${where}`)
   } else {
-    lines.push(`### [${capture.n}] Pointed at, ${where}`)
+    lines.push(`${heading} [${capture.n}] Pointed at, ${where}`)
     for (const mark of capture.marks) lines.push(markLine(mark))
   }
   return lines

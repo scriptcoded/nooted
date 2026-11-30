@@ -67,8 +67,8 @@ export interface FeedbackItemsTable {
   captured_at: number
   status: Generated<string>
   release: string | null
-  blob_key: string
-  capture_count: Generated<number>
+  blob_key: string // SUPERSEDED by the original report comment's report_blob_key (same value); kept because SQLite columns are not dropped
+  capture_count: Generated<number> // SUPERSEDED as a source of truth by the original report comment's capture_count; kept as the list summary
   created_at: number
   updated_at: Generated<number> // activity clock; the migration backfills it from created_at, ingest sets it explicitly
   preview_url: string | null
@@ -91,8 +91,16 @@ export interface FeedbackCommentsTable {
   author_kind: string // 'user' | 'agent'
   author_user_id: string // the human, or the human who granted the agent
   author_label: string // display name, or the OAuth client name for agents
-  body: string
+  body: string // a report's note, or a plain comment's text
   created_at: number
+  // Report comments (migration 007). The request's ORIGINAL report is the comment whose id equals the item id.
+  kind: Generated<string> // 'comment' | 'report'
+  report_blob_key: string | null // INTERNAL, never in a response; null for plain comments
+  capture_count: Generated<number> // captures numbered 1..n within this comment
+  page_url: string | null
+  captured_at: number | null
+  release: string | null
+  client_report_id: string | null // unique per (item_id, client_report_id): idempotent follow-up reports
 }
 
 export interface CommentAttachmentsTable {

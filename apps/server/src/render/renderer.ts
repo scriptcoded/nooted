@@ -10,7 +10,8 @@ import type { StoryboardFrame } from './storyboard.ts'
 
 export type RenderContext = {
   projectId: string
-  itemId: string
+  /** The report comment the capture belongs to (the request id for the original report). */
+  commentId: string
   capture: Capture
   /** The project's allowed origins: the only hosts the render may load from. */
   allowedOrigins: readonly string[]
@@ -33,7 +34,7 @@ export function createCaptureRenderer(deps: { config: Pick<Config, 'captureImage
     createBrowserManager({ mode: deps.config.captureImages, ...(deps.config.chromiumPath ? { chromiumPath: deps.config.chromiumPath } : {}) })
   const cache = createRenderCache(deps.blobs)
   const { sdkDistDir } = deps.config
-  const target = (ctx: RenderContext) => ({ projectId: ctx.projectId, itemId: ctx.itemId, n: ctx.capture.n })
+  const target = (ctx: RenderContext) => ({ projectId: ctx.projectId, commentId: ctx.commentId, n: ctx.capture.n })
 
   return {
     available: () => manager.isAvailable(),

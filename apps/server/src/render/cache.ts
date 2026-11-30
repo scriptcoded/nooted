@@ -6,9 +6,10 @@ import type { StoryboardFrame } from './storyboard.ts'
 /** Bump when drawing changes; renders of older versions are ignored. */
 export const RENDER_VERSION = 2
 
-export type CacheTarget = { projectId: string; itemId: string; n: number }
+export type CacheTarget = { projectId: string; commentId: string; n: number }
 
-const prefix = ({ projectId, itemId }: CacheTarget) => `projects/${projectId}/renders/${itemId}/v${RENDER_VERSION}/`
+// The original report's comment id equals the request id, so renders cached before reports became comments stay valid.
+const prefix = ({ projectId, commentId }: CacheTarget) => `projects/${projectId}/renders/${commentId}/v${RENDER_VERSION}/`
 export const stillKey = (target: CacheTarget) => `${prefix(target)}${target.n}-still.jpg`
 export const manifestKey = (target: CacheTarget) => `${prefix(target)}${target.n}-frames.json`
 export const frameKey = (target: CacheTarget, i: number) => `${prefix(target)}${target.n}-frame-${i}.jpg`

@@ -80,8 +80,8 @@ A single render SHALL time out after 20 seconds, and the server SHALL run at mos
 - **THEN** it is stopped, the agent receives the digest with a note that the image could not be drawn, and a later request tries again
 
 ### Requirement: Render cache
-A finished still or storyboard SHALL be stored and reused for later requests for the same capture, since reports never change. Stored renders SHALL be deleted with their project. A change to how images are drawn SHALL invalidate older stored renders.
+A finished still or storyboard SHALL be stored and reused for later requests for the same capture of the same report comment, since reports never change; the original report's renders are stored under the request's id. Stored renders SHALL be deleted with their project. A change to how images are drawn SHALL invalidate older stored renders.
 
 #### Scenario: Second request
-- **WHEN** an agent asks for the same item's images twice
+- **WHEN** an agent asks for the same report's images twice
 - **THEN** the second request is answered from the stored images without starting a render

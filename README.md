@@ -69,6 +69,7 @@ Project members review reports in the console (`/projects/<id>`). Captures are v
 
 - **Feedback list.** One row per report with its note, page, reporter, status and a Captures column with the number of captures (a dash for reports sent before captures existed). Note references such as `[1]` are drawn as small chips. The list never loads capture data.
 - **Item page.** Click a row. The original request is pinned at the top: its note with `[n]` chips (click one to scroll to that capture and highlight it), and next to it (below it on narrow screens) the reporter, page, time, device and viewport, and release. Under it is the thread: the composer first, then the comments, newest first.
+- **Open preview and leave feedback.** When the request has an https preview, a button next to the preview link opens it in a new tab with a 4-hour preview token, so you can point at things on the preview and the feedback is added to this request. See [Feedback on a preview](#feedback-on-a-preview).
 - **Every report is a comment.** The original request is the thread's first comment (its id is the request's id). A later report on the same request, with its own note and its own captures, is another comment: it shows a small "Report" marker, its note with `[n]` chips, its page and release, and its own capture cards. Capture numbers start at 1 within each report, so `[1]` in a comment's note means that comment's capture 1. Plain comments have no captures. Reports from before this model were converted by a one-time migration, so nothing is shown differently for older requests.
 - **Captures.** Each capture is a card with a thumbnail. A screenshot capture lists the elements the reporter pointed at (name, role, text) and their CSS selector with a button to copy it. The thumbnail frames the selection with the marks drawn on it; a capture without marks is the whole page. A recording shows its length and a play glyph.
 - **Large view.** Click a thumbnail to open it larger. Screenshot captures can toggle between the framed selection and the whole page. Recordings play inside the dialog (Play, Pause).
@@ -544,9 +545,28 @@ nooted.disable()  // turn Nooted off on this device
 
 ### Enabling on a device
 
-Nooted only runs on devices where it is enabled. Only your app enables it: call `nooted.init()` (for example for signed-in staff, or behind a feature flag) and Nooted stays on for that device across reloads. Call `nooted.disable()` to turn it off again. Nothing in the URL or the report window changes this.
+Nooted only runs on devices where it is enabled. Only your app enables it: call `nooted.init()` (for example for signed-in staff, or behind a feature flag) and Nooted stays on for that device across reloads. Call `nooted.disable()` to turn it off again. Nothing in the URL or the report window turns it on for the device. The one exception is a preview link opened from Nooted (see [Feedback on a preview](#feedback-on-a-preview)), which turns it on for that one tab only.
 
 Enabling only shows the floating button and turns on the triggers. Nooted records nothing in the background: nothing is recorded until a user starts a capture, and nothing is uploaded until a user writes a note and sends a report.
+
+### Feedback on a preview
+
+A request can have a **preview**: a running copy of the change, at its own address, that the [agent runner](#agent-runner) sets on the request. You can point at things on it and describe changes with Nooted exactly as on a normal page, and the feedback is added to **that request** as a comment instead of becoming a new request.
+
+1. On the request page, press **Open preview and leave feedback**. It shows for a request that has an https preview and is New, In progress or Approved.
+2. Nooted opens the preview in a new tab at `<preview address>#nooted=<token>`. The token is a **preview token**: it is tied to you, to that request and to that one preview address, and it lasts **4 hours**.
+3. The loader on the page reads the token (it is in the part of the address after `#`, which is never sent to any server), keeps it for **that tab only**, removes it from the address bar and starts Nooted. You are not asked to sign in. The floating button is shown even if the app hides it, the shake and keyboard triggers work, and the report window says the report is added to the request you are reviewing.
+4. A report you send becomes a **report comment** on the request, written by you, with its own captures. Its `[n]` references mean that comment's own captures. It leaves an approval in place, and the agent sees it like any comment from a person, so it starts another review round.
+
+What the token can and cannot do:
+
+- It can only send reports to its request, from the preview's own address. It cannot read anything, list requests or touch another request. The project's allowed origins are not changed.
+- At most **50 reports** per token.
+- It stops working when the request is Done or Dismissed, after 4 hours, or when you press the button again (a new token replaces the old one). If the runner's tunnel restarts the preview address changes; press the button again.
+- It does not turn Nooted on for the device or for later visits: close the tab and it is gone.
+- The preview runs code the agent wrote, which could read the token from its own page. The limits above (one request, one address, 4 hours, 50 reports, no reading) are what keeps that harmless.
+
+**Apps must use the new loader snippet** for this to work. Copy it again from the project's settings page, or generate it with `loaderSnippet(options)`. The snippet's text changed, so if the page has a Content Security Policy that allows the snippet by hash, update the hash too (`loaderCspHash(options)`; see [Sites with a CSP](#sites-with-a-csp)). Apps with the old snippet keep working as before and only lack preview mode, apart from apps that load the SDK on the preview themselves, where the SDK reads the link as well.
 
 ### Triggers
 
@@ -665,6 +685,16 @@ The window delivers its result to `window.opener`, and only to the origin in the
 - It authorizes **only** `POST /api/sdk/reports` and `DELETE /api/sdk/token`. Every other API rejects it.
 - The server stores only a hash of it, and the holder can revoke it at any time.
 
+### Preview token
+
+A preview token is an upload token tied to one request and one origin. A signed-in project member gets one from the console (`POST /api/projects/:id/feedback/:itemId/preview-token`, cookie session; the answer is `{ url, expiresAt }` where `url` is the request's preview address with `#nooted=<token>`).
+
+- It lasts **4 hours**, is bound to **one user, one project, one request and one origin** (the origin of the preview address when it was issued), and a newer token for the same user and request replaces it.
+- It authorizes only `POST /api/sdk/reports`, `GET /api/sdk/token` and `DELETE /api/sdk/token`, and only from its own origin. Every other API rejects it.
+- `GET /api/sdk/token` answers `{ "expiresAt": <epoch ms>, "user": { "name", "email" } }` and nothing about the request; an ordinary upload token gets `404`.
+- `POST /api/sdk/reports` with a preview token adds the report as a comment on the token's request and answers `201 { "id": "<request id>", "commentId": "<comment id>" }` (`200` with the same body for a retry of the same client report id). More than 50 reports per token get `429 { "error": "too_many_reports" }`.
+- It stops working when the request is Done or Dismissed.
+
 ### Upload a report
 
 ```
@@ -724,6 +754,7 @@ After revocation, uploads with that token get `401`.
 ### CORS
 
 - Allowed origins are set per project in the console. Only the scheme, host and port are compared, so use the exact origin.
-- Preflight (`OPTIONS`) requests carry no token. They succeed for any origin that is allowed on at least one project. The real request then checks the token's own project, and that check is the one that matters.
+- A preview token is accepted only from the one origin it was issued for; the project's list is not used for it.
+- Preflight (`OPTIONS`) requests carry no token. They succeed for any origin that is allowed on at least one project, or that is the origin of a live preview token. The real request then checks the token's own project, and that check is the one that matters.
 - Responses echo the exact origin in `Access-Control-Allow-Origin` and send `Vary: Origin`. Credentials are not allowed, so send requests without cookies (`fetch` with `credentials: 'omit'`, the default for cross-origin requests).
 - Requests with no `Origin` header (curl, server-side code) are not subject to the origin check.

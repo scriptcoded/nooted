@@ -1,0 +1,158 @@
+import type { Spawner } from './spawn.ts'
+
+/** Git helpers over the Spawner. None of them ever force-pushes. */
+
+const env = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0' })
+
+async function git(spawner: Spawner, cwd: string, args: string[]) {
+  const r = await spawner.run('git', args, { cwd, env: env() })
+  return { ...r, out: r.stdout.trim() }
+}
+
+async function must(spawner: Spawner, cwd: string, args: string[]): Promise<string> {
+  const r = await git(spawner, cwd, args)
+  if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.trim() || `exit ${r.code}`}`)
+  return r.out
+}
+
+export async function tip(spawner: Spawner, cwd: string): Promise<string> {
+  return must(spawner, cwd, ['rev-parse', 'HEAD'])
+}
+
+/** True when there are no uncommitted (staged or not) and no untracked changes. */
+export async function isClean(spawner: Spawner, cwd: string): Promise<boolean> {
+  const r = await must(spawner, cwd, ['status', '--porcelain', '--untracked-files=all'])
+  return r === ''
+}
+
+/** `git add -A`, then commits if anything is staged. Returns the resulting tip. */
+export async function snapshotCommit(
+  spawner: Spawner,
+  { cwd, message }: { cwd: string; message: string },
+): Promise<{ sha: string; committed: boolean }> {
+  await must(spawner, cwd, ['add', '-A'])
+  const diff = await git(spawner, cwd, ['diff', '--cached', '--quiet'])
+  if (diff.code === 0) return { sha: await tip(spawner, cwd), committed: false }
+  if (diff.code !== 1) throw new Error(`git diff --cached failed: ${diff.stderr.trim()}`)
+  await must(spawner, cwd, ['commit', '--no-verify', '-m', message])
+  return { sha: await tip(spawner, cwd), committed: true }
+}
+
+export async function mergeBase(spawner: Spawner, cwd: string, defaultBranch: string): Promise<string> {
+  return must(spawner, cwd, ['merge-base', defaultBranch, 'HEAD'])
+}
+
+/** Paths changed between base and head; a rename lists both the old and the new path. */
+export async function changedPaths(spawner: Spawner, cwd: string, base: string, head: string): Promise<string[]> {
+  const out = await must(spawner, cwd, ['diff', '--name-status', '-M', '-z', `${base}..${head}`])
+  const parts = out.split('\0')
+  const paths = new Set<string>()
+  for (let i = 0; i < parts.length; ) {
+    const status = parts[i++]
+    if (!status) continue
+    const n = status[0] === 'R' || status[0] === 'C' ? 2 : 1
+    for (let k = 0; k < n; k++) {
+      const p = parts[i++]
+      if (p) paths.add(p)
+    }
+  }
+  return [...paths]
+}
+
+/** Protected by the runner-release spec; entries ending in '/' are directories, others exact paths. */
+export const BUILTIN_PROTECTED = [
+  '.nooted/',
+  'NOOTED.md',
+  '.config/wt.toml',
+  '.claude/',
+  '.github/workflows/',
+]
+
+function globToRegExp(glob: string): RegExp {
+  let g = glob.replace(/^\.?\//, '')
+  if (g.endsWith('/')) g += '**'
+  let re = ''
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i]!
+    if (c === '*') {
+      if (g[i + 1] === '*') {
+        i++
+        if (g[i + 1] === '/') {
+          i++
+          re += '(?:.*/)?'
+        } else re += '.*'
+      } else re += '[^/]*'
+    } else if (c === '?') re += '[^/]'
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${re}$`)
+}
+
+/**
+ * Returns the paths that match the built-in protected list, any top-level `.git*` file
+ * (.gitignore, .gitattributes, .gitmodules, ...), or the project's `extraGlobs`
+ * (`*` within a segment, `**` across segments, trailing `/` = whole directory).
+ */
+export function matchesProtected(paths: string[], extraGlobs: string[] = []): string[] {
+  const res = [...BUILTIN_PROTECTED, ...extraGlobs].map(globToRegExp)
+  return paths.filter((p) => {
+    const path = p.replace(/^\.\//, '')
+    if (/^\.git[^/]*$/.test(path)) return true
+    return res.some((r) => r.test(path))
+  })
+}
+
+export type PushResult = { ok: true } | { ok: false; rejected: boolean; message: string }
+
+/** Pushes `branch` to `remote` as a plain fast-forward push: never --force, --force-with-lease or a '+' refspec. */
+export async function push(
+  spawner: Spawner,
+  { repo, remote, branch }: { repo: string; remote: string; branch: string },
+): Promise<PushResult> {
+  const refspec = `refs/heads/${branch.replace(/^\+/, '')}:refs/heads/${branch.replace(/^\+/, '')}`
+  const r = await git(spawner, repo, ['push', remote, refspec])
+  if (r.code === 0) return { ok: true }
+  const message = (r.stderr.trim() || r.stdout.trim() || `git push exit ${r.code}`).slice(-2000)
+  const rejected = /\[(remote )?rejected\]|non-fast-forward|fetch first|failed to push some refs.*(behind|rejected)|tip of your current branch is behind/is.test(
+    `${r.stderr}\n${r.stdout}`,
+  )
+  return { ok: false, rejected, message }
+}
+
+async function refExists(spawner: Spawner, cwd: string, ref: string): Promise<boolean> {
+  const r = await git(spawner, cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  return r.code === 0
+}
+
+/**
+ * Reads `path` as committed on the repo's default branch, never from a working tree. Offline: it does NOT
+ * fetch, so the caller fetches when it prepares the repo. Prefers `<remote>/<default>` (default taken from
+ * `refs/remotes/<remote>/HEAD`, else main/master), falling back to the local default branch (main/master)
+ * when the remote-tracking ref is missing. Returns `null` when the file is absent on that branch; throws on a
+ * git failure or when no default branch can be found.
+ */
+export async function readCommittedFile(
+  spawner: Spawner,
+  { repo, remote, path }: { repo: string; remote: string; path: string },
+): Promise<{ content: string; ref: string } | null> {
+  const prefix = `refs/remotes/${remote}/`
+  const head = await git(spawner, repo, ['symbolic-ref', `${prefix}HEAD`])
+  const names = head.code === 0 && head.out.startsWith(prefix) ? [head.out.slice(prefix.length)] : ['main', 'master']
+  let ref: string | undefined
+  for (const n of names) if (await refExists(spawner, repo, `${prefix}${n}`)) ref = `${remote}/${n}`
+  if (!ref) {
+    for (const n of names) if (await refExists(spawner, repo, `refs/heads/${n}`)) ref = n
+  }
+  if (!ref) throw new Error(`could not find the default branch of ${repo} (no ${remote}/main, ${remote}/master, main or master)`)
+  const ls = await git(spawner, repo, ['ls-tree', '--name-only', ref, '--', path])
+  if (ls.code !== 0) throw new Error(`git ls-tree ${ref} failed: ${ls.stderr.trim() || `exit ${ls.code}`}`)
+  if (ls.out === '') return null
+  const content = await must(spawner, repo, ['show', `${ref}:${path}`])
+  return { content, ref }
+}
+
+/** Names of the repo's configured remotes (`git remote`). Throws on a git failure. */
+export async function listRemotes(spawner: Spawner, repo: string): Promise<string[]> {
+  const out = await must(spawner, repo, ['remote'])
+  return out.split('\n').map((s) => s.trim()).filter(Boolean)
+}

@@ -1,0 +1,264 @@
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createAgentDriver } from './agent.ts'
+import type { AbortableAgentDriver, TurnInput } from './agent.ts'
+import { adoptLegacyAuth, authSecrets } from './auth.ts'
+import { createClientRegistry, guardedClient } from './clients.ts'
+import { defaultPaths, legacyOriginOf, trustedOrigins } from './config.ts'
+import type { Config } from './config.ts'
+import * as gitOps from './git.ts'
+import { createLogger, createRedactor } from './log.ts'
+import type { Logger, Redactor } from './log.ts'
+import { loadGuidance, loadManifest } from './manifest.ts'
+import { normalizeOrigin, originSlug } from './origin.ts'
+import { createOrchestrator } from './orchestrator.ts'
+import type { Orchestrator } from './orchestrator.ts'
+import { createPreviewRunner, createSlotAllocator, isolationEnv } from './procs.ts'
+import type { PreviewRunner, SlotAllocator } from './procs.ts'
+import { createProjectRegistry } from './projects.ts'
+import { createReleaser } from './release.ts'
+import { createBrowserManager, createScreenshotService } from './screenshot.ts'
+import { createSpawner } from './spawn.ts'
+import type { Spawner } from './spawn.ts'
+import { createStateStore, requestKey } from './state.ts'
+import { createToolServer } from './tools.ts'
+import { createTunnelManager } from './tunnel.ts'
+import { createWorktreeManager } from './worktree.ts'
+import type { WorktreeManager } from './worktree.ts'
+
+export type RuntimeOptions = {
+  dryRun: boolean
+  configPath?: string
+  env?: NodeJS.ProcessEnv
+  /** Receives every runner log line (already redacted), e.g. to mirror it on stderr. */
+  echo?: (line: string) => void
+}
+
+export type Runtime = {
+  orchestrator: Orchestrator
+  /** Kills every in-flight `claude` turn (they resolve as failed turns). Call AFTER orchestrator.shutdown() has started. */
+  abortAgents(): void
+  /** Closes the tool server, browser and Nooted clients and flushes state. */
+  close(): Promise<void>
+}
+
+/** Where `adopt` drops requests for a running (or the next) `run` to pick up. */
+export function adoptInbox(stateDir: string): string {
+  return join(stateDir, 'adopt')
+}
+
+/** `origin` may be omitted (older files): then the project id must be unique across the resolved projects. */
+export type AdoptRequest = { itemId: string; projectId: string; origin?: string }
+
+/** Atomically writes an adoption request file (tmp + rename, mode 0600). */
+export function enqueueAdoption(stateDir: string, req: AdoptRequest): string {
+  const dir = adoptInbox(stateDir)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `${req.origin ? `${originSlug(req.origin)}-` : ''}${req.itemId}.json`)
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, JSON.stringify(req) + '\n', { mode: 0o600 })
+  renameSync(tmp, file)
+  return file
+}
+
+/** Resolved state/log locations for a config (config overrides, else the XDG defaults). */
+export function resolveDirs(config: Config, env: NodeJS.ProcessEnv = process.env) {
+  const paths = defaultPaths(env)
+  const stateDir = config.stateDir ?? paths.stateDir
+  return {
+    /** Legacy single token file (adopted into authDir for the old config's url). */
+    authFile: paths.authFile,
+    /** Per-origin token files. */
+    authDir: paths.authDir,
+    stateDir,
+    stateFile: join(stateDir, 'state.json'),
+    logDir: config.logDir ?? (config.stateDir ? join(stateDir, 'logs') : paths.logDir),
+  }
+}
+
+/** The pieces shared by `run` and `init`: spawner, logging with redaction, agent driver, worktrees, slots, preview runner. */
+export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 'echo'> = {}) {
+  const dirs = resolveDirs(config, opts.env)
+  const spawner = createSpawner()
+  // The tokens of EVERY origin's auth file, re-read on every redaction: tokens rotate and origins come and go.
+  const redactor: Redactor = createRedactor(authSecrets(dirs.authDir, [dirs.authFile]))
+  const logger: Logger = createLogger(dirs.logDir, redactor, opts.echo ? { echo: opts.echo } : {})
+  const agent: AbortableAgentDriver = createAgentDriver({ spawner, log: logger })
+  const worktrees: WorktreeManager = createWorktreeManager({ spawner })
+  const slots: SlotAllocator = createSlotAllocator({ portBase: config.portBase, portCount: config.portCount })
+  const preview: PreviewRunner = createPreviewRunner({ spawner, log: logger })
+  return { dirs, spawner, logger, agent, worktrees, slots, preview }
+}
+
+/** Builds every real dependency of the orchestrator from the config. No business logic. */
+export async function createRuntime(config: Config, opts: RuntimeOptions): Promise<Runtime> {
+  const { dirs, spawner, logger, agent, worktrees, slots, preview } = createBasics(config, opts)
+  const trusted = trustedOrigins(config)
+  // An old single auth.json belongs to the old config's `url`: move it to that origin's file (when trusted).
+  adoptLegacyAuth({
+    legacyFile: dirs.authFile,
+    authDir: dirs.authDir,
+    legacyOrigin: config.url ? normalizeOrigin(config.url) : undefined,
+    trustedOrigins: trusted,
+    log: (m) => logger.info(m),
+  })
+  const state = createStateStore(dirs.stateFile, Date.now, { legacyOrigin: legacyOriginOf(config) })
+  state.load()
+
+  // What a previous process recorded is stale: this process's registry is the truth from here on.
+  if (state.state.origins) {
+    delete state.state.origins
+    state.save()
+  }
+  // Persist sign-in transitions so `status` (which has no running process to ask) can tell which origin needs `login`.
+  const clients = createClientRegistry({
+    authDir: dirs.authDir,
+    trustedOrigins: trusted,
+    log: (m) => logger.warn(m),
+    onOriginStatus: (origin, status) => {
+      state.setOriginSignIn(
+        origin,
+        status.state === 'needs_login' ? { needsLogin: true, ...(status.detail ? { detail: status.detail } : {}), since: Date.now() } : null,
+      )
+      try {
+        state.save()
+      } catch (e) {
+        logger.warn(`Could not save sign-in state: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    },
+  })
+  const projects = createProjectRegistry({ config, spawner, log: { write: (c) => logger.warn(c.trimEnd()) } })
+  // Every call goes through the registry's guard, so a login problem marks only that origin.
+  const nootedFor = (origin: string) => guardedClient(clients, origin)
+  const tunnels = createTunnelManager({ spawner, log: logger })
+
+  const browser = createBrowserManager({
+    ...(config.chromiumPath ? { chromiumPath: config.chromiumPath } : {}),
+    log: (line) => logger.warn(line),
+  })
+  const screenshots = createScreenshotService({
+    browser,
+    log: logger,
+  })
+  const tools = createToolServer({ screenshots, log: logger, host: '127.0.0.1', port: 0 })
+  await tools.start()
+
+  // The orchestrator's own job map also covers previews, release and teardown, so "a turn is running"
+  // is tracked here, around the agent driver, by Claude session id.
+  const turnsBySession = new Map<string, number>()
+  const trackedAgent = {
+    async runTurn(input: TurnInput) {
+      turnsBySession.set(input.sessionId, (turnsBySession.get(input.sessionId) ?? 0) + 1)
+      try {
+        return await agent.runTurn(input)
+      } finally {
+        const n = (turnsBySession.get(input.sessionId) ?? 1) - 1
+        if (n <= 0) turnsBySession.delete(input.sessionId)
+        else turnsBySession.set(input.sessionId, n)
+      }
+    },
+  }
+
+  const release = createReleaser({
+    spawner,
+    worktrees,
+    // Authoritative fresh read. The scan starts at 0: TrackedRequest.updatedAt is the runner's own
+    // clock, not the item's activity time, so it cannot be used as a lower bound.
+    readStatus: async (request) => {
+      const s = await nootedFor(request.origin).getStatus(request.itemId, { projectId: request.projectId })
+      return { status: s.status, approved: s.approved }
+    },
+    isAgentTurnRunning: (request) => {
+      const sessionId = state.get(requestKey(request.origin, request.itemId))?.sessionId
+      return sessionId !== undefined && turnsBySession.has(sessionId)
+    },
+    manifest: loadManifest,
+    isolationEnv: (request) => {
+      if (request.slot === null) throw new Error(`Request ${request.itemId} has no preview slot`)
+      if (!request.settings) throw new Error(`Request ${request.itemId} has no resolved project settings`)
+      return isolationEnv({
+        slot: request.slot,
+        port: slots.portFor(request.slot),
+        itemId: request.itemId,
+        manifestEnv: loadManifest(request.settings.repo)?.env,
+      })
+    },
+    previewRunner: preview,
+    log: (request) => logger.forRequest(request.itemId, 'release', request.origin),
+  })
+
+  const inner = createOrchestrator({
+    config,
+    state,
+    nootedFor,
+    originStatus: (origin) => clients.status(origin),
+    projects,
+    worktrees,
+    git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o) },
+    loadManifest,
+    loadGuidance,
+    slots,
+    preview,
+    tunnels,
+    agent: trackedAgent,
+    tools,
+    release,
+    logger,
+    ...(opts.dryRun ? { dryRun: true } : {}),
+  })
+
+  // `nooted-runner adopt` drops files into <stateDir>/adopt; hand them to the orchestrator while running.
+  const inbox = adoptInbox(dirs.stateDir)
+  let draining = false
+  async function drainInbox(): Promise<void> {
+    if (draining) return
+    draining = true
+    try {
+      let names: string[]
+      try {
+        names = readdirSync(inbox).filter((n) => n.endsWith('.json'))
+      } catch {
+        return
+      }
+      for (const name of names) {
+        const file = join(inbox, name)
+        try {
+          const req = JSON.parse(readFileSync(file, 'utf8')) as Partial<AdoptRequest>
+          if (typeof req.itemId !== 'string' || typeof req.projectId !== 'string') throw new Error('malformed adoption request')
+          await inner.adopt(req.itemId, req.projectId, typeof req.origin === 'string' ? req.origin : undefined)
+          logger.info(`adopted ${req.itemId} (project ${req.projectId}${req.origin ? ` on ${req.origin}` : ''})`)
+        } catch (e) {
+          logger.error(`adopting from ${name} failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+        rmSync(file, { force: true })
+      }
+    } finally {
+      draining = false
+    }
+  }
+
+  const orchestrator: Orchestrator = {
+    ...inner,
+    async run(signal) {
+      await drainInbox()
+      const timer = setInterval(() => void drainInbox(), 2000)
+      try {
+        await inner.run(signal)
+      } finally {
+        clearInterval(timer)
+      }
+    },
+  }
+
+  return {
+    orchestrator,
+    abortAgents: () => agent.abortAll(),
+    async close() {
+      agent.abortAll()
+      await tools.close().catch(() => {})
+      await browser.close().catch(() => {})
+      await clients.close().catch(() => {})
+      state.save()
+    },
+  }
+}

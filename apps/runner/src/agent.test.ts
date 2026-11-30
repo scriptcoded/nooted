@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { agentEnv, buildArgs, createAgentDriver, toolPolicy, type Phase, type TurnInput } from './agent.ts'
+import { createSpawner } from './spawn.ts'
+
+const spawner = createSpawner({ killGraceMs: 300 })
+const SID = '11111111-2222-4333-8444-555555555555'
+
+function stub(body: string): { binary: string; record: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'stub-claude-'))
+  const record = join(dir, 'record.json')
+  const binary = join(dir, 'claude')
+  writeFileSync(
+    binary,
+    `#!/usr/bin/env node
+const fs = require('fs')
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }))
+${body}
+`,
+  )
+  chmodSync(binary, 0o755)
+  return { binary, record }
+}
+const rec = (p: string) => JSON.parse(readFileSync(p, 'utf8')) as { argv: string[]; env: Record<string, string>; cwd: string }
+
+const OK = `console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'hi', session_id: ${JSON.stringify(SID)}, total_cost_usd: 0.12, num_turns: 3 }))`
+
+function input(over: Partial<TurnInput> = {}): TurnInput {
+  return {
+    phase: 'triage',
+    cwd: tmpdir(),
+    sessionId: SID,
+    resume: false,
+    prompt: 'do it',
+    appendSystemPrompt: 'RULES',
+    toolUrl: 'http://127.0.0.1:1234/s/secret',
+    model: 'sonnet',
+    timeoutMs: 10_000,
+    budgetUsd: 1.5,
+    ...over,
+  }
+}
+const val = (argv: string[], flag: string): string => argv[argv.indexOf(flag) + 1] ?? ''
+
+describe('toolPolicy', () => {
+  it('triage/discussion are read-only with session tools', () => {
+    for (const p of ['triage', 'discussion'] as Phase[]) {
+      const t = toolPolicy(p)
+      assert.ok(t.allowed.includes('mcp__nooted__comment') && t.allowed.includes('mcp__nooted__read_request') && t.allowed.includes('mcp__nooted__screenshot'))
+      for (const w of ['Edit', 'Write', 'NotebookEdit']) {
+        assert.ok(!t.allowed.includes(w) && !t.tools.includes(w))
+        assert.ok(t.disallowed.includes(w))
+      }
+      assert.ok(t.allowed.includes('Bash(git log:*)'))
+    }
+  })
+  it('implementing adds edit and dev commands but never commit or push', () => {
+    const t = toolPolicy('implementing')
+    assert.ok(t.allowed.includes('Edit') && t.allowed.includes('Write') && t.allowed.includes('Bash(pnpm:*)'))
+    assert.ok(!t.allowed.some((a) => a.includes('git commit')))
+    for (const d of ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(wt:*)', 'Bash(curl:*)', 'WebFetch', 'WebSearch', 'Bash(npm publish:*)']) assert.ok(t.disallowed.includes(d), d)
+  })
+  it('init can write only the two files', () => {
+    const t = toolPolicy('init')
+    assert.ok(!t.allowed.includes('Edit') && !t.allowed.includes('Write'))
+    assert.ok(t.allowed.includes('Write(NOOTED.md)') && t.allowed.includes('Edit(.nooted/preview.yml)'))
+    assert.ok(!t.allowed.some((a) => a.startsWith('mcp__')))
+  })
+})
+
+describe('agentEnv', () => {
+  it('removes credentials, keeps claude auth, hardens git', () => {
+    const e = agentEnv({
+      PATH: '/bin',
+      HOME: '/h',
+      SSH_AUTH_SOCK: 's',
+      GH_TOKEN: 'a',
+      GITHUB_TOKEN: 'b',
+      GITLAB_TOKEN: 'c',
+      NPM_TOKEN: 'd',
+      MY_SECRET: 'e',
+      DB_PASSWORD: 'f',
+      STRIPE_API_KEY: 'g',
+      ANTHROPIC_API_KEY: 'keep',
+      CLAUDE_CODE_OAUTH_TOKEN: 'keep2',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: 'store',
+    })
+    for (const k of ['SSH_AUTH_SOCK', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'NPM_TOKEN', 'MY_SECRET', 'DB_PASSWORD', 'STRIPE_API_KEY']) assert.equal(e[k], undefined, k)
+    assert.equal(e.ANTHROPIC_API_KEY, 'keep')
+    assert.equal(e.CLAUDE_CODE_OAUTH_TOKEN, 'keep2')
+    assert.equal(e.PATH, '/bin')
+    assert.equal(e.GIT_TERMINAL_PROMPT, '0')
+    assert.equal(e.GIT_ASKPASS, '/bin/false')
+    assert.equal(e.SSH_ASKPASS, '/bin/false')
+    assert.equal(e.GIT_SSH_COMMAND, '/bin/false')
+    assert.equal(e.GIT_CONFIG_COUNT, '2')
+    assert.equal(e.GIT_CONFIG_KEY_0, 'credential.helper')
+    assert.equal(e.GIT_CONFIG_VALUE_0, '')
+    assert.equal(e.GIT_CONFIG_KEY_1, 'core.hooksPath')
+    assert.equal(e.GIT_CONFIG_VALUE_1, '/dev/null')
+  })
+  it('does not mutate the base and applies extras', () => {
+    const base = { GH_TOKEN: 'x' }
+    const e = agentEnv(base, { NOOTED_PORT: '4901' })
+    assert.equal(base.GH_TOKEN, 'x')
+    assert.equal(e.NOOTED_PORT, '4901')
+  })
+})
+
+describe('runTurn with a stub claude', () => {
+  it('builds the first-turn command', async () => {
+    const s = stub(OK)
+    const d = createAgentDriver({ spawner, binary: s.binary, baseEnv: { PATH: process.env.PATH, GH_TOKEN: 'leak', SSH_AUTH_SOCK: 'leak', ANTHROPIC_API_KEY: 'k' } })
+    const r = await d.runTurn(input({ env: { NOOTED_PORT: '4900' } }))
+    assert.deepEqual(r, { ok: true, text: 'hi', costUsd: 0.12, sessionId: SID, numTurns: 3 })
+    const { argv, env } = rec(s.record)
+    assert.equal(argv[0], '-p')
+    assert.equal(argv[1], 'do it')
+    assert.equal(val(argv, '--output-format'), 'json')
+    assert.equal(val(argv, '--session-id'), SID)
+    assert.ok(!argv.includes('--resume'))
+    assert.equal(val(argv, '--append-system-prompt'), 'RULES')
+    assert.ok(argv.includes('--strict-mcp-config'))
+    assert.deepEqual(JSON.parse(val(argv, '--mcp-config')), { mcpServers: { nooted: { type: 'http', url: 'http://127.0.0.1:1234/s/secret' } } })
+    assert.equal(val(argv, '--permission-mode'), 'dontAsk')
+    assert.equal(val(argv, '--model'), 'sonnet')
+    assert.equal(val(argv, '--max-budget-usd'), '1.5')
+    assert.ok(val(argv, '--allowedTools').includes('mcp__nooted__comment'))
+    assert.ok(val(argv, '--disallowedTools').includes('Bash(git push:*)'))
+    assert.equal(env.GH_TOKEN, undefined)
+    assert.equal(env.SSH_AUTH_SOCK, undefined)
+    assert.equal(env.ANTHROPIC_API_KEY, 'k')
+    assert.equal(env.GIT_CONFIG_VALUE_0, '')
+    assert.equal(env.NOOTED_PORT, '4900')
+  })
+
+  it('resumes later turns', async () => {
+    const s = stub(OK)
+    const d = createAgentDriver({ spawner, binary: s.binary })
+    await d.runTurn(input({ resume: true, phase: 'implementing' }))
+    const { argv } = rec(s.record)
+    assert.equal(val(argv, '--resume'), SID)
+    assert.ok(!argv.includes('--session-id'))
+    assert.ok(val(argv, '--allowedTools').includes('Edit'))
+  })
+
+  it('init has an empty MCP server set', () => {
+    const argv = buildArgs(input({ phase: 'init', toolUrl: undefined }))
+    assert.deepEqual(JSON.parse(val(argv, '--mcp-config')), { mcpServers: {} })
+    assert.ok(argv.includes('--strict-mcp-config'))
+  })
+
+  it('kills on timeout', async () => {
+    const s = stub('setTimeout(() => {}, 30000)')
+    const d = createAgentDriver({ spawner, binary: s.binary })
+    const r = await d.runTurn(input({ timeoutMs: 400 }))
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.equal(r.reason, 'timeout')
+  })
+
+  it('maps error JSON to error', async () => {
+    const s = stub(`console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'boom', session_id: 'x', total_cost_usd: 0.5 })); process.exit(1)`)
+    const r = await createAgentDriver({ spawner, binary: s.binary }).runTurn(input())
+    assert.deepEqual(r, { ok: false, reason: 'error', message: 'boom', costUsd: 0.5 })
+  })
+
+  it('maps budget exhaustion', async () => {
+    const s = stub(`console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 2 })); process.exit(1)`)
+    const r = await createAgentDriver({ spawner, binary: s.binary }).runTurn(input())
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.equal(r.reason, 'budget')
+  })
+
+  it('counts a missing cost as 0 and warns', async () => {
+    const s = stub(`console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 'abc' }))`)
+    const warns: string[] = []
+    const log = { info() {}, error() {}, warn: (m: string) => void warns.push(m) }
+    const r = await createAgentDriver({ spawner, log, binary: s.binary }).runTurn(input())
+    assert.ok(r.ok && r.costUsd === 0 && r.sessionId === 'abc')
+    assert.equal(warns.length, 1)
+  })
+
+  it('treats garbage output and a non-zero exit as errors', async () => {
+    const s = stub('console.log("not json"); process.exit(2)')
+    const r = await createAgentDriver({ spawner, binary: s.binary }).runTurn(input())
+    assert.ok(!r.ok && r.reason === 'error')
+  })
+
+  it('reports an unspawnable binary as an error', async () => {
+    const r = await createAgentDriver({ spawner, binary: '/nonexistent/claude' }).runTurn(input())
+    assert.ok(!r.ok && r.reason === 'error')
+  })
+})
+
+describe('real claude --help', async () => {
+  let help: string | null = null
+  try {
+    const r = await spawner.run('claude', ['--help'], { cwd: tmpdir(), timeoutMs: 20_000 })
+    if (r.code === 0) help = r.stdout
+  } catch {
+    // claude absent
+  }
+  it('lists every flag the driver can emit', { skip: help === null && 'claude not installed' }, () => {
+    const argv = [
+      ...buildArgs(input({ resume: false })),
+      ...buildArgs(input({ resume: true })),
+    ].filter((a) => a.startsWith('-'))
+    for (const flag of new Set(argv)) assert.ok(help!.includes(flag), `${flag} missing from claude --help`)
+    assert.ok(help!.includes('dontAsk'))
+  })
+})
+
+describe('abortAll', () => {
+  it('kills in-flight turns, which resolve as failed with "aborted"', async () => {
+    const s = stub(`setTimeout(() => {}, 60000)`)
+    const driver = createAgentDriver({ spawner, binary: s.binary })
+    const turn = driver.runTurn(input({ timeoutMs: 60_000 }))
+    await new Promise((r) => setTimeout(r, 300))
+    driver.abortAll()
+    const r = await turn
+    assert.equal(r.ok, false)
+    assert.equal(!r.ok && r.message, 'aborted')
+  })
+})

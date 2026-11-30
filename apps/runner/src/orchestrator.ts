@@ -1,0 +1,1221 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import type { AgentDriver, Phase, TurnInput } from './agent.ts'
+import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, type AttentionCause } from './activity.ts'
+import { NeedsLoginError } from './auth.ts'
+import type { OriginStatus } from './clients.ts'
+import type { Logger } from './log.ts'
+import type { PreviewManifest } from './manifest.ts'
+import type { AgentActivityState, ChangeEntry, NootedClient } from './nooted-client.ts'
+import { sameOrigin } from './origin.ts'
+import { DEFAULT_COST_LIMIT_USD, type ProjectRegistry, type ResolvedProject } from './projects.ts'
+import { describeFailedCheck, isolationEnv, SlotsExhaustedError, tailLines, type PreviewRunner, type SlotAllocator } from './procs.ts'
+import { systemPrompt, turnPrompt } from './prompt.ts'
+import type { ReleaseFn, ReleaseOutcome } from './release-types.ts'
+import type { RunningProcess } from './spawn.ts'
+import { projectKey, requestKey, type RequestPhase, type RequestSettings, type StateStore, type TrackedRequest } from './state.ts'
+import type { SessionHandle, ToolServer } from './tools.ts'
+import type { TunnelHandle, TunnelManager } from './tunnel.ts'
+import { branchFor, type WorktreeManager } from './worktree.ts'
+
+const STEP_TIMEOUT_MS = 10 * 60_000
+const PREPARE_RETRY_MS = 60_000
+const PUSH_RETRY_MS = 30_000
+const MAX_COMMENT = 4000
+const DEFAULT_TODO = 'Reply with a comment, or change the status of this request, and the runner will pick it up again.'
+
+// The default per-request spend cap now lives in the resolved settings (projects.ts); re-exported for callers.
+export { DEFAULT_COST_LIMIT_USD }
+
+/** Thrown out of run() when every origin the runner works with needs a login: there is nothing left to do. */
+export class NoUsableOriginError extends Error {
+  readonly origins: string[]
+  constructor(origins: string[]) {
+    super(`No usable Nooted origin: sign in again with ${origins.map((o) => `\`nooted-runner login ${o}\``).join(' or ')}, then start the runner.`)
+    this.name = 'NoUsableOriginError'
+    this.origins = origins
+  }
+}
+
+/** The Nooted client calls the orchestrator makes (one client per origin, see OrchestratorDeps.nootedFor). */
+export type OrchestratorNooted = Pick<
+  NootedClient,
+  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity'
+>
+
+const settingsOf = (p: ResolvedProject): RequestSettings => ({
+  repo: p.repo,
+  ...(p.model ? { model: p.model } : {}),
+  costLimitUsd: p.costLimitUsd,
+  protectedPaths: [...p.protectedPaths],
+  remote: p.remote,
+})
+
+export type OrchestratorConfig = {
+  maxActive: number
+  pollIntervalMs: number
+  commentDebounceMs: number
+  turnTimeoutMs: number
+  triageTimeoutMs: number
+}
+
+export type OrchestratorDeps = {
+  config: OrchestratorConfig
+  state: StateStore
+  /**
+   * The Nooted client of an origin. Calls should go through the client registry's guard so a NeedsLoginError
+   * marks only that origin (see clients.ts `guardedClient`).
+   */
+  nootedFor(origin: string): OrchestratorNooted
+  /** Sign-in state of an origin; a `needs_login` origin is skipped (no polling, no turns) until a call works again. */
+  originStatus(origin: string): OriginStatus
+  /** Resolved projects (global entries and repo-local settings under the trust rules). */
+  projects: Pick<ProjectRegistry, 'resolveAll' | 'resolveForRepo' | 'projectFor'>
+  worktrees: Pick<WorktreeManager, 'prepareRepo' | 'uniqueBranch' | 'create' | 'remove'>
+  git: { snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }> }
+  /** Read from the MAIN checkout (repo path), never a worktree. null = absent; may throw ManifestError. */
+  loadManifest(repoPath: string): PreviewManifest | null
+  loadGuidance(repoPath: string): string | null
+  slots: SlotAllocator
+  preview: PreviewRunner
+  tunnels: TunnelManager
+  agent: Pick<AgentDriver, 'runTurn'>
+  tools: Pick<ToolServer, 'registerSession'>
+  release: ReleaseFn
+  logger: Pick<Logger, 'info' | 'warn' | 'error' | 'forRequest'>
+  /** Release steps run, but nothing is merged or pushed. */
+  dryRun?: boolean
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  /** Session id generator (default crypto.randomUUID). */
+  newSessionId?: () => string
+  /** Worktree existence check used by recovery (default fs.existsSync). */
+  pathExists?: (path: string) => boolean
+  /** Starts the activity heartbeat timer and returns its cancel function (default: unref'd setInterval, 20 s). Tests inject a fake. */
+  activityTimer?: (fn: () => void, ms: number) => () => void
+}
+
+export type Orchestrator = {
+  /** One polling pass: recover (first call), poll projects, start/advance requests. Does NOT wait for agent turns; see idle(). */
+  tick(): Promise<void>
+  /** Resolves when no request job (turn, preview start, release, teardown) or background call is in flight. */
+  idle(): Promise<void>
+  /** Loops tick() every pollIntervalMs until the signal aborts. Rejects with NoUsableOriginError when every origin needs a login. */
+  run(signal: AbortSignal): Promise<void>
+  /** Stops tunnels and dev servers and unregisters sessions; state stays as is so a restart recovers it. */
+  shutdown(): Promise<void>
+  /** Starts tracking an item regardless of its age. Throws when it is Done or Dismissed. `origin` is needed only when several origins have that project id. */
+  adopt(itemId: string, projectId: string, origin?: string): Promise<void>
+  status(): TrackedRequest[]
+}
+
+type Live = {
+  session?: SessionHandle
+  proc?: RunningProcess
+  tunnel?: TunnelHandle
+  port?: number
+  env?: Record<string, string>
+  previewUrl?: string | null
+  tornDown?: boolean
+}
+
+type Action = () => Promise<void>
+type TurnOk = { ok: true; text: string; silent: boolean }
+type TurnOutcome = TurnOk | { ok: false }
+type PreviewOutcome = 'ok' | 'wait' | 'failed'
+
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+/** One-line, length-limited form of a message for log lines. */
+const snippet = (text: string, max = 100): string => {
+  const t = text.replace(/\s+/g, ' ').trim()
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t
+}
+const cap = (s: string) => (s.length > MAX_COMMENT ? s.slice(0, MAX_COMMENT - 1) + '…' : s)
+const ended = (status: string) => status === 'done' || status === 'dismissed'
+
+export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
+  const { config, state, logger } = deps
+  const now = deps.now ?? Date.now
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const newSessionId = deps.newSessionId ?? randomUUID
+  const pathExists = deps.pathExists ?? existsSync
+
+  /** Latest list_changes entry per item (the cheap source for status, approved and comment info). */
+  const cache = new Map<string, ChangeEntry>()
+  const lives = new Map<string, Live>()
+  const running = new Map<string, Promise<void>>()
+  const background = new Set<Promise<unknown>>()
+  const starting = new Set<string>()
+  const debounce = new Map<string, { at: number; commentAt: number }>()
+  const nextPrepareAt = new Map<string, number>()
+  const nextPushAt = new Map<string, number>()
+  /** Tracked items list_changes did not return during a cache refresh (not retried every tick). */
+  const unfound = new Set<string>()
+  /** Comment-time batch handed to the agent for each turn in flight. */
+  const turnBatch = new Map<string, number>()
+  /** Newest human comment time seen while a turn was running (the latest entry may later show an agent comment). */
+  const pendingHuman = new Map<string, number>()
+  /** Cause of each request's current attention (memory only; after a restart it reads as the generic phrase). */
+  const causes = new Map<string, AttentionCause>()
+  let stopping = false
+  let recovered = false
+
+  const activity = createActivityReporter({
+    nootedFor: (origin) => deps.nootedFor(origin),
+    isUsable: (origin) => deps.originStatus(origin).state === 'ok',
+    isTracked: (key) => state.get(key) !== undefined,
+    logger,
+    ...(deps.activityTimer ? { setInterval: deps.activityTimer } : {}),
+  })
+  /** Report a request's current activity (text composed here, never from agent output). */
+  function act(id: string, s: AgentActivityState, detail: string): void {
+    const req = state.get(id)
+    if (!req || stopping) return
+    activity.set(id, req.origin, req.itemId, s, detail)
+  }
+  /** What the request is doing when no job is working on it: waiting for a person, a slot, or needing attention. */
+  function rest(id: string): void {
+    const req = state.get(id)
+    if (!req || stopping || req.phase === 'done') return
+    const e = cache.get(id)
+    if (e && ended(e.status)) return
+    switch (req.phase) {
+      case 'triage':
+        if (!req.worktreePath) act(id, 'queued', ACTIVITY_TEXT.queued)
+        else act(id, 'waiting', ACTIVITY_TEXT.waitingReply)
+        return
+      case 'discussion':
+        return act(id, 'waiting', ACTIVITY_TEXT.waitingReply)
+      case 'review':
+        return act(id, 'waiting', ACTIVITY_TEXT.waitingReview)
+      case 'implementing':
+        return act(id, 'queued', ACTIVITY_TEXT.queued)
+      case 'releasing':
+      case 'push_pending':
+        return act(id, 'releasing', ACTIVITY_TEXT.releasing)
+      case 'needs_attention':
+        return act(id, 'needs_attention', attentionDetail(causes.get(id)))
+    }
+  }
+
+  const keyOf = (r: TrackedRequest) => requestKey(r.origin, r.itemId)
+  const nc = (r: TrackedRequest) => deps.nootedFor(r.origin)
+  const rlog = (r: TrackedRequest, name: string) => logger.forRequest(r.itemId, name, r.origin)
+  const usable = (origin: string) => deps.originStatus(origin).state === 'ok'
+  /** Requests whose repo settings stopped resolving: warned once each. */
+  const settingsWarned = new Set<string>()
+  /** Origins we already logged as skipped (cleared when usable again). */
+  const skippedOrigins = new Set<string>()
+  /** Origins of the latest resolution (for the "nothing usable" exit). */
+  let activeOrigins: string[] = []
+  const live = (id: string): Live => {
+    let l = lives.get(id)
+    if (!l) lives.set(id, (l = {}))
+    return l
+  }
+  const patch = (id: string, p: Partial<TrackedRequest>): TrackedRequest => {
+    const before = state.get(id)?.phase
+    const r = state.update(id, p)
+    state.save()
+    if (before !== undefined && p.phase !== undefined && p.phase !== before) logger.info(`${id}: ${before} -> ${p.phase}`)
+    return r
+  }
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    background.add(p)
+    const done = () => void background.delete(p)
+    p.then(done, done)
+    return p
+  }
+
+  async function comment(id: string, body: string): Promise<void> {
+    const req = state.get(id)
+    if (!req) return
+    try {
+      await nc(req).addComment(req.itemId, cap(body))
+    } catch (e) {
+      logger.error(`comment on ${id} failed: ${errMsg(e)}`)
+    }
+  }
+
+  /** Time of the newest human comment we know of: from the latest entry, or seen mid-turn. */
+  function humanAt(id: string, e: ChangeEntry | undefined): number {
+    const fromEntry = e && e.latestCommentAuthorKind === 'user' && e.latestCommentAt !== null ? e.latestCommentAt : 0
+    return Math.max(fromEntry, pendingHuman.get(id) ?? 0)
+  }
+  const userCommentAt = (req: TrackedRequest, e: ChangeEntry | undefined) => Math.max(req.handledCommentAt, humanAt(keyOf(req), e))
+  const newComment = (req: TrackedRequest, e: ChangeEntry) => humanAt(keyOf(req), e) > req.handledCommentAt
+
+  /** While a turn runs, remember human comments newer than what that turn was given. */
+  function noteDuringTurn(id: string, e: ChangeEntry): void {
+    const batch = turnBatch.get(id)
+    if (batch === undefined) return
+    if (e.latestCommentAuthorKind === 'user' && e.latestCommentAt !== null && e.latestCommentAt > batch) {
+      pendingHuman.set(id, Math.max(pendingHuman.get(id) ?? 0, e.latestCommentAt))
+    }
+  }
+
+  /** Debounced: true once the newest human comment has been quiet for commentDebounceMs. */
+  function settled(id: string, e: ChangeEntry): boolean {
+    const at = humanAt(id, e)
+    let d = debounce.get(id)
+    if (!d || d.commentAt !== at) debounce.set(id, (d = { at: now(), commentAt: at }))
+    return now() - d.at >= config.commentDebounceMs
+  }
+
+  // --- needs attention ---------------------------------------------------------------------------
+
+  /** Post ONE comment saying what happened and what to do; stop acting until a human comment or status change. */
+  async function attend(id: string, what: string, todo: string = DEFAULT_TODO, resumePhase?: RequestPhase, advanceHandled = true, cause: AttentionCause = 'other'): Promise<void> {
+    const req = state.get(id)
+    if (!req) return
+    const e = cache.get(id)
+    let resume: RequestPhase = resumePhase ?? (req.phase === 'needs_attention' ? (req.resumePhase ?? 'discussion') : req.phase)
+    if (resume === 'releasing' || resume === 'push_pending' || resume === 'done') resume = 'review'
+    patch(id, {
+      phase: 'needs_attention',
+      resumePhase: resume,
+      attentionReason: what,
+      lastError: what,
+      attentionStatus: e?.status ?? null,
+      ...(advanceHandled ? { handledCommentAt: userCommentAt(req, e) } : {}),
+    })
+    logger.warn(`${id} needs attention: ${what}`)
+    causes.set(id, cause)
+    act(id, 'needs_attention', attentionDetail(cause))
+    await comment(id, `${what}\n\n${todo}`)
+  }
+
+  // --- tool session ------------------------------------------------------------------------------
+
+  function originsFor(id: string): string[] {
+    const l = lives.get(id)
+    const out: string[] = []
+    if (l?.port !== undefined) out.push(`http://127.0.0.1:${l.port}`)
+    if (l?.previewUrl) out.push(l.previewUrl)
+    return out
+  }
+
+  function ensureSession(id: string): SessionHandle {
+    const l = live(id)
+    if (l.session) return l.session
+    const req = state.get(id)!
+    l.session = deps.tools.registerSession({
+      origin: req.origin,
+      itemId: req.itemId,
+      projectId: req.projectId,
+      client: nc(req),
+      previewOrigins: () => originsFor(id),
+      onComment: (body) => logger.info(`${id}: agent commented: ${snippet(body)}`),
+    })
+    return l.session
+  }
+
+  // --- preview -----------------------------------------------------------------------------------
+
+  function canSetPreviewUrl(id: string): boolean {
+    const req = state.get(id)
+    if (!req || req.phase === 'releasing' || req.phase === 'push_pending' || req.phase === 'done') return false
+    // Setting the preview URL on an approved request would make Nooted withdraw the approval.
+    return cache.get(id)?.approved !== true
+  }
+
+  function onTunnelUrl(id: string, url: string): void {
+    if (!state.get(id)) return
+    live(id).previewUrl = url
+    patch(id, { previewUrl: url })
+    if (!canSetPreviewUrl(id)) {
+      logger.info(`${id}: tunnel URL ${url} not published (request is approved or releasing)`)
+      return
+    }
+    logger.info(`${id}: preview URL ${url}`)
+    track(nc(state.get(id)!).setPreviewUrl(state.get(id)!.itemId, url)).catch((e) => logger.error(`set_preview_url for ${id} failed: ${errMsg(e)}`))
+  }
+
+  /** Stops tunnel and dev server (process groups). Never throws. */
+  async function stopProcesses(id: string): Promise<void> {
+    const l = lives.get(id)
+    if (!l) return
+    const { tunnel, proc } = l
+    l.tunnel = undefined
+    l.proc = undefined
+    try {
+      await tunnel?.close()
+    } catch (e) {
+      logger.warn(`${id}: closing tunnel failed: ${errMsg(e)}`)
+    }
+    try {
+      await proc?.kill()
+    } catch (e) {
+      logger.warn(`${id}: killing dev server failed: ${errMsg(e)}`)
+    }
+  }
+
+  async function runManifestTeardown(id: string, req: TrackedRequest): Promise<void> {
+    const p = req.settings
+    if (!p || req.slot === null) return
+    let manifest: PreviewManifest | null = null
+    try {
+      manifest = deps.loadManifest(p.repo)
+    } catch (e) {
+      logger.warn(`${id}: cannot read manifest for teardown: ${errMsg(e)}`)
+    }
+    if (!manifest?.teardown) return
+    const l = live(id)
+    const port = l.port ?? deps.slots.portFor(req.slot)
+    const env = isolationEnv({ slot: req.slot, port, itemId: req.itemId, manifestEnv: manifest.env })
+    const cwd = req.worktreePath && pathExists(req.worktreePath) ? req.worktreePath : p.repo
+    try {
+      const r = await deps.preview.runStep(manifest.teardown, cwd, { ...process.env, ...env }, rlog(req, 'preview'), STEP_TIMEOUT_MS)
+      if (r.code !== 0) logger.warn(`${id}: manifest teardown exited ${r.code}`)
+    } catch (e) {
+      logger.warn(`${id}: manifest teardown failed: ${errMsg(e)}`)
+    }
+  }
+
+  /** A preview step failed: stop everything, clean up, give the slot back (after teardown), and ask for help. */
+  async function failPreview(id: string, message: string, ranSetup: boolean, cause: AttentionCause = 'preview_failed'): Promise<PreviewOutcome> {
+    await stopProcesses(id)
+    const req = state.get(id)!
+    if (ranSetup) await runManifestTeardown(id, req)
+    if (req.slot !== null) deps.slots.release(req.slot)
+    const l = live(id)
+    l.port = undefined
+    l.env = undefined
+    l.previewUrl = null
+    patch(id, { slot: null, previewUrl: null })
+    await attend(id, message, 'Fix the cause (the request log has the output), then comment here or change the status to try again.', undefined, true, cause)
+    return 'failed'
+  }
+
+  /** requires -> install -> setup -> start -> ready -> tunnel. Idempotent when the preview is already up. */
+  async function startPreview(id: string, opts: { fresh: boolean }): Promise<PreviewOutcome> {
+    const l = live(id)
+    if (l.proc) return 'ok'
+    if (stopping) return 'wait'
+    const req = state.get(id)!
+    const p = req.settings
+    if (!p || !req.worktreePath) {
+      await attend(id, 'The request has no worktree or its project is no longer configured.')
+      return 'failed'
+    }
+    let manifest: PreviewManifest | null
+    try {
+      manifest = deps.loadManifest(p.repo)
+    } catch (e) {
+      await attend(id, `The preview manifest is invalid: ${errMsg(e)}`, 'Fix .nooted/preview.yml in the main checkout, then comment here.', undefined, true, 'manifest')
+      return 'failed'
+    }
+    if (!manifest) {
+      await attend(
+        id,
+        `${p.repo} has no .nooted/preview.yml, so no preview can be started.`,
+        'Run `nooted-runner init` for this project (or write the manifest), commit it, then comment here.',
+        undefined,
+        true,
+        'manifest',
+      )
+      return 'failed'
+    }
+
+    let slot = req.slot
+    let port: number
+    if (slot === null) {
+      try {
+        const a = deps.slots.allocate()
+        slot = a.slot
+        port = a.port
+      } catch (e) {
+        if (e instanceof SlotsExhaustedError) {
+          logger.info(`${id}: waiting for a free preview slot`)
+          return 'wait'
+        }
+        throw e
+      }
+      patch(id, { slot })
+    } else {
+      if (!deps.slots.inUse().includes(slot)) deps.slots.reserve(slot)
+      port = deps.slots.portFor(slot)
+    }
+    act(id, 'starting_preview', ACTIVITY_TEXT.startingPreview)
+    const env = isolationEnv({ slot, port, itemId: req.itemId, manifestEnv: manifest.env })
+    const procEnv = { ...process.env, ...env }
+    const cwd = req.worktreePath
+    const sink = rlog(req, 'preview')
+    l.port = port
+    l.env = env
+
+    if (manifest.requires?.length) {
+      const failed = await deps.preview.runChecks(manifest.requires, cwd, procEnv)
+      if (failed.length) {
+        const detail = failed.map((f) => describeFailedCheck({ ...f, output: tailLines(f.output, 10) })).join('\n')
+        return failPreview(id, `A required service check failed. The preview was not started.\n\n${detail}`, false, 'service_check')
+      }
+    }
+    let ranSetup = false
+    const step = async (name: string, cmd: string | undefined): Promise<string | null> => {
+      if (!cmd) return null
+      const r = await deps.preview.runStep(cmd, cwd, procEnv, sink, STEP_TIMEOUT_MS)
+      if (r.timedOut) return `The ${name} step timed out`
+      if (r.code !== 0) return `The ${name} step failed (exit code ${r.code})`
+      return null
+    }
+    try {
+      if (opts.fresh) {
+        const f = await step('install', manifest.install)
+        if (f) return failPreview(id, f, false)
+      }
+      ranSetup = true
+      const f = await step('setup', manifest.setup)
+      if (f) return failPreview(id, f, true)
+    } catch (e) {
+      return failPreview(id, `The preview could not run its steps: ${errMsg(e)}`, ranSetup)
+    }
+    let proc: RunningProcess
+    try {
+      proc = deps.preview.startServer(manifest.start, cwd, procEnv, sink)
+      l.proc = proc
+      await deps.preview.waitReady({
+        port,
+        path: manifest.ready.path,
+        timeoutSeconds: manifest.ready.timeoutSeconds,
+        process: proc,
+        sleep,
+        now,
+      })
+    } catch (e) {
+      return failPreview(id, `The preview did not start: ${errMsg(e)}`, true)
+    }
+    l.tunnel = deps.tunnels.open({
+      port,
+      logSink: rlog(req, 'tunnel'),
+      onUrl: (url) => onTunnelUrl(id, url),
+    })
+    return 'ok'
+  }
+
+  // --- settings ----------------------------------------------------------------------------------
+
+  /** Comment (once per request until it resolves again) that the repo's settings stopped resolving; the request goes on with its snapshot. */
+  function warnSettings(id: string, reason: string): void {
+    if (settingsWarned.has(id)) return
+    settingsWarned.add(id)
+    logger.warn(`${id}: ${reason}; continuing with the settings this request started with`)
+    track(
+      comment(
+        id,
+        `The runner can no longer use this repository's settings (${reason}). I am continuing with the settings this request started with and will not start new requests for the repository until it is fixed.`,
+      ),
+    )
+  }
+
+  /**
+   * Re-reads the committed settings of the request's repo and updates its snapshot. Called when a new phase starts
+   * (triage/discussion turn, implementation, release), so a released settings change applies from the next phase on
+   * and never mid-turn. When the settings no longer resolve the snapshot is kept (see warnSettings).
+   */
+  async function refreshSettings(id: string): Promise<void> {
+    const req = state.get(id)
+    if (!req) return
+    const repo = req.settings?.repo ?? deps.projects.projectFor(req.origin, req.projectId)?.repo
+    if (!repo) return
+    let r: Awaited<ReturnType<typeof deps.projects.resolveForRepo>>
+    try {
+      r = await deps.projects.resolveForRepo(repo, req.projectId)
+    } catch (e) {
+      logger.warn(`${id}: could not re-read the repository settings: ${errMsg(e)}`)
+      return
+    }
+    if (!r.ok) return warnSettings(id, r.skip.reason)
+    if (!sameOrigin(r.project.origin, req.origin)) return warnSettings(id, `the repository now uses ${r.project.origin}, not ${req.origin}`)
+    settingsWarned.delete(id)
+    const next = settingsOf(r.project)
+    if (JSON.stringify(next) !== JSON.stringify(req.settings)) patch(id, { settings: next })
+  }
+
+  // --- agent turns -------------------------------------------------------------------------------
+
+  async function runAgent(id: string, phase: Phase): Promise<TurnOutcome> {
+    const req = state.get(id)!
+    const p = req.settings
+    if (!p) {
+      await attend(id, 'This request has no resolved project settings (its project is no longer configured).')
+      return { ok: false }
+    }
+    const handle = ensureSession(id)
+    const l = live(id)
+    const limit = p.costLimitUsd
+    if (req.costUsd >= limit) {
+      await attend(
+        id,
+        `I stopped working on this request: the agent has spent $${req.costUsd.toFixed(2)}, which reaches the limit of $${limit.toFixed(2)}.`,
+        'Raise costLimitUsd in the project settings (.nooted/runner.yml on the default branch; the global maxCostLimitUsd still caps it) and comment here to continue, or take over by hand.',
+        undefined,
+        true,
+        'cost_limit',
+      )
+      return { ok: false }
+    }
+    const e = cache.get(id)
+    const batchAt = userCommentAt(req, e)
+    const before = handle.commentCount()
+    const isFirstTurn = phase === 'implementing' ? req.reviewedSha === null : !req.sessionStarted
+    const input: TurnInput = {
+      phase,
+      cwd: req.worktreePath!,
+      sessionId: req.sessionId,
+      resume: req.sessionStarted === true,
+      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn }),
+      appendSystemPrompt: systemPrompt({
+        phase,
+        guidance: deps.loadGuidance(p.repo),
+        worktreePath: req.worktreePath!,
+        port: l.port ?? null,
+        previewUrl: req.previewUrl,
+      }),
+      toolUrl: handle.url,
+      timeoutMs: phase === 'implementing' ? config.turnTimeoutMs : config.triageTimeoutMs,
+      logTo: rlog(req, 'agent'),
+      env: l.env ?? { NOOTED_ITEM: req.itemId },
+      ...(p.model ? { model: p.model } : {}),
+      budgetUsd: limit - req.costUsd,
+    }
+    turnBatch.set(id, batchAt)
+    if (phase === 'implementing') act(id, 'implementing', ACTIVITY_TEXT.implementing)
+    else act(id, 'thinking', phase === 'triage' ? ACTIVITY_TEXT.triage : ACTIVITY_TEXT.discussion)
+    let res: Awaited<ReturnType<typeof deps.agent.runTurn>>
+    try {
+      res = await deps.agent.runTurn(input)
+      // One fresh look: the last poll may predate a human comment made near the end of the turn.
+      try {
+        const cached = cache.get(id)
+        const page = await nc(req).listChangesAll(req.projectId, { since: Math.max(0, (cached?.updatedAt ?? 0) - 1) })
+        const fresh = page.entries.find((x) => x.id === req.itemId)
+        if (fresh) {
+          noteDuringTurn(id, fresh)
+          cache.set(id, fresh)
+        }
+      } catch (err) {
+        // A NeedsLoginError already marked the origin (the client registry's guard); the turn's result still counts.
+        logger.warn(`${id}: refresh after turn failed: ${errMsg(err)}`)
+      }
+    } finally {
+      turnBatch.delete(id)
+    }
+    const costUsd = req.costUsd + res.costUsd
+    if (res.ok) {
+      patch(id, { costUsd, sessionStarted: true, ...(stopping ? {} : { handledCommentAt: batchAt }) })
+      if (stopping) return { ok: false }
+      return { ok: true, text: res.text, silent: handle.commentCount() === before }
+    }
+    // A failed first turn that spent money or timed out probably created the session; a clean error did not.
+    const started = req.sessionStarted === true || res.costUsd > 0 || res.reason === 'timeout' || res.reason === 'budget'
+    patch(id, { costUsd, sessionStarted: started, handledCommentAt: batchAt })
+    if (stopping) return { ok: false }
+    const cause: AttentionCause = res.reason === 'timeout' ? 'agent_timeout' : res.reason === 'budget' ? 'cost_limit' : 'agent_failed'
+    const what =
+      res.reason === 'timeout'
+        ? `The agent turn timed out: ${res.message}.`
+        : res.reason === 'budget'
+          ? `The agent turn hit its cost allowance: ${res.message}.`
+          : `The agent turn failed: ${res.message}.`
+    await attend(id, what, 'Comment here to retry (the same agent session is resumed), or change the status of the request.', undefined, false, cause)
+    return { ok: false }
+  }
+
+  /** Triage or discussion turn: read-only, replies by comment, silent-turn fallback. */
+  async function discussionTurn(id: string): Promise<void> {
+    await refreshSettings(id)
+    const req = state.get(id)!
+    const phase: Phase = req.phase === 'triage' ? 'triage' : 'discussion'
+    const out = await runAgent(id, phase)
+    if (!out.ok) return
+    if (out.silent) {
+      if (out.text.trim()) await comment(id, out.text.trim())
+      else logger.warn(`${id}: the agent ended its turn with neither a comment nor a final message`)
+    }
+    patch(id, { phase: 'discussion' })
+  }
+
+  /** After an implementing turn: commit, record the reviewed commit, make sure the thread shows the SHA. */
+  async function reviewAfterTurn(id: string, out: TurnOk): Promise<void> {
+    const req = state.get(id)!
+    let snap: { sha: string; committed: boolean }
+    try {
+      snap = await deps.git.snapshotCommit({ cwd: req.worktreePath!, message: `Nooted request ${req.itemId.slice(0, 8)}: changes from the agent` })
+    } catch (e) {
+      await attend(id, `Could not commit the agent's changes: ${errMsg(e)}`)
+      return
+    }
+    patch(id, { phase: 'review', reviewedSha: snap.sha, simulatedRelease: false })
+    const short = snap.sha.slice(0, 7)
+    // The agent cannot know a SHA the runner creates after its turn, so its comments never carry it: always add the line.
+    const body =
+      out.silent && out.text.trim() ? `${out.text.trim()}\n\nReviewed commit \`${short}\`` : `Reviewed commit \`${short}\`${snap.committed ? '' : ' (no new changes)'}`
+    await comment(id, body)
+  }
+
+  async function implementJob(id: string, opts: { fresh: boolean }): Promise<void> {
+    patch(id, { phase: 'implementing' })
+    await refreshSettings(id)
+    const pv = await startPreview(id, opts)
+    if (pv !== 'ok') return
+    const out = await runAgent(id, 'implementing')
+    if (!out.ok) return
+    await reviewAfterTurn(id, out)
+  }
+
+  // --- release -----------------------------------------------------------------------------------
+
+  async function releaseJob(id: string, resumePush: boolean): Promise<void> {
+    patch(id, { phase: resumePush ? 'push_pending' : 'releasing' })
+    const releasingText = !resumePush && deps.dryRun === true ? ACTIVITY_TEXT.releasingDryRun : ACTIVITY_TEXT.releasing
+    act(id, 'releasing', releasingText)
+    if (!resumePush) await refreshSettings(id)
+    let outcome: ReleaseOutcome
+    try {
+      outcome = await deps.release(state.get(id)!, {
+        dryRun: resumePush ? false : deps.dryRun === true,
+        ...(resumePush ? { resumePush: true } : {}),
+        onStage: (stage) => (stage === 'testing' ? act(id, 'testing', ACTIVITY_TEXT.testing) : act(id, 'releasing', releasingText)),
+      })
+    } catch (e) {
+      await attend(id, `The release failed unexpectedly: ${errMsg(e)}`, DEFAULT_TODO, 'review')
+      return
+    }
+    logger.info(`${id}: release ${outcome.kind}: ${snippet(outcome.message)}`)
+    switch (outcome.kind) {
+      case 'released': {
+        let statusOk = true
+        try {
+          await nc(state.get(id)!).setStatus(state.get(id)!.itemId, 'done')
+        } catch (e) {
+          statusOk = false
+          logger.error(`${id}: could not mark done: ${errMsg(e)}`)
+        }
+        await comment(id, `Released. ${outcome.message}\n\nCommit \`${outcome.commit.slice(0, 7)}\` is on the default branch.`)
+        patch(id, { phase: 'done', attentionReason: statusOk ? null : 'set_done_pending' })
+        await teardown(id, 'released')
+        return
+      }
+      case 'dry_run':
+        patch(id, { phase: 'review', simulatedRelease: true })
+        await comment(id, `Dry run (nothing merged or pushed): ${outcome.message}`)
+        return
+      case 'gate_failed':
+        patch(id, { phase: 'review' })
+        await comment(id, `Not released: ${outcome.message}\n\nThe request is back In progress. Approve again after it is fixed.`)
+        try {
+          await nc(state.get(id)!).setStatus(state.get(id)!.itemId, 'in_progress')
+        } catch (e) {
+          await attend(id, `Could not set the request back to In progress: ${errMsg(e)}`, DEFAULT_TODO, 'review')
+        }
+        return
+      case 'needs_attention':
+        await attend(id, outcome.message, DEFAULT_TODO, 'review', true, releaseCause(outcome.message))
+        return
+      case 'push_pending':
+        patch(id, { phase: 'push_pending' })
+        nextPushAt.set(id, now() + PUSH_RETRY_MS)
+        logger.warn(`${id}: push pending: ${outcome.message}`)
+        return
+    }
+  }
+
+  // --- teardown ----------------------------------------------------------------------------------
+
+  async function teardown(id: string, kind: 'done' | 'dismissed' | 'released'): Promise<void> {
+    const req = state.get(id)
+    if (!req) return
+    activity.clear(id)
+    causes.delete(id)
+    const l = live(id)
+    await stopProcesses(id)
+    if (!l.tornDown) {
+      await runManifestTeardown(id, req)
+      l.tornDown = true
+    }
+    l.session?.unregister()
+    l.session = undefined
+    const p = req.settings
+    if (p && req.branch) {
+      // Throws on failure: the request stays tracked and the next tick retries (the slot stays reserved meanwhile).
+      await deps.worktrees.remove({ repo: p.repo, branch: req.branch, force: true, keepBranch: kind === 'done' })
+    }
+    if (req.slot !== null) deps.slots.release(req.slot)
+    lives.delete(id)
+    debounce.delete(id)
+    nextPushAt.delete(id)
+    const keepTombstone = req.phase === 'done' && req.attentionReason === 'set_done_pending'
+    if (keepTombstone) patch(id, { worktreePath: null, branch: null, slot: null, previewUrl: null })
+    else {
+      state.remove(id)
+      state.save()
+    }
+    logger.info(`${id}: torn down (${kind})`)
+  }
+
+  // --- decisions ---------------------------------------------------------------------------------
+
+  function decide(id: string): Action | null {
+    const req = state.get(id)
+    if (!req || stopping) return null
+    const e = cache.get(id)
+
+    if (req.phase === 'done') {
+      if (e && ended(e.status)) {
+        activity.clear(id)
+        state.remove(id)
+        state.save()
+        return null
+      }
+      if (req.attentionReason === 'set_done_pending' && (nextPushAt.get(id) ?? 0) <= now()) {
+        return async () => {
+          nextPushAt.set(id, now() + PUSH_RETRY_MS)
+          try {
+            await nc(req).setStatus(req.itemId, 'done')
+            patch(id, { attentionReason: null })
+          } catch (err) {
+            logger.warn(`${id}: retrying mark-done failed: ${errMsg(err)}`)
+          }
+        }
+      }
+      return null
+    }
+    if (!e) return null
+
+    if (ended(e.status)) {
+      if (!req.worktreePath && !req.branch) {
+        // Never got a worktree (queued): nothing to tear down.
+        return async () => {
+          await teardown(id, e.status === 'dismissed' ? 'dismissed' : 'done')
+        }
+      }
+      return () => teardown(id, e.status === 'dismissed' ? 'dismissed' : 'done')
+    }
+    if (req.phase === 'needs_attention') {
+      const resumed = newComment(req, e) || (req.attentionStatus != null && e.status !== req.attentionStatus)
+      if (!resumed) return null
+      let phase: RequestPhase = req.resumePhase ?? 'discussion'
+      if ((phase === 'implementing' || phase === 'review') && e.status === 'new') phase = 'discussion'
+      patch(id, { phase, resumePhase: null, attentionReason: null, attentionStatus: null })
+      debounce.delete(id)
+      return decide(id)
+    }
+    if (!req.worktreePath) return null // queued or waiting for a clean repo: handled by the start queue
+
+    switch (req.phase) {
+      case 'triage':
+      case 'discussion': {
+        // The ONLY go-ahead: a human set the status to In progress. Comment text never starts anything.
+        if (e.status === 'in_progress') return () => implementJob(id, { fresh: true })
+        if (req.phase === 'triage') return () => discussionTurn(id)
+        if (newComment(req, e) && settled(id, e)) return () => discussionTurn(id)
+        return null
+      }
+      case 'implementing':
+        return () => implementJob(id, { fresh: !live(id).proc })
+      case 'review': {
+        if (e.approved) {
+          if (req.simulatedRelease) return null
+          return () => releaseJob(id, false)
+        }
+        if (req.simulatedRelease) patch(id, { simulatedRelease: false })
+        if (newComment(req, e) && settled(id, e)) {
+          return async () => {
+            patch(id, { phase: 'implementing' })
+            await refreshSettings(id)
+            const pv = await startPreview(id, { fresh: false })
+            if (pv !== 'ok') return
+            const out = await runAgent(id, 'implementing')
+            if (out.ok) await reviewAfterTurn(id, out)
+          }
+        }
+        if (!live(id).proc) {
+          return async () => {
+            await startPreview(id, { fresh: false })
+          }
+        }
+        return null
+      }
+      case 'releasing':
+        // Only seen after a restart (a running release is a job).
+        if (e.approved) return () => releaseJob(id, false)
+        patch(id, { phase: 'review' })
+        return null
+      case 'push_pending':
+        if ((nextPushAt.get(id) ?? 0) > now()) return null
+        return () => releaseJob(id, true)
+      default:
+        return null
+    }
+  }
+
+  function spawnJob(id: string, action: Action): void {
+    if (running.has(id)) return
+    const p: Promise<void> = (async () => {
+      try {
+        await action()
+      } catch (e) {
+        if (e instanceof NeedsLoginError) {
+          // The origin is marked (client registry); the request stays as it is until it works again.
+          logger.warn(`${id}: ${e.message}`)
+          return
+        }
+        logger.error(`${id}: job failed: ${errMsg(e)}`)
+        if (!stopping && state.get(id) && state.get(id)!.phase !== 'needs_attention') {
+          await attend(id, `The runner hit an unexpected error: ${errMsg(e)}`).catch(() => {})
+        }
+      } finally {
+        rest(id)
+      }
+    })()
+    const tracked = p.finally(() => void running.delete(id)).catch(() => {})
+    running.set(id, tracked)
+  }
+
+  // --- starting requests (worktree, queue) -------------------------------------------------------
+
+  async function startWorktree(id: string): Promise<void> {
+    const req = state.get(id)!
+    const fail = async (reason: string) => {
+      nextPrepareAt.set(id, now() + PREPARE_RETRY_MS)
+      // Comment once per distinct reason; keep retrying quietly.
+      if (state.get(id)!.lastError !== reason) {
+        patch(id, { lastError: reason })
+        await comment(id, `I cannot start on this request yet: ${reason}\n\nI will retry automatically once the repository is fixed.`)
+      }
+    }
+    // Settings are re-read from the committed default branch when a request starts; a repo that no longer resolves starts nothing.
+    const repo = req.settings?.repo ?? deps.projects.projectFor(req.origin, req.projectId)?.repo
+    if (!repo) return fail('its project is no longer configured')
+    const resolved = await deps.projects.resolveForRepo(repo, req.projectId)
+    if (!resolved.ok) return fail(resolved.skip.reason)
+    if (!sameOrigin(resolved.project.origin, req.origin)) {
+      return fail(`the repository now uses ${resolved.project.origin}, but this request is on ${req.origin}`)
+    }
+    const p = settingsOf(resolved.project)
+    patch(id, { settings: p })
+    const prep = await deps.worktrees.prepareRepo({ repo: p.repo, remote: p.remote })
+    if (!prep.ok) return fail(prep.reason)
+    let created: { path: string }
+    let branch: string
+    try {
+      branch = await deps.worktrees.uniqueBranch({ repo: p.repo, branch: branchFor(req.itemId) })
+      created = await deps.worktrees.create({ repo: p.repo, branch })
+    } catch (e) {
+      return fail(`creating the worktree failed: ${errMsg(e)}`)
+    }
+    patch(id, {
+      branch,
+      worktreePath: created.path,
+      lastError: null,
+      ...(req.sessionStarted ? { sessionId: newSessionId(), sessionStarted: false } : {}),
+    })
+    nextPrepareAt.delete(id)
+    ensureSession(id)
+    // Continue straight into triage (or implementation when it is already In progress).
+    const next = decide(id)
+    if (next) await next()
+  }
+
+  function startQueue(): void {
+    const all = state.list().filter((r) => r.phase !== 'done')
+    let active = all.filter((r) => r.worktreePath !== null || starting.has(keyOf(r))).length
+    const queued = all
+      .filter((r) => r.phase === 'triage' && r.worktreePath === null && !running.has(keyOf(r)))
+      .sort((a, b) => a.createdAt - b.createdAt || (keyOf(a) < keyOf(b) ? -1 : 1))
+    for (const r of queued) {
+      const id = keyOf(r)
+      const e = cache.get(id)
+      if (e && ended(e.status)) {
+        activity.clear(id)
+        state.remove(id)
+        state.save()
+        continue
+      }
+      if (!usable(r.origin)) continue
+      if (active >= config.maxActive) break
+      if ((nextPrepareAt.get(id) ?? 0) > now()) continue
+      active++
+      starting.add(id)
+      spawnJob(id, async () => {
+        try {
+          await startWorktree(id)
+        } finally {
+          starting.delete(id)
+        }
+      })
+    }
+  }
+
+  // --- polling -----------------------------------------------------------------------------------
+
+  function trackNew(e: ChangeEntry, p: ResolvedProject): void {
+    state.put({
+      origin: p.origin,
+      itemId: e.id,
+      projectId: p.projectId,
+      phase: 'triage',
+      branch: null,
+      worktreePath: null,
+      sessionId: newSessionId(),
+      slot: null,
+      previewUrl: null,
+      reviewedSha: null,
+      handledCommentAt: 0,
+      costUsd: 0,
+      lastError: null,
+      attentionReason: null,
+      createdAt: now(),
+      updatedAt: now(),
+      settings: settingsOf(p),
+    })
+    state.save()
+    logger.info(`tracking ${e.id} (${e.status}) in project ${p.projectId} on ${p.origin}`)
+  }
+
+  async function pollProject(p: ResolvedProject): Promise<void> {
+    const pk = projectKey(p.origin, p.projectId)
+    let ps = state.state.projects[pk]
+    if (!ps) {
+      ps = { watermark: null, startedAt: now() }
+      state.state.projects[pk] = ps
+      state.save()
+    }
+    // since is exclusive on the server: step back one ms and reprocess equal-time entries (idempotent).
+    const since = Math.max(0, (ps.watermark ? ps.watermark.updatedAt : ps.startedAt) - 1)
+    const page = await deps.nootedFor(p.origin).listChangesAll(p.projectId, { since })
+    let wm = ps.watermark
+    for (const e of page.entries) {
+      const id = requestKey(p.origin, e.id)
+      cache.set(id, e)
+      noteDuringTurn(id, e)
+      if (!wm || e.updatedAt > wm.updatedAt || (e.updatedAt === wm.updatedAt && e.id > wm.id)) wm = { updatedAt: e.updatedAt, id: e.id }
+      if (state.get(id)) continue
+      if ((e.status === 'new' || e.status === 'in_progress') && e.updatedAt >= ps.startedAt) trackNew(e, p)
+    }
+    if (wm !== ps.watermark) {
+      ps.watermark = wm
+      state.save()
+    }
+  }
+
+  /** Cache entries for tracked requests we have not seen since start (recovery). Scans each project from the start. */
+  async function fillCache(): Promise<void> {
+    const groups = new Map<string, { origin: string; projectId: string; keys: Map<string, string> }>()
+    for (const r of state.list()) {
+      const id = keyOf(r)
+      if (r.phase === 'done' || cache.has(id) || unfound.has(id) || !usable(r.origin)) continue
+      const gk = projectKey(r.origin, r.projectId)
+      if (!groups.has(gk)) groups.set(gk, { origin: r.origin, projectId: r.projectId, keys: new Map() })
+      groups.get(gk)!.keys.set(r.itemId, id)
+    }
+    for (const g of groups.values()) {
+      try {
+        const page = await deps.nootedFor(g.origin).listChangesAll(g.projectId, { since: 0, shouldStop: (es) => [...g.keys.keys()].every((i) => es.some((e) => e.id === i)) })
+        for (const e of page.entries) {
+          const id = g.keys.get(e.id)
+          if (id) cache.set(id, e)
+        }
+        for (const [itemId, id] of g.keys)
+          if (!cache.has(id)) {
+            unfound.add(id)
+            logger.warn(`${itemId} was not found in project ${g.projectId} on ${g.origin}`)
+          }
+      } catch (e) {
+        if (e instanceof NeedsLoginError) continue // origin marked; its requests wait
+        logger.error(`could not refresh project ${g.projectId} on ${g.origin}: ${errMsg(e)}`)
+      }
+    }
+  }
+
+  // --- recovery ----------------------------------------------------------------------------------
+
+  async function recover(): Promise<void> {
+    // Requests migrated from state version 1 carry no settings snapshot yet: take it from the resolved project.
+    for (const r of state.list()) {
+      if (r.settings || r.phase === 'done') continue
+      const p = deps.projects.projectFor(r.origin, r.projectId)
+      if (p) patch(keyOf(r), { settings: settingsOf(p) })
+    }
+    await fillCache()
+    for (const r of state.list()) {
+      if (r.phase === 'done' || !r.worktreePath) continue
+      const id = keyOf(r)
+      if (!pathExists(r.worktreePath)) {
+        if (r.slot !== null) deps.slots.release(r.slot)
+        patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false })
+        spawnJob(id, () =>
+          attend(
+            id,
+            `The worktree of this request is missing (${r.worktreePath}), so it cannot continue where it left off.`,
+            'Comment here and I will start over with a fresh worktree from the default branch.',
+            'triage',
+            true,
+            'worktree_missing',
+          ),
+        )
+        continue
+      }
+      if (r.slot !== null) deps.slots.reserve(r.slot)
+      ensureSession(id)
+      // Processes died with the previous runner; they are never adopted. Only a request in review that is
+      // not approved gets its preview back (implementing restarts it in its own job; approved goes to release).
+      const e = cache.get(id)
+      if (r.phase === 'review' && e && !e.approved && !ended(e.status)) {
+        spawnJob(id, async () => {
+          await startPreview(id, { fresh: false })
+        })
+      }
+    }
+  }
+
+  // --- origins -----------------------------------------------------------------------------------
+
+  /** Every origin in play: those of the resolved projects and of tracked, unfinished requests. */
+  function originsInPlay(): string[] {
+    const all = new Set(activeOrigins)
+    for (const r of state.list()) if (r.phase !== 'done') all.add(r.origin)
+    return [...all]
+  }
+
+  /** A cheap call for each origin that needs login: success (after a `login`) clears it, via the client registry's guard. */
+  async function probeOrigins(): Promise<void> {
+    for (const origin of originsInPlay()) {
+      if (usable(origin)) {
+        skippedOrigins.delete(origin)
+        continue
+      }
+      try {
+        await deps.nootedFor(origin).listProjects()
+      } catch (e) {
+        if (!(e instanceof NeedsLoginError)) logger.warn(`probing ${origin} failed: ${errMsg(e)}`)
+      }
+      if (!usable(origin) && !skippedOrigins.has(origin)) {
+        skippedOrigins.add(origin)
+        logger.warn(`skipping ${origin} (not signed in): run \`nooted-runner login ${origin}\`; its tracked requests are left untouched`)
+      }
+    }
+  }
+
+  /** In-flight requests whose repo settings stopped resolving keep running on their snapshot; say so once. */
+  function noteUnresolved(resolved: { projects: ResolvedProject[]; skipped: { repo: string; reason: string }[] }): void {
+    const ok = new Set(resolved.projects.map((p) => projectKey(p.origin, p.projectId)))
+    for (const r of state.list()) {
+      if (r.phase === 'done' || !r.worktreePath || !r.settings) continue
+      if (ok.has(projectKey(r.origin, r.projectId))) continue
+      const skip = resolved.skipped.find((x) => x.repo === r.settings!.repo)
+      if (skip) warnSettings(keyOf(r), skip.reason)
+    }
+  }
+
+  // --- public API --------------------------------------------------------------------------------
+
+  async function tick(): Promise<void> {
+    if (stopping) return
+    let resolved: Awaited<ReturnType<typeof deps.projects.resolveAll>>
+    try {
+      resolved = await deps.projects.resolveAll()
+    } catch (e) {
+      logger.error(`resolving projects failed: ${errMsg(e)}`)
+      resolved = { projects: [], skipped: [] }
+    }
+    activeOrigins = [...new Set(resolved.projects.map((p) => p.origin))]
+    noteUnresolved(resolved)
+    await probeOrigins()
+    if (!recovered) {
+      recovered = true
+      await recover()
+    }
+    for (const p of resolved.projects) {
+      if (!usable(p.origin)) continue
+      try {
+        await pollProject(p)
+      } catch (e) {
+        if (e instanceof NeedsLoginError) continue // the origin is marked; the others go on
+        logger.error(`polling project ${p.projectId} on ${p.origin} failed: ${errMsg(e)}`)
+      }
+    }
+    if (state.list().some((r) => r.phase !== 'done' && !cache.has(keyOf(r)) && !unfound.has(keyOf(r)) && usable(r.origin))) await fillCache()
+    for (const r of state.list()) {
+      const id = keyOf(r)
+      if (running.has(id) || !usable(r.origin)) continue
+      const a = decide(id)
+      if (a) spawnJob(id, a)
+    }
+    startQueue()
+    for (const r of state.list()) {
+      const id = keyOf(r)
+      if (!running.has(id) && !starting.has(id) && usable(r.origin)) rest(id)
+    }
+  }
+
+  async function idle(): Promise<void> {
+    while (running.size || background.size || activity.inflight().length) {
+      await Promise.allSettled([...running.values(), ...background, ...activity.inflight()])
+    }
+  }
+
+  return {
+    tick,
+    idle,
+    async run(signal) {
+      const aborted = new Promise<void>((r) => {
+        if (signal.aborted) r()
+        else signal.addEventListener('abort', () => r(), { once: true })
+      })
+      while (!signal.aborted) {
+        try {
+          await tick()
+        } catch (e) {
+          logger.error(`tick failed: ${errMsg(e)}`)
+        }
+        // The runner only gives up when there is no origin left to work with.
+        const inPlay = originsInPlay()
+        if (!stopping && inPlay.length > 0 && inPlay.every((o) => !usable(o))) {
+          const err = new NoUsableOriginError(inPlay)
+          logger.error(err.message)
+          throw err
+        }
+        await Promise.race([sleep(config.pollIntervalMs), aborted])
+      }
+    },
+    async shutdown() {
+      stopping = true
+      for (const id of [...lives.keys()]) {
+        await stopProcesses(id)
+        lives.get(id)?.session?.unregister()
+      }
+      lives.clear()
+      await activity.clearAll()
+      await Promise.allSettled([...background])
+      state.save()
+    },
+    async adopt(itemId, projectId, origin) {
+      const { projects } = await deps.projects.resolveAll()
+      const matches = projects.filter((p) => p.projectId === projectId && (!origin || sameOrigin(p.origin, origin)))
+      if (matches.length === 0) throw new Error(`Unknown project ${projectId}${origin ? ` on ${origin}` : ''}`)
+      if (matches.length > 1) {
+        throw new Error(`Project ${projectId} exists on several origins (${matches.map((m) => m.origin).join(', ')}); say which origin`)
+      }
+      const p = matches[0]!
+      if (state.get(requestKey(p.origin, itemId))) return
+      const s = await deps.nootedFor(p.origin).getStatus(itemId, { projectId })
+      if (ended(s.status)) throw new Error(`Request ${itemId} is ${s.status}; nothing to adopt`)
+      const entry: ChangeEntry = {
+        id: s.id,
+        status: s.status,
+        updatedAt: s.updatedAt,
+        approved: s.approved,
+        latestCommentAuthorKind: null,
+        latestCommentAt: null,
+        previewUrl: s.previewUrl,
+      }
+      cache.set(requestKey(p.origin, itemId), entry)
+      const pk = projectKey(p.origin, projectId)
+      if (!state.state.projects[pk]) state.state.projects[pk] = { watermark: null, startedAt: now() }
+      trackNew(entry, p)
+    },
+    status: () => state.list().map((r) => ({ ...r })),
+  }
+}

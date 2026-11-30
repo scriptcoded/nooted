@@ -1,0 +1,281 @@
+import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { NeedsLoginError } from './auth.ts'
+import type { FileAuthProvider } from './auth.ts'
+
+/** Statuses the runner may set (never `approved`; the server refuses it too). */
+export type SettableStatus = 'new' | 'in_progress' | 'done' | 'dismissed'
+
+/** States the runner reports with set_agent_activity (the server enforces the same vocabulary). */
+export type AgentActivityState =
+  | 'queued'
+  | 'thinking'
+  | 'implementing'
+  | 'starting_preview'
+  | 'testing'
+  | 'releasing'
+  | 'waiting'
+  | 'needs_attention'
+
+/** A tool call came back with isError. The message is the server's text. */
+export class NootedToolError extends Error {
+  readonly tool: string
+  constructor(tool: string, message: string) {
+    super(message)
+    this.name = 'NootedToolError'
+    this.tool = tool
+  }
+}
+
+export type ProjectInfo = { id: string; name: string }
+
+export type ChangeEntry = {
+  id: string
+  status: string
+  updatedAt: number
+  approved: boolean
+  latestCommentAuthorKind: 'user' | 'agent' | null
+  latestCommentAt: number | null
+  previewUrl: string | null
+}
+
+export type ChangesPage = {
+  entries: ChangeEntry[]
+  /** Pass as `after` to continue; null when there is nothing more. */
+  nextCursor: string | null
+}
+
+/** MCP content block as returned by the server (text and image), passed through untouched. */
+export type ContentBlock = CallToolResult['content'][number]
+
+export type RequestRead = {
+  content: ContentBlock[]
+  /** The first text block: the Markdown digest. */
+  digest: string
+}
+
+export type ItemStatus = { id: string; status: string; approved: boolean; updatedAt: number; previewUrl: string | null }
+
+export type NootedClient = {
+  listProjects(): Promise<ProjectInfo[]>
+  /** One page of list_changes (oldest activity first). */
+  listChanges(projectId: string, opts: { since: number; after?: string; limit?: number }): Promise<ChangesPage>
+  /**
+   * Pages through list_changes from `since` until exhausted or `shouldStop(entriesSoFar)` returns true.
+   * nextCursor is null when exhausted, else the cursor to resume from (pass as `after` with the same `since`).
+   */
+  listChangesAll(
+    projectId: string,
+    opts: { since: number; after?: string; limit?: number; shouldStop?: (entries: ChangeEntry[]) => boolean },
+  ): Promise<ChangesPage>
+  getRequest(itemId: string): Promise<RequestRead>
+  addComment(itemId: string, body: string, attachmentIds?: string[]): Promise<{ commentId: string }>
+  uploadAttachment(itemId: string, bytes: Uint8Array): Promise<string>
+  /** Empty string clears the preview URL. */
+  setPreviewUrl(itemId: string, url: string): Promise<void>
+  setStatus(itemId: string, status: SettableStatus): Promise<void>
+  /** Report (or, with 'clear', remove) the agent's activity. Re-sending the same state is a heartbeat. */
+  setAgentActivity(itemId: string, state: AgentActivityState | 'clear', detail?: string): Promise<void>
+  /**
+   * Fresh, authoritative status + approved flag of one item, read from list_changes' structured output
+   * (the same source the poll uses). Needs the item's project; `sinceUpdatedAt` (the activity time last seen, default 0)
+   * bounds the scan: the item's activity time can only have moved forward, so it is always in the result.
+   */
+  getStatus(itemId: string, opts: { projectId: string; sinceUpdatedAt?: number }): Promise<ItemStatus>
+  close(): Promise<void>
+}
+
+export type NootedClientOptions = {
+  /** The MCP endpoint, or the Nooted origin (then `/mcp` is appended). */
+  url: string
+  provider: FileAuthProvider
+  fetchFn?: FetchLike
+  now?: () => number
+  /** Refresh the access token when it expires within this window. Default 60 s. */
+  refreshWindowMs?: number
+}
+
+export function mcpEndpoint(url: string): URL {
+  const u = new URL(url)
+  if (!u.pathname.replace(/\/+$/, '').endsWith('/mcp')) u.pathname = `${u.pathname.replace(/\/+$/, '')}/mcp`
+  return u
+}
+
+const MAX_PAGE = 50
+
+function textOf(result: CallToolResult): string {
+  return result.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n')
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function parseEntry(raw: unknown): ChangeEntry {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.status !== 'string' || typeof raw.updatedAt !== 'number') {
+    throw new Error('Unexpected list_changes entry shape')
+  }
+  const lc = isRecord(raw.latestComment) ? raw.latestComment : null
+  const kind = lc?.authorKind
+  return {
+    id: raw.id,
+    status: raw.status,
+    updatedAt: raw.updatedAt,
+    approved: raw.approved === true,
+    latestCommentAuthorKind: kind === 'user' || kind === 'agent' ? kind : null,
+    latestCommentAt: lc && typeof lc.createdAt === 'number' ? lc.createdAt : null,
+    previewUrl: typeof raw.previewUrl === 'string' ? raw.previewUrl : null,
+  }
+}
+
+export function createNootedClient(opts: NootedClientOptions): NootedClient {
+  const endpoint = mcpEndpoint(opts.url)
+  const now = opts.now ?? Date.now
+  const window = opts.refreshWindowMs ?? 60_000
+  let client: Client | null = null
+  // Calls are serialized: Nooted rotates refresh tokens, so two concurrent refreshes would invalidate each other.
+  let chain: Promise<unknown> = Promise.resolve()
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = chain.then(fn, fn)
+    chain = run.catch(() => {})
+    return run
+  }
+
+  const toLoginError = (err: unknown): unknown => {
+    if (err instanceof NeedsLoginError) return err
+    if (err instanceof UnauthorizedError) return new NeedsLoginError()
+    if (err instanceof StreamableHTTPError && err.code === 401) return new NeedsLoginError()
+    return err
+  }
+
+  async function drop() {
+    const c = client
+    client = null
+    await c?.close().catch(() => {})
+  }
+
+  async function connect(): Promise<Client> {
+    if (client) return client
+    if (!opts.provider.hasTokens()) throw new NeedsLoginError('no stored credentials')
+    const exp = opts.provider.accessTokenExpiresAt()
+    if (exp !== null && exp - now() < window) {
+      // Refresh ahead of expiry. Throws NeedsLoginError (headless provider) when the refresh token is rejected.
+      const r = await auth(opts.provider, {
+        serverUrl: endpoint,
+        ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
+      })
+      if (r !== 'AUTHORIZED') throw new NeedsLoginError()
+    }
+    const c = new Client({ name: 'nooted-runner', version: '0.1.0' })
+    const transport = new StreamableHTTPClientTransport(endpoint, {
+      authProvider: opts.provider,
+      ...(opts.fetchFn ? { fetch: opts.fetchFn } : {}),
+    })
+    await c.connect(transport)
+    client = c
+    return c
+  }
+
+  function call(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+    return serial(async () => {
+      let result: CallToolResult
+      try {
+        const c = await connect()
+        result = (await c.callTool({ name, arguments: args })) as CallToolResult
+      } catch (err) {
+        await drop()
+        throw toLoginError(err)
+      }
+      if (result.isError) throw new NootedToolError(name, textOf(result) || `${name} failed`)
+      return result
+    })
+  }
+
+  const structured = (name: string, r: CallToolResult): Record<string, unknown> => {
+    if (!isRecord(r.structuredContent)) throw new Error(`${name} returned no structured content`)
+    return r.structuredContent
+  }
+
+  async function listChanges(projectId: string, o: { since: number; after?: string; limit?: number }): Promise<ChangesPage> {
+    const r = await call('list_changes', {
+      projectId,
+      since: o.since,
+      ...(o.after ? { cursor: o.after } : {}),
+      ...(o.limit ? { limit: Math.min(o.limit, MAX_PAGE) } : {}),
+    })
+    const s = structured('list_changes', r)
+    if (!Array.isArray(s.entries)) throw new Error('Unexpected list_changes output')
+    return { entries: s.entries.map(parseEntry), nextCursor: typeof s.nextCursor === 'string' ? s.nextCursor : null }
+  }
+
+  async function listChangesAll(
+    projectId: string,
+    o: { since: number; after?: string; limit?: number; shouldStop?: (entries: ChangeEntry[]) => boolean },
+  ): Promise<ChangesPage> {
+    const entries: ChangeEntry[] = []
+    let after = o.after
+    for (;;) {
+      const page = await listChanges(projectId, { since: o.since, ...(after ? { after } : {}), ...(o.limit ? { limit: o.limit } : {}) })
+      entries.push(...page.entries)
+      if (page.nextCursor === null) return { entries, nextCursor: null }
+      after = page.nextCursor
+      if (o.shouldStop?.(entries)) return { entries, nextCursor: after }
+    }
+  }
+
+  return {
+    async listProjects() {
+      const r = await call('list_projects', {})
+      // No structured output: lines of "- <name> (id <id>)".
+      const out: ProjectInfo[] = []
+      for (const line of textOf(r).split('\n')) {
+        const m = /^- (.*) \(id ([^)\s]+)\)$/.exec(line)
+        if (m) out.push({ name: m[1]!, id: m[2]! })
+      }
+      return out
+    },
+    listChanges,
+    listChangesAll,
+    async getRequest(itemId) {
+      const r = await call('get_feedback', { itemId })
+      const first = r.content.find((b) => b.type === 'text')
+      return { content: r.content, digest: first && first.type === 'text' ? first.text : '' }
+    },
+    async addComment(itemId, body, attachmentIds) {
+      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}) })
+      const id = structured('add_comment', r).commentId
+      if (typeof id !== 'string') throw new Error('add_comment returned no comment id')
+      return { commentId: id }
+    },
+    async uploadAttachment(itemId, bytes) {
+      const r = await call('upload_attachment', { itemId, data: Buffer.from(bytes).toString('base64') })
+      const id = structured('upload_attachment', r).attachmentId
+      if (typeof id !== 'string') throw new Error('upload_attachment returned no attachment id')
+      return id
+    },
+    async setPreviewUrl(itemId, url) {
+      await call('set_preview_url', { itemId, url })
+    },
+    async setStatus(itemId, status) {
+      await call('set_feedback_status', { itemId, status })
+    },
+    async setAgentActivity(itemId, state, detail) {
+      await call('set_agent_activity', { itemId, state, ...(detail !== undefined && state !== 'clear' ? { detail } : {}) })
+    },
+    async getStatus(itemId, o) {
+      // since is exclusive; step back one so an item whose activity time equals the last seen one is included.
+      const since = Math.max(0, (o.sinceUpdatedAt ?? 0) - 1)
+      const found: ChangeEntry[] = []
+      await listChangesAll(o.projectId, { since, limit: MAX_PAGE, shouldStop: (es) => es.some((e) => e.id === itemId) }).then((p) =>
+        found.push(...p.entries),
+      )
+      const e = found.find((x) => x.id === itemId)
+      if (!e) throw new NootedToolError('list_changes', `Change request ${itemId} not found in project ${o.projectId} (activity after ${since})`)
+      return { id: e.id, status: e.status, approved: e.approved, updatedAt: e.updatedAt, previewUrl: e.previewUrl }
+    },
+    close: () => serial(drop),
+  }
+}

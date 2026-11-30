@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { loadConfig } from './config.ts'
+import { authFileFor } from './auth.ts'
+import { createStateStore } from './state.ts'
+import { adoptInbox, createBasics, createRuntime, enqueueAdoption, resolveDirs } from './runtime.ts'
+import { originSlug } from './origin.ts'
+
+describe('runtime', () => {
+  it('wires everything from a config, starts nothing network-facing beyond the loopback tool server, and closes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const configFile = join(dir, 'config.json')
+    writeFileSync(configFile, JSON.stringify({ url: 'https://nooted.test', projects: [{ id: 'p1', repo }], stateDir: join(dir, 'state') }))
+    const config = loadConfig(configFile)
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
+    const runtime = await createRuntime(config, { dryRun: true, env })
+    assert.deepEqual(runtime.orchestrator.status(), [])
+    runtime.abortAgents()
+    await runtime.close()
+    assert.equal(resolveDirs(config, env).stateFile, join(dir, 'state', 'state.json'))
+    assert.equal(resolveDirs(config, env).logDir, join(dir, 'state', 'logs'))
+  })
+
+  it('persists an origin that needs login in the state file, and drops a stale record at start-up', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const repo = join(dir, 'repo')
+    mkdirSync(repo, { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo })
+    execFileSync('git', ['remote', 'add', 'origin', 'https://example.test/r.git'], { cwd: repo })
+    const configFile = join(dir, 'config.json')
+    writeFileSync(configFile, JSON.stringify({ url: 'https://nooted.test', projects: [{ id: 'p1', repo }], stateDir: join(dir, 'state'), pollIntervalMs: 50 }))
+    const config = loadConfig(configFile)
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
+    const stateFile = resolveDirs(config, env).stateFile
+    // A record left by an earlier process about another origin.
+    const seed = createStateStore(stateFile)
+    seed.load()
+    seed.setOriginSignIn('https://old.test', { needsLogin: true, since: 1 })
+    seed.save()
+    const runtime = await createRuntime(config, { dryRun: true, env })
+    assert.equal(createStateStore(stateFile).load().origins, undefined)
+    // No token file: the first poll fails with NeedsLoginError, which marks the origin.
+    const abort = new AbortController()
+    const running = runtime.orchestrator.run(abort.signal).catch(() => {})
+    for (let i = 0; i < 100 && !createStateStore(stateFile).load().origins; i++) await new Promise((r) => setTimeout(r, 50))
+    abort.abort()
+    await running
+    runtime.abortAgents()
+    await runtime.close()
+    const origins = createStateStore(stateFile).load().origins
+    assert.equal(origins?.['https://nooted.test']?.needsLogin, true)
+    assert.equal(typeof origins?.['https://nooted.test']?.since, 'number')
+  })
+
+  it('enqueueAdoption writes into the adopt inbox', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const file = enqueueAdoption(dir, { itemId: 'abc', projectId: 'p1' })
+    assert.equal(file, join(adoptInbox(dir), 'abc.json'))
+    assert.ok(existsSync(file))
+  })
+
+  function twoOriginSetup() {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const configFile = join(dir, 'config.json')
+    writeFileSync(configFile, JSON.stringify({ repos: [repo], origins: ['https://a.test', 'https://b.test'], stateDir: join(dir, 'state') }))
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
+    return { dir, configFile, env, config: loadConfig(configFile) }
+  }
+
+  it('redacts the tokens of every origin auth file, including ones that change or appear later', () => {
+    const s = twoOriginSetup()
+    const dirs = resolveDirs(s.config, s.env)
+    const write = (origin: string, access: string, refresh: string) => {
+      const f = authFileFor(dirs.authDir, origin)
+      mkdirSync(join(f, '..'), { recursive: true })
+      writeFileSync(f, JSON.stringify({ origin, tokens: { access_token: access, refresh_token: refresh, token_type: 'Bearer' } }))
+    }
+    write('https://a.test', 'access-token-A', 'refresh-token-A')
+    const b = createBasics(s.config, { env: s.env })
+    const log = (name: string) => readFileSync(join(dirs.logDir, originSlug('https://a.test'), 'i1', `${name}.log`), 'utf8')
+    b.logger.forRequest('i1', 'x', 'https://a.test').write('one access-token-A two\n')
+    assert.equal(log('x'), 'one [redacted] two\n')
+    // The second origin signs in while the runner is running; the first rotates.
+    write('https://b.test', 'access-token-B', 'refresh-token-B')
+    write('https://a.test', 'access-token-A2', 'refresh-token-A2')
+    const sink = b.logger.forRequest('i1', 'y', 'https://a.test')
+    sink.write('b=access-token-B r=refresh-token-B a2=access-token-A2 ra=refresh-token-A2\n')
+    assert.equal(log('y'), 'b=[redacted] r=[redacted] a2=[redacted] ra=[redacted]\n')
+  })
+
+  it('adopts a legacy auth.json for the old config url at startup', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const configFile = join(dir, 'config.json')
+    writeFileSync(configFile, JSON.stringify({ url: 'https://nooted.test', projects: [{ id: 'p1', repo }], stateDir: join(dir, 'state') }))
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
+    const config = loadConfig(configFile)
+    const dirs = resolveDirs(config, env)
+    mkdirSync(join(dirs.authFile, '..'), { recursive: true })
+    writeFileSync(dirs.authFile, JSON.stringify({ tokens: { access_token: 'x', token_type: 'Bearer' } }))
+    const runtime = await createRuntime(config, { dryRun: true, env })
+    assert.equal(existsSync(dirs.authFile), false)
+    assert.equal(existsSync(authFileFor(dirs.authDir, 'https://nooted.test')), true)
+    runtime.abortAgents()
+    await runtime.close()
+  })
+
+  it('refuses a version 1 state file when the config no longer names one origin', async () => {
+    const s = twoOriginSetup()
+    const dirs = resolveDirs(s.config, s.env)
+    mkdirSync(dirs.stateDir, { recursive: true })
+    writeFileSync(dirs.stateFile, JSON.stringify({ version: 1, projects: {}, requests: {} }))
+    await assert.rejects(createRuntime(s.config, { dryRun: true, env: s.env }), /cannot be migrated/)
+  })
+
+  it('enqueueAdoption keeps the same item id on two origins apart', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const a = enqueueAdoption(dir, { itemId: 'abc', projectId: 'p1', origin: 'https://a.test' })
+    const b = enqueueAdoption(dir, { itemId: 'abc', projectId: 'p1', origin: 'https://b.test' })
+    assert.notEqual(a, b)
+  })
+})

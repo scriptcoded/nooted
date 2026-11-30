@@ -1,0 +1,150 @@
+import { existsSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { z } from 'zod'
+import { normalizeOrigin } from './origin.ts'
+
+const MINUTE = 60_000
+
+/** Default locations, honouring XDG_CONFIG_HOME / XDG_STATE_HOME. */
+export type DefaultPaths = {
+  configDir: string
+  configFile: string
+  /** Legacy single token file (adopted for the old-style config's url). */
+  authFile: string
+  /** Per-origin token files live here. */
+  authDir: string
+  stateDir: string
+  stateFile: string
+  logDir: string
+}
+
+export function defaultPaths(env: NodeJS.ProcessEnv = process.env): DefaultPaths {
+  const home = env.HOME || homedir()
+  const configDir = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'nooted-runner')
+  const stateDir = join(env.XDG_STATE_HOME || join(home, '.local', 'state'), 'nooted-runner')
+  return {
+    configDir,
+    configFile: join(configDir, 'config.json'),
+    authFile: join(configDir, 'auth.json'),
+    authDir: join(configDir, 'auth'),
+    stateDir,
+    stateFile: join(stateDir, 'state.json'),
+    logDir: join(stateDir, 'logs'),
+  }
+}
+
+const projectSchema = z.strictObject({
+  /** Nooted project id. */
+  id: z.string().min(1),
+  name: z.string().min(1).optional(),
+  /** Absolute path of the main checkout (must contain .git). */
+  repo: z.string().min(1),
+  model: z.string().min(1).optional(),
+  costLimitUsd: z.number().positive().optional(),
+  /** Extra paths (relative to the repo) that release refuses to ship. */
+  protectedPaths: z.array(z.string().min(1)).optional(),
+  remote: z.string().min(1).default('origin'),
+})
+
+const configSchema = z.strictObject({
+  /** Old-style: the Nooted origin of the `projects[]` entries (no trailing slash). Also an implicit trusted origin. */
+  url: z.url().transform((u) => u.replace(/\/+$/, '')).optional(),
+  /** Absolute paths of git repos to watch; their settings come from `.nooted/runner.yml`. */
+  repos: z.array(z.string().min(1)).default([]),
+  /** Trusted Nooted origins (normalized, deduped). */
+  origins: z
+    .array(
+      z.string().transform((v, ctx) => {
+        try {
+          return normalizeOrigin(v)
+        } catch (err) {
+          ctx.addIssue({ code: 'custom', message: (err as Error).message })
+          return z.NEVER
+        }
+      }),
+    )
+    .transform((a) => [...new Set(a)])
+    .default([]),
+  /** Old-style project entries; also the global override for a repo listed in `repos`. */
+  projects: z.array(projectSchema).default([]),
+  /** Ceiling for any per-request cost limit, whatever the source. */
+  maxCostLimitUsd: z.number().positive().default(20),
+  maxActive: z.number().int().positive().default(2),
+  pollIntervalMs: z.number().int().positive().default(5000),
+  commentDebounceMs: z.number().int().nonnegative().default(8000),
+  turnTimeoutMs: z.number().int().positive().default(20 * MINUTE),
+  triageTimeoutMs: z.number().int().positive().default(5 * MINUTE),
+  portBase: z.number().int().min(1).max(65535).default(4900),
+  portCount: z.number().int().positive().default(100),
+  chromiumPath: z.string().min(1).optional(),
+  stateDir: z.string().min(1).optional(),
+  logDir: z.string().min(1).optional(),
+})
+
+export type ProjectConfig = z.output<typeof projectSchema>
+/** Validated runner configuration; stateDir/logDir are left undefined unless overridden (see resolveDirs in callers via defaultPaths). */
+export type Config = z.output<typeof configSchema>
+
+/** Reads and validates the config file (default: defaultPaths().configFile). Throws an Error with a readable message. */
+export function loadConfig(path: string = defaultPaths().configFile): Config {
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Config file not found: ${path}`)
+    throw err
+  }
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`Config file ${path} is not valid JSON: ${(err as Error).message}`)
+  }
+  const parsed = configSchema.safeParse(json)
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((i) => `${i.path.length ? i.path.join('.') : '(root)'}: ${i.message}`)
+      .join('; ')
+    throw new Error(`Invalid config ${path}: ${issues}`)
+  }
+  const config = parsed.data
+  const bad = (m: string) => new Error(`Invalid config ${path}: ${m}`)
+  if (config.repos.length === 0 && config.projects.length === 0) throw bad('list at least one repo in `repos` or one entry in `projects`')
+  if (config.projects.length > 0 && !config.url) throw bad('`url` is required when `projects` is non-empty')
+  for (const r of config.repos) {
+    if (!isAbsolute(r)) throw bad(`repo must be an absolute path, got ${r}`)
+    if (!existsSync(join(r, '.git'))) throw bad(`${r} is not a git repository (no .git)`)
+  }
+  const seen = new Set<string>()
+  for (const p of config.projects) {
+    const label = `project "${p.name ?? p.id}" (${p.id})`
+    if (seen.has(p.id)) throw new Error(`Invalid config ${path}: duplicate project id ${p.id}`)
+    seen.add(p.id)
+    if (!isAbsolute(p.repo)) throw new Error(`Invalid config ${path}: ${label}: repo must be an absolute path, got ${p.repo}`)
+    if (!existsSync(join(p.repo, '.git'))) {
+      throw new Error(`Invalid config ${path}: ${label}: ${p.repo} is not a git repository (no .git)`)
+    }
+  }
+  return config
+}
+
+/**
+ * The Nooted origins the runner may talk to: the explicit `origins` plus, for an old-style config
+ * (a `url` given, or `projects[]` non-empty), the normalized `url`. Logging in never adds to this.
+ */
+export function trustedOrigins(config: Pick<Config, 'url' | 'origins'>): string[] {
+  const all = [...config.origins]
+  if (config.url) all.push(normalizeOrigin(config.url))
+  return [...new Set(all)]
+}
+
+/**
+ * The Nooted origin a version 1 state file belongs to: the old config's `url`, or the only listed origin when
+ * the config has since moved to the new shape. undefined when it cannot be told (none, or several).
+ */
+export function legacyOriginOf(config: Pick<Config, 'url' | 'origins'>): string | undefined {
+  if (config.url) return normalizeOrigin(config.url)
+  return config.origins.length === 1 ? config.origins[0] : undefined
+}

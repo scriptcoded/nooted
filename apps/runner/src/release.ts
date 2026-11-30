@@ -1,0 +1,173 @@
+import { existsSync } from 'node:fs'
+import * as gitOps from './git.ts'
+import type { LogSink } from './log.ts'
+import type { PreviewManifest } from './manifest.ts'
+import type { PreviewRunner } from './procs.ts'
+import type { ReleaseFn, ReleaseOutcome } from './release-types.ts'
+import type { Spawner } from './spawn.ts'
+import type { RequestSettings, TrackedRequest } from './state.ts'
+import type { WorktreeManager } from './worktree.ts'
+
+export const DEFAULT_TEST_TIMEOUT_MS = 10 * 60_000
+export const DEFAULT_PUSH_RETRY_DELAY_MS = 2000
+
+export type ReleaseDeps = {
+  spawner: Spawner
+  worktrees: WorktreeManager
+  /** A FRESH read from Nooted (never cached state). */
+  readStatus(request: TrackedRequest): Promise<{ status: string; approved: boolean }>
+  isAgentTurnRunning(request: TrackedRequest): boolean
+  /** Manifest from the trusted main checkout. */
+  manifest(repoPath: string): PreviewManifest | null
+  isolationEnv(request: TrackedRequest): Record<string, string>
+  previewRunner: Pick<PreviewRunner, 'runStep'>
+  log(request: TrackedRequest): LogSink
+  /** Test command timeout (default 10 minutes). */
+  testTimeoutMs?: number
+  /** Pause before the single push retry (default 2s). */
+  pushRetryDelayMs?: number
+  sleep?: (ms: number) => Promise<void>
+  /** Override for git.push (tests). Must never force. */
+  push?: typeof gitOps.push
+}
+
+const tail = (text: string, lines = 30) => text.trimEnd().split('\n').slice(-lines).join('\n')
+const short = (sha: string) => sha.slice(0, 8)
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+
+/**
+ * Release procedure (runner-release spec). The default branch is resolved per call: for a normal
+ * release via `worktrees.prepareRepo` (final fetch; local default must equal the remote default, else
+ * needs_attention rather than guess). For `resumePush` the local default is legitimately ahead of the
+ * remote, so it is read from the recorded `<remote>/HEAD` instead (never re-merges).
+ */
+export function createReleaser(deps: ReleaseDeps): ReleaseFn {
+  const { spawner, worktrees } = deps
+  const push = deps.push ?? gitOps.push
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+
+  const git = (cwd: string, args: string[]) =>
+    spawner.run('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+
+  async function resumeDefaultBranch(repo: string, remote: string): Promise<string | null> {
+    const r = await git(repo, ['symbolic-ref', `refs/remotes/${remote}/HEAD`])
+    const prefix = `refs/remotes/${remote}/`
+    const out = r.stdout.trim()
+    if (r.code === 0 && out.startsWith(prefix)) return out.slice(prefix.length)
+    for (const n of ['main', 'master']) {
+      if ((await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${n}`])).code === 0) return n
+    }
+    return null
+  }
+
+  async function pushStep(repo: string, project: Pick<RequestSettings, 'remote'>, branch: string, log: LogSink): Promise<ReleaseOutcome> {
+    const localTip = async () => (await git(repo, ['rev-parse', `refs/heads/${branch}`])).stdout.trim()
+    const once = () => push(spawner, { repo, remote: project.remote, branch })
+    let res = await once()
+    if (!res.ok && !res.rejected) {
+      log.write(`push failed (${res.message}); retrying once\n`)
+      await sleep(deps.pushRetryDelayMs ?? DEFAULT_PUSH_RETRY_DELAY_MS)
+      res = await once()
+    }
+    if (res.ok) {
+      const commit = await localTip()
+      return { kind: 'released', commit, message: `Merged and pushed ${branch} to ${project.remote} at ${short(commit)}.` }
+    }
+    if (res.rejected) {
+      return {
+        kind: 'needs_attention',
+        message: `The remote rejected the push; the default branch (${branch}) moved. The change is merged locally but not pushed, and nothing was forced. ${tail(res.message, 5)}`,
+      }
+    }
+    return {
+      kind: 'push_pending',
+      message: `The change is merged into local ${branch} but the push to ${project.remote} failed twice (${tail(res.message, 5)}); the runner will retry the push.`,
+    }
+  }
+
+  return async function releaseRequest(request, { dryRun, resumePush, onStage }) {
+    const log = deps.log(request)
+    try {
+      // The settings the request started with (resolved from the committed default branch), never a live re-read.
+      const project = request.settings
+      if (!project) return { kind: 'needs_attention', message: 'This request has no resolved project settings, so nothing was merged.' }
+      const repo = project.repo
+
+      if (resumePush) {
+        const def = await resumeDefaultBranch(repo, project.remote)
+        if (!def) return { kind: 'needs_attention', message: 'Could not determine the default branch to retry the push.' }
+        return await pushStep(repo, project, def, log)
+      }
+
+      const gate = (message: string): ReleaseOutcome => ({ kind: 'gate_failed', message })
+
+      const fresh = await deps.readStatus(request)
+      if (fresh.status !== 'approved' || fresh.approved !== true) {
+        return gate(`The request is not approved right now (status: ${fresh.status}${fresh.approved ? '' : ', approval withdrawn'}), so nothing was merged.`)
+      }
+      if (deps.isAgentTurnRunning(request)) return gate('An agent turn is still running for this request, so nothing was merged.')
+      const wtPath = request.worktreePath
+      if (!wtPath || !existsSync(wtPath)) return gate('The request has no worktree on disk, so nothing was merged.')
+      if (!request.reviewedSha) return gate('No reviewed commit is recorded for this request, so nothing was merged.')
+      const tip = await gitOps.tip(spawner, wtPath)
+      if (tip !== request.reviewedSha) {
+        return gate(`The branch is at ${short(tip)} but the reviewed commit is ${short(request.reviewedSha)}; changes were made after review, so nothing was merged.`)
+      }
+      if (!(await gitOps.isClean(spawner, wtPath))) return gate('The worktree has uncommitted changes that were never reviewed, so nothing was merged.')
+
+      const prep = await worktrees.prepareRepo({ repo, remote: project.remote })
+      if (!prep.ok) return { kind: 'needs_attention', message: `Cannot release: ${prep.reason}.` }
+      const defaultBranch = prep.defaultBranch
+
+      const base = await gitOps.mergeBase(spawner, wtPath, defaultBranch)
+      const paths = await gitOps.changedPaths(spawner, wtPath, base, tip)
+      // Built-ins (.nooted/ incl. runner.yml, NOOTED.md, workflows, ...) always apply; settings only add extras.
+      const protectedHits = gitOps.matchesProtected(paths, project.protectedPaths)
+      if (protectedHits.length) {
+        return gate(
+          `This change touches protected files (${protectedHits.join(', ')}). It must go through normal review outside the runner, so nothing was merged.`,
+        )
+      }
+
+      const manifest = deps.manifest(repo)
+      if (manifest?.test) {
+        onStage?.('testing')
+        const res = await deps.previewRunner.runStep(
+          manifest.test,
+          wtPath,
+          { ...process.env, ...deps.isolationEnv(request) },
+          log,
+          deps.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
+        )
+        if (res.code !== 0 || res.timedOut) {
+          const why = res.timedOut ? 'timed out' : `failed (exit ${res.code})`
+          return gate(`The test command ${why}, so nothing was merged. Last output:\n${tail(`${res.stdout}\n${res.stderr}`)}`)
+        }
+      }
+
+      onStage?.('releasing')
+      const merge = await worktrees.merge({ worktreePath: wtPath, defaultBranch, dryRun })
+      if (!merge.ok) {
+        if (merge.kind === 'conflict') {
+          return {
+            kind: 'needs_attention',
+            message: `The change conflicts with ${defaultBranch} (${merge.conflictedPaths.join(', ') || 'unknown files'}). Nothing was pushed.`,
+          }
+        }
+        return { kind: 'needs_attention', message: `The merge failed: ${merge.message}. Nothing was pushed.` }
+      }
+
+      if (dryRun) {
+        const count = Number((await git(wtPath, ['rev-list', '--count', `${defaultBranch}..HEAD`])).stdout.trim()) || 0
+        return {
+          kind: 'dry_run',
+          message: `Dry run: would squash-merge ${request.branch ?? 'the branch'} (${plural(count, 'commit')}, tip ${short(tip)}) into ${defaultBranch} and push to ${project.remote}. Files: ${paths.join(', ') || '(none)'}. Nothing was merged.`,
+        }
+      }
+
+      return await pushStep(repo, project, defaultBranch, log)
+    } catch (err) {
+      return { kind: 'needs_attention', message: `Release failed unexpectedly: ${(err as Error).message}` }
+    }
+  }
+}

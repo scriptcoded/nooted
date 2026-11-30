@@ -221,9 +221,48 @@ export type CaptureArgs = {
   upload?: (itemId: string, bytes: Uint8Array) => Promise<string>
 }
 
+/** What a capture really shows. `warnings` are written by the runner from fixed templates; `title` is sanitized page text. */
+export type CaptureResult = {
+  /** The uploaded attachment id. */
+  id: string
+  /** Path and query that were asked for. */
+  requested: string
+  /** page.url() after load and redirects. */
+  finalUrl: string
+  /** Main response status, when known. */
+  status: number | null
+  /** Page title: control characters, quotes, backticks and brackets removed, whitespace collapsed, at most 80 characters. */
+  title: string
+  warnings: string[]
+}
+
 export type ScreenshotService = {
-  /** Captures and uploads; returns the attachment id. Throws ScreenshotRefused for anything not allowed. */
-  capture(args: CaptureArgs): Promise<string>
+  /** Captures and uploads. Throws ScreenshotRefused for anything not allowed. */
+  capture(args: CaptureArgs): Promise<CaptureResult>
+}
+
+const MAX_TITLE = 80
+const SIGNIN_PATH = /(^|\/)(log-?in|sign-?in|auth|sso)(\/|$)/i
+
+/** Untrusted page text made safe for a one-line, quoted caption. */
+export function sanitizeTitle(raw: string): string {
+  const t = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/["`[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return t.length > MAX_TITLE ? `${t.slice(0, MAX_TITLE - 1)}…` : t
+}
+
+const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') || '/' : p)
+
+/** Warnings composed only from fixed templates (and URL paths), never from page text. */
+export function composeWarnings(o: { requestedPath: string; finalPath: string; status: number | null; passwordField: boolean }): string[] {
+  const out: string[] = []
+  if (trimSlash(o.requestedPath) !== trimSlash(o.finalPath)) out.push(`asked for ${o.requestedPath} but the page ended on ${o.finalPath}`)
+  if (SIGNIN_PATH.test(o.finalPath) || o.passwordField) out.push('looks like a sign-in page')
+  if (o.status !== null && o.status >= 400) out.push(`the page answered HTTP ${o.status}`)
+  return out
 }
 
 export type ScreenshotServiceOptions = {
@@ -266,6 +305,7 @@ export function createScreenshotService(opts: ScreenshotServiceOptions): Screens
     async capture(a) {
       const url = resolveTarget(a.target, a.previewOrigins)
       const viewport = clampViewport(a.viewport)
+      const meta = { status: null as number | null, finalUrl: '', title: '', passwordField: false }
       const bytes = await opts.browser.withBrowser(async (browser) => {
         const context = await browser.newContext({ viewport, acceptDownloads: false, serviceWorkers: 'block' })
         let refused = false
@@ -282,7 +322,8 @@ export function createScreenshotService(opts: ScreenshotServiceOptions): Screens
             await route.continue()
           })
           try {
-            await page.goto(url.toString(), { waitUntil: 'load', timeout })
+            const response = await page.goto(url.toString(), { waitUntil: 'load', timeout })
+            meta.status = typeof response?.status === 'function' ? response.status() : null
           } catch (err) {
             if (refused) throw new ScreenshotRefused(`${OWN_PREVIEW_ONLY} (the page tried to navigate elsewhere)`)
             throw new ScreenshotRefused(`could not load ${url.pathname}: ${(err as Error).message.split('\n')[0]}`)
@@ -291,6 +332,9 @@ export function createScreenshotService(opts: ScreenshotServiceOptions): Screens
             throw new ScreenshotRefused(`${OWN_PREVIEW_ONLY} (the page navigated elsewhere)`)
           }
           if (settleMs > 0) await page.waitForTimeout(settleMs)
+          meta.finalUrl = page.url().replace(/\[/g, '%5B').replace(/\]/g, '%5D')
+          meta.title = sanitizeTitle(await page.title().catch(() => ''))
+          meta.passwordField = (await page.locator('input[type="password"]').count().catch(() => 0)) > 0
           return await shoot(page, a, viewport)
         } finally {
           await context.close().catch(() => {})
@@ -300,7 +344,15 @@ export function createScreenshotService(opts: ScreenshotServiceOptions): Screens
       if (!upload) throw new Error('No upload function for this screenshot')
       const id = await upload(a.itemId, bytes)
       opts.log?.info(`screenshot uploaded for ${a.itemId} (${bytes.byteLength} bytes)`)
-      return id
+      let finalPath = url.pathname
+      try {
+        finalPath = new URL(meta.finalUrl).pathname
+      } catch {
+        // keep the requested path
+      }
+      const requested = `${url.pathname}${url.search}`
+      const warnings = composeWarnings({ requestedPath: url.pathname, finalPath, status: meta.status, passwordField: meta.passwordField })
+      return { id, requested, finalUrl: meta.finalUrl, status: meta.status, title: meta.title, warnings }
     },
   }
 }

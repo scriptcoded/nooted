@@ -12,6 +12,7 @@ import type { FakeNooted } from './fake-nooted.ts'
 import { createNootedClient } from './nooted-client.ts'
 import type { NootedClient } from './nooted-client.ts'
 import { ScreenshotRefused } from './screenshot.ts'
+import type { CaptureResult } from './screenshot.ts'
 import { createToolServer } from './tools.ts'
 import type { ToolServer } from './tools.ts'
 
@@ -40,9 +41,22 @@ beforeEach(async () => {
     screenshots: {
       async capture(a) {
         captures.push(a as unknown as Record<string, unknown>)
-        if (a.target === '/upload') return a.upload!(a.itemId, new Uint8Array([1, 2, 3]))
+        const shot = (over: Partial<CaptureResult>): CaptureResult => ({
+          id: 'att-9',
+          requested: a.target,
+          finalUrl: `http://127.0.0.1:4901${a.target}`,
+          status: 200,
+          title: 'Pricing',
+          warnings: [],
+          ...over,
+        })
+        if (a.target === '/upload') return shot({ id: await a.upload!(a.itemId, new Uint8Array([1, 2, 3])) })
         if (a.target.startsWith('https://evil')) throw new ScreenshotRefused("only the request's own preview can be captured")
-        return 'att-9'
+        if (a.target === '/explore')
+          return shot({ id: 'att-login', finalUrl: 'http://127.0.0.1:4901/login', title: 'Sign in', warnings: ['asked for /explore but the page ended on /login', 'looks like a sign-in page'] })
+        if (a.target === '/boom') return shot({ id: 'att-500', status: 500, title: 'x', warnings: ['the page answered HTTP 500'] })
+        if (a.target === '/hostile') return shot({ id: 'att-h', title: 'T'.repeat(80) })
+        return shot({})
       },
     },
   })
@@ -190,5 +204,56 @@ describe('tool server', () => {
       .flat()
       .find((i) => i && i.family === 'IPv4' && !i.internal)
     if (other) await assert.rejects(fetch(`http://${other.address}:${tools.port()}/`, { signal: AbortSignal.timeout(2000) }))
+  })
+
+  it('tells the agent what was captured, and warns when it is not the page it wanted', async () => {
+    const c = await connect(reg('a').url)
+    const ok = textOf((await c.callTool({ name: 'screenshot', arguments: { target: '/pricing' } })) as CallToolResult)
+    assert.match(ok, /^Saved as attachment att-9\. Captured http:\/\/127\.0\.0\.1:4901\/pricing \(HTTP 200, title "Pricing"\)\./)
+    assert.doesNotMatch(ok, /WARNING/)
+    const bad = textOf((await c.callTool({ name: 'screenshot', arguments: { target: '/explore' } })) as CallToolResult)
+    assert.match(bad, /Captured http:\/\/127\.0\.0\.1:4901\/login \(HTTP 200, title "Sign in"\)/)
+    assert.match(bad, /WARNING: asked for \/explore but the page ended on \/login; looks like a sign-in page\. This image does NOT show the change you wanted to show\./)
+    assert.match(bad, /NOOTED\.md/)
+    await c.close()
+  })
+
+  it('appends a runner-written footer about each screenshot to the comment, never with [imgN] tokens', async () => {
+    const c = await connect(reg('a').url)
+    await c.callTool({ name: 'screenshot', arguments: { target: '/pricing' } })
+    await c.callTool({ name: 'screenshot', arguments: { target: '/explore' } })
+    await c.callTool({ name: 'screenshot', arguments: { target: '/boom' } })
+    const body = 'Here is the change: [img1] [img2] [img3] [img4]'
+    await c.callTool({ name: 'comment', arguments: { body, attachmentIds: ['att-9', 'att-login', 'foreign', 'att-500'] } })
+    const sent = String(fake.calls.filter((x) => x.tool === 'add_comment').at(-1)!.args.body)
+    assert.ok(sent.startsWith(`${body}\n\nScreenshots (captured by the runner):\n`))
+    const footer = sent.slice(body.length)
+    assert.deepEqual(footer.split('\n').slice(3), [
+      'Image 1: http://127.0.0.1:4901/pricing - HTTP 200, title "Pricing"',
+      'Image 2: http://127.0.0.1:4901/login - HTTP 200, title "Sign in" - WARNING: asked for /explore but the page ended on /login; looks like a sign-in page',
+      'Image 4: http://127.0.0.1:4901/boom - HTTP 500, title "x" - WARNING: the page answered HTTP 500',
+    ])
+    assert.doesNotMatch(footer, /\[img\d\]/)
+    await c.close()
+  })
+
+  it('adds no caption for attachments that did not come from the screenshot tool, nor when there are none', async () => {
+    const c = await connect(reg('a').url)
+    await c.callTool({ name: 'comment', arguments: { body: 'plain', attachmentIds: ['foreign'] } })
+    await c.callTool({ name: 'comment', arguments: { body: 'bare' } })
+    const bodies = fake.calls.filter((x) => x.tool === 'add_comment').map((x) => x.args.body)
+    assert.deepEqual(bodies, ['plain', 'bare'])
+    await c.close()
+  })
+
+  it('keeps the whole comment within 4000 characters by shortening the agent text, never the footer', async () => {
+    const c = await connect(reg('a').url)
+    await c.callTool({ name: 'screenshot', arguments: { target: '/explore' } })
+    await c.callTool({ name: 'comment', arguments: { body: 'x'.repeat(4000), attachmentIds: ['att-login'] } })
+    const sent = String(fake.calls.filter((x) => x.tool === 'add_comment').at(-1)!.args.body)
+    assert.ok(sent.length <= 4000)
+    assert.match(sent, /Image 1: .*WARNING: asked for \/explore but the page ended on \/login; looks like a sign-in page$/)
+    assert.ok(sent.startsWith('xxx') && sent.includes('…\n\nScreenshots'))
+    await c.close()
   })
 })

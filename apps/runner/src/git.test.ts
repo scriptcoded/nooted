@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { changedPaths, isClean, matchesProtected, mergeBase, push, snapshotCommit, tip } from './git.ts'
+import { changedPaths, isClean, matchesProtected, mergeBase, push, saveWork, snapshotCommit, tip } from './git.ts'
 import { createSpawner, type Spawner } from './spawn.ts'
 
 const gitEnv = {
@@ -163,5 +163,94 @@ describe('git helpers', () => {
         assert.ok(!/^--force/.test(a) && a !== '-f' && !a.startsWith('+') && !a.includes(':+'), a)
       }
     }
+  })
+})
+
+describe('saveWork', () => {
+  function withWorktree() {
+    const s = setup()
+    const wt = join(s.root, 'wt')
+    g(s.repo, 'worktree', 'add', '-q', '-b', 'nooted/abcd1234', wt)
+    g(wt, 'config', 'user.name', 't')
+    g(wt, 'config', 'user.email', 't@t')
+    return { ...s, wt }
+  }
+  const opts = (s: { repo: string; wt: string }, extra = {}) => ({
+    repo: s.repo,
+    worktree: s.wt,
+    branch: 'nooted/abcd1234',
+    kind: 'dismissed' as const,
+    id: 'abcd1234-eeee',
+    now: () => 1_700_000_123_456,
+    ...extra,
+  })
+
+  it('commits uncommitted work and points a hidden ref at it', async () => {
+    const s = withWorktree()
+    writeFileSync(join(s.wt, 'wip.txt'), 'half done')
+    const r = await saveWork(spawner, opts(s))
+    assert.equal(r.saved, true)
+    if (!r.saved) return
+    assert.equal(r.ref, 'refs/nooted/saved/abcd1234-1700000123')
+    assert.equal(g(s.repo, 'rev-parse', r.ref), r.sha)
+    assert.equal(g(s.repo, 'show', `${r.sha}:wip.txt`), 'half done')
+    assert.equal(g(s.repo, 'log', '-1', '--format=%s', r.sha), 'Nooted request abcd1234: work in progress when the request was dismissed')
+    assert.equal(g(s.repo, 'branch', '--list', 'nooted/saved*'), '')
+  })
+
+  it('saves a committed-only branch without a new commit', async () => {
+    const s = withWorktree()
+    writeFileSync(join(s.wt, 'c.txt'), 'c')
+    g(s.wt, 'add', '-A')
+    g(s.wt, 'commit', '-qm', 'work')
+    const head = g(s.wt, 'rev-parse', 'HEAD')
+    const r = await saveWork(spawner, opts(s, { kind: 'done' }))
+    assert.deepEqual(r, { saved: true, ref: 'refs/nooted/saved/abcd1234-1700000123', sha: head })
+  })
+
+  it('saves nothing for a clean branch identical to the default', async () => {
+    const s = withWorktree()
+    assert.deepEqual(await saveWork(spawner, opts(s)), { saved: false })
+    assert.equal(g(s.repo, 'for-each-ref', 'refs/nooted'), '')
+  })
+
+  it('the ref survives branch deletion and gc', async () => {
+    const s = withWorktree()
+    writeFileSync(join(s.wt, 'wip.txt'), 'keep me')
+    const r = await saveWork(spawner, opts(s))
+    assert.ok(r.saved)
+    if (!r.saved) return
+    g(s.repo, 'worktree', 'remove', '--force', s.wt)
+    g(s.repo, 'branch', '-D', 'nooted/abcd1234')
+    g(s.repo, 'reflog', 'expire', '--expire=now', '--all')
+    g(s.repo, 'gc', '--prune=now', '-q')
+    assert.equal(g(s.repo, 'show', `${r.ref}:wip.txt`), 'keep me')
+    g(s.repo, 'branch', 'restored', r.ref)
+    assert.equal(g(s.repo, 'rev-parse', 'restored'), r.sha)
+  })
+
+  it('saves a branch whose worktree directory is gone', async () => {
+    const s = withWorktree()
+    writeFileSync(join(s.wt, 'c.txt'), 'c')
+    g(s.wt, 'add', '-A')
+    g(s.wt, 'commit', '-qm', 'work')
+    const head = g(s.wt, 'rev-parse', 'HEAD')
+    rmSync(s.wt, { recursive: true, force: true })
+    const r = await saveWork(spawner, opts(s))
+    assert.deepEqual(r, { saved: true, ref: 'refs/nooted/saved/abcd1234-1700000123', sha: head })
+  })
+
+  it('nothing to save when neither worktree nor branch exists', async () => {
+    const s = withWorktree()
+    g(s.repo, 'worktree', 'remove', '--force', s.wt)
+    g(s.repo, 'branch', '-D', 'nooted/abcd1234')
+    assert.deepEqual(await saveWork(spawner, opts(s)), { saved: false })
+  })
+
+  it('surfaces git failures as a throw', async () => {
+    const s = withWorktree()
+    writeFileSync(join(s.wt, 'wip.txt'), 'x')
+    await assert.rejects(saveWork(spawner, opts(s, { defaultBranch: 'no-such-branch' })), /merge-base failed/)
+    await assert.rejects(saveWork(spawner, opts({ repo: join(s.root, 'missing'), wt: s.wt })))
   })
 })

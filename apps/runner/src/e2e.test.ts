@@ -29,7 +29,7 @@ import type { WorktreeManager } from './worktree.ts'
 import { startFakeNooted } from './fake-nooted.ts'
 import type { FakeNooted, FakeWorld, WorldItem } from './fake-nooted.ts'
 import { ACTIVITY_TEXT, ATTENTION_TEXT } from './activity.ts'
-import { alive, answers, CLAUDE_STUB, freePort, git, needWt, until } from './e2e-support.ts'
+import { alive, answers, CLAUDE_STUB, freePortRange, git, needWt, until } from './e2e-support.ts'
 
 let canShoot: boolean | undefined
 async function chromiumWorks(): Promise<boolean> {
@@ -200,7 +200,7 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
     }
     const state = createStateStore(join(root, 'state', 'state.json'))
     state.load()
-    const port = await freePort()
+    const port = await freePortRange(2)
     const slots = createSlotAllocator({ portBase: port, portCount: 2 })
     const preview = createPreviewRunner({ spawner, log: logger })
     const realWorktrees = createWorktreeManager({ spawner })
@@ -273,7 +273,7 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       originStatus: (origin) => clients.status(origin),
       projects,
       worktrees,
-      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o) },
+      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
       loadManifest,
       loadGuidance,
       slots,

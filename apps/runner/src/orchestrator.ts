@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { AgentDriver, Phase, TurnInput } from './agent.ts'
+import type { SaveWorkOptions, SaveWorkResult } from './git.ts'
 import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, type AttentionCause } from './activity.ts'
 import { NeedsLoginError } from './auth.ts'
 import type { OriginStatus } from './clients.ts'
@@ -72,7 +73,11 @@ export type OrchestratorDeps = {
   /** Resolved projects (global entries and repo-local settings under the trust rules). */
   projects: Pick<ProjectRegistry, 'resolveAll' | 'resolveForRepo' | 'projectFor'>
   worktrees: Pick<WorktreeManager, 'prepareRepo' | 'uniqueBranch' | 'create' | 'remove'>
-  git: { snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }> }
+  git: {
+    snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }>
+    /** Safety net before a dismissed or done request's worktree and branch are deleted. */
+    saveWork(opts: SaveWorkOptions): Promise<SaveWorkResult>
+  }
   /** Read from the MAIN checkout (repo path), never a worktree. null = absent; may throw ManifestError. */
   loadManifest(repoPath: string): PreviewManifest | null
   loadGuidance(repoPath: string): string | null
@@ -157,6 +162,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const pendingHuman = new Map<string, number>()
   /** Cause of each request's current attention (memory only; after a restart it reads as the generic phrase). */
   const causes = new Map<string, AttentionCause>()
+  /** Result of the pre-cleanup save per request (so a retried removal does not save twice), and who was warned. */
+  const savedWork = new Map<string, SaveWorkResult>()
+  const saveWarned = new Set<string>()
   let stopping = false
   let recovered = false
 
@@ -648,9 +656,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     patch(id, { phase: 'review', reviewedSha: snap.sha, simulatedRelease: false })
     const short = snap.sha.slice(0, 7)
-    // The agent cannot know a SHA the runner creates after its turn, so its comments never carry it: always add the line.
-    const body =
-      out.silent && out.text.trim() ? `${out.text.trim()}\n\nReviewed commit \`${short}\`` : `Reviewed commit \`${short}\`${snap.committed ? '' : ' (no new changes)'}`
+    // The agent cannot know a SHA the runner creates after its turn, so its comments never carry it: always close with a call to action.
+    const next = 'Check the preview link, then press Approve to release it, or comment to ask for changes.'
+    const closing = snap.committed ? `Ready for your review: commit \`${short}\`. ${next}` : `No new changes were made in this round (commit \`${short}\`). ${next}`
+    const body = out.silent && out.text.trim() ? `${out.text.trim()}\n\n${closing}` : closing
     await comment(id, body)
   }
 
@@ -728,6 +737,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (!req) return
     activity.clear(id)
     causes.delete(id)
+    earlyApprovals.delete(id)
     const l = live(id)
     await stopProcesses(id)
     if (!l.tornDown) {
@@ -737,11 +747,42 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     l.session?.unregister()
     l.session = undefined
     const p = req.settings
+    let saved = savedWork.get(id)
+    if (p && req.branch && kind !== 'released' && !saved) {
+      try {
+        saved = await deps.git.saveWork({
+          repo: p.repo,
+          worktree: req.worktreePath ?? '',
+          branch: req.branch,
+          kind,
+          id: req.itemId,
+          exists: pathExists,
+          now,
+        })
+        savedWork.set(id, saved)
+      } catch (e) {
+        // Never delete work that could not be saved: keep the request tracked; the next tick retries the whole teardown.
+        if (!saveWarned.has(id)) {
+          saveWarned.add(id)
+          logger.warn(`${id}: could not save work before cleanup, keeping the worktree and branch (will retry): ${errMsg(e)}`)
+        }
+        return
+      }
+    }
     if (p && req.branch) {
       // Throws on failure: the request stays tracked and the next tick retries (the slot stays reserved meanwhile).
       await deps.worktrees.remove({ repo: p.repo, branch: req.branch, force: true, keepBranch: kind === 'done' })
     }
     if (req.slot !== null) deps.slots.release(req.slot)
+    if (saved?.saved) {
+      await comment(
+        id,
+        `Work in progress was saved before cleanup: commit \`${saved.sha.slice(0, 7)}\`. To restore it, run: git branch <branch-name> ${saved.ref}`,
+      )
+      logger.info(`${id}: saved work in ${saved.ref} (${saved.sha.slice(0, 7)})`)
+    }
+    savedWork.delete(id)
+    saveWarned.delete(id)
     lives.delete(id)
     debounce.delete(id)
     nextPushAt.delete(id)
@@ -756,7 +797,46 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- decisions ---------------------------------------------------------------------------------
 
+  /** Requests approved before any change was reviewed: true once the status is back to New (cleared when the entry no longer shows approved). */
+  const earlyApprovals = new Map<string, boolean>()
+  const EARLY_APPROVAL_COMMENT =
+    'This request was approved before the change was made and reviewed, so there is nothing to release yet. I have moved it back to New. To start the work, set it to In progress.'
+
+  /** Approved in triage/discussion: nothing to release. Back to New (never In progress, which is the go-ahead), then say so once. */
+  async function resetEarlyApproval(id: string): Promise<void> {
+    const req = state.get(id)
+    if (!req || earlyApprovals.get(id)) return
+    try {
+      await nc(req).setStatus(req.itemId, 'new')
+    } catch (e) {
+      if (e instanceof NeedsLoginError) throw e
+      logger.warn(`${id}: could not move the early-approved request back to new (will retry): ${errMsg(e)}`)
+      return
+    }
+    earlyApprovals.set(id, true)
+    logger.info(`${id}: approved before any change was reviewed; moved back to new`)
+    // After the status change: an agent comment on an approved request would otherwise withdraw the approval to In progress.
+    await comment(id, EARLY_APPROVAL_COMMENT)
+  }
+
   function decide(id: string): Action | null {
+    const req = state.get(id)
+    const e = cache.get(id)
+    const next = decideCore(id)
+    if (!req || stopping || !e) return next
+    if (!e.approved) {
+      earlyApprovals.delete(id)
+      return next
+    }
+    if (ended(e.status) || (req.phase !== 'triage' && req.phase !== 'discussion')) return next
+    if (earlyApprovals.get(id)) return next
+    return async () => {
+      await resetEarlyApproval(id)
+      if (earlyApprovals.get(id) && next) await next()
+    }
+  }
+
+  function decideCore(id: string): Action | null {
     const req = state.get(id)
     if (!req || stopping) return null
     const e = cache.get(id)
@@ -799,7 +879,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if ((phase === 'implementing' || phase === 'review') && e.status === 'new') phase = 'discussion'
       patch(id, { phase, resumePhase: null, attentionReason: null, attentionStatus: null })
       debounce.delete(id)
-      return decide(id)
+      return decideCore(id)
     }
     if (!req.worktreePath) return null // queued or waiting for a clean repo: handled by the start queue
 

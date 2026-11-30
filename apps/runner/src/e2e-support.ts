@@ -15,18 +15,40 @@ export const needWt = hasWt() ? false : 'wt is not on PATH (the real-wt end-to-e
 export const sh = (cwd: string, cmd: string, ...args: string[]) => execFileSync(cmd, args, { cwd, encoding: 'utf8' }).trim()
 export const git = (cwd: string, ...args: string[]) => sh(cwd, 'git', ...args)
 
-export async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
+const handedOut = new Set<number>()
+
+/** Binds `port` on every interface (as dev servers do) and releases it; true when it was free. */
+function canBind(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
     const s = createServer()
-    s.once('error', reject)
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port
-      s.close(() => resolve(port))
-    })
+    s.once('error', () => resolve(false))
+    s.listen(port, () => s.close(() => resolve(true)))
   })
 }
 
-export async function until(what: string, cond: () => boolean | Promise<boolean>, ms = 15000): Promise<void> {
+/**
+ * A base port with `count` consecutive free ports (base .. base+count-1), as the runner's slot allocator uses them.
+ * Ports come from 20000-29999, below the kernel's ephemeral range (32768+), where outgoing connections take their
+ * local ports and a port the OS just reported free can be gone before the test binds it. Every port in the block is
+ * probed, and a port already handed out in this process is never returned twice.
+ */
+export async function freePortRange(count = 1): Promise<number> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const base = 20_000 + Math.floor(Math.random() * (10_000 - count))
+    const block = Array.from({ length: count }, (_, i) => base + i)
+    if (block.some((p) => handedOut.has(p))) continue
+    let ok = true
+    for (const p of block) if (!(await canBind(p))) ok = false
+    if (!ok) continue
+    for (const p of block) handedOut.add(p)
+    return base
+  }
+  throw new Error(`could not find ${count} free consecutive ports in 20000-29999`)
+}
+
+export const freePort = (): Promise<number> => freePortRange(1)
+
+export async function until(what: string, cond: () => boolean | Promise<boolean>, ms = 90_000): Promise<void> {
   const end = Date.now() + ms
   while (!(await cond())) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`)

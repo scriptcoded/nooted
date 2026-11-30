@@ -9,7 +9,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { Logger } from './log.ts'
 import type { NootedClient } from './nooted-client.ts'
-import type { ScreenshotService } from './screenshot.ts'
+import type { CaptureResult, ScreenshotService } from './screenshot.ts'
 
 export type SessionRegistration = {
   /** The Nooted origin the item lives on. */
@@ -48,7 +48,25 @@ export type ToolServerOptions = {
   port?: number
 }
 
-type Session = SessionRegistration & { secretHash: Buffer; comments: number }
+type Session = SessionRegistration & { secretHash: Buffer; comments: number; shots: Map<string, CaptureResult> }
+
+const MAX_COMMENT = 4000
+
+const describeShot = (r: CaptureResult) => `${r.finalUrl} - HTTP ${r.status ?? 'unknown'}, title "${r.title}"`
+
+/**
+ * The runner-written footer of a comment: what each screenshot from this session really shows. Written without [imgN]
+ * tokens so the console does not render the images twice. Empty when none of the attachments came from the screenshot tool.
+ */
+export function screenshotFooter(shots: Map<string, CaptureResult>, attachmentIds: string[] | undefined): string {
+  const lines: string[] = []
+  ;(attachmentIds ?? []).forEach((id, i) => {
+    const r = shots.get(id)
+    if (!r) return
+    lines.push(`Image ${i + 1}: ${describeShot(r)}${r.warnings.length ? ` - WARNING: ${r.warnings.join('; ')}` : ''}`)
+  })
+  return lines.length ? `\n\nScreenshots (captured by the runner):\n${lines.join('\n')}` : ''
+}
 
 const sha = (s: string) => createHash('sha256').update(s).digest()
 
@@ -90,7 +108,10 @@ function buildMcp(session: Session, o: ToolServerOptions): McpServer {
     },
     async ({ body, attachmentIds }) => {
       try {
-        const r = await session.client.addComment(session.itemId, body, attachmentIds)
+        const footer = screenshotFooter(session.shots, attachmentIds)
+        const room = MAX_COMMENT - footer.length
+        const full = footer ? `${body.length > room ? `${body.slice(0, Math.max(0, room - 1))}…` : body}${footer}` : body
+        const r = await session.client.addComment(session.itemId, full, attachmentIds)
         session.comments++
         try {
           session.onComment?.(body)
@@ -118,7 +139,7 @@ function buildMcp(session: Session, o: ToolServerOptions): McpServer {
     },
     async ({ target, selector, viewport, fullPage }) => {
       try {
-        const id = await o.screenshots.capture({
+        const shot = await o.screenshots.capture({
           itemId: session.itemId,
           target,
           ...(selector ? { selector } : {}),
@@ -127,7 +148,14 @@ function buildMcp(session: Session, o: ToolServerOptions): McpServer {
           previewOrigins: session.previewOrigins(),
           upload: (itemId, bytes) => session.client.uploadAttachment(itemId, bytes),
         })
-        return text(`Screenshot uploaded as attachment ${id}. Pass "${id}" in the attachmentIds of a comment and reference it in the body as [img1] (or [imgN] for its position).`)
+        const id = shot.id
+        session.shots.set(id, shot)
+        const warn = shot.warnings.length
+          ? ` WARNING: ${shot.warnings.join('; ')}. This image does NOT show the change you wanted to show. Do not present it as evidence of your change: either reach the page another way (see the repo's NOOTED.md for how the app signs in) or tell the person plainly that you could not capture it.`
+          : ''
+        return text(
+          `Saved as attachment ${id}. Captured ${shot.finalUrl} (HTTP ${shot.status ?? 'unknown'}, title "${shot.title}").${warn} Pass "${id}" in the attachmentIds of a comment and reference it in the body as [img1] (or [imgN] for its position).`,
+        )
       } catch (err) {
         return errorResult(err)
       }
@@ -191,7 +219,7 @@ export function createToolServer(o: ToolServerOptions): ToolServer {
     port: () => boundPort,
     registerSession(reg) {
       const secret = randomBytes(32).toString('base64url')
-      const session: Session = { ...reg, secretHash: sha(secret), comments: 0 }
+      const session: Session = { ...reg, secretHash: sha(secret), comments: 0, shots: new Map() }
       sessions.add(session)
       const hostPart = host.includes(':') ? `[${host}]` : host
       return {

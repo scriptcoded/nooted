@@ -199,8 +199,19 @@ function harness(o: Opts = {}) {
 
   let shaN = 0
   const snapshots: string[] = []
+  const saveCtl = {
+    calls: [] as { branch: string; kind: string; worktree: string }[],
+    result: { saved: false } as { saved: false } | { saved: true; ref: string; sha: string },
+    fail: null as string | null,
+  }
   const git = {
     snapshots,
+    saveWork: async (a: { branch: string; kind: string; worktree: string }) => {
+      events.push('save')
+      saveCtl.calls.push({ branch: a.branch, kind: a.kind, worktree: a.worktree })
+      if (saveCtl.fail) throw new Error(saveCtl.fail)
+      return saveCtl.result
+    },
     snapshotCommit: async () => {
       const sha = `${++shaN}abcdef`.padEnd(40, '0')
       snapshots.push(sha)
@@ -366,6 +377,7 @@ function harness(o: Opts = {}) {
     makeKey: (id: string, origin = ORIGIN) => requestKey(origin, id),
     worktrees,
     git,
+    saveCtl,
     slots,
     preview,
     tunnels,
@@ -1578,5 +1590,270 @@ describe('activity reporting', () => {
       assert.ok(TEXTS.has(a.detail ?? ''), `unexpected detail: ${a.detail}`)
     }
     assert.ok(h.bodies().some((b) => b.includes('STATUS: done')), 'the text was only posted as the (silent-turn) comment')
+  })
+})
+
+describe('approval before any change was reviewed', () => {
+  const TEXT =
+    'This request was approved before the change was made and reviewed, so there is nothing to release yet. I have moved it back to New. To start the work, set it to In progress.'
+  const approve = (h: ReturnType<typeof harness>, id = 'r1') => h.patchEntry(id, { status: 'approved', approved: true })
+  const nothingStarted = (h: ReturnType<typeof harness>, turns: number) => {
+    assert.equal(h.releaseCalls.length, 0)
+    assert.equal(h.preview.servers.length, 0)
+    assert.equal(h.turns.length, turns)
+  }
+
+  it('in discussion: one comment, one setStatus(new), nothing started, waiting stays', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.phase('r1'), 'discussion')
+    approve(h)
+    await h.settle()
+    await h.settle()
+    await h.settle()
+    assert.deepEqual(h.nooted.statusCalls, [{ id: 'r1', status: 'new' }])
+    assert.deepEqual(h.bodies(), [TEXT])
+    assert.ok(h.logs.some((l) => l.includes('approved before any change was reviewed; moved back to new')))
+    nothingStarted(h, 1)
+    assert.equal(h.phase('r1'), 'discussion')
+    assert.equal(h.reports('r1').at(-1)!.state, 'waiting')
+    assert.equal(h.reports('r1').at(-1)!.detail, 'Waiting for your reply')
+  })
+
+  it('a later In progress still starts implementation', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    approve(h)
+    await h.settle()
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.settle()
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(h.nooted.statusCalls.filter((c) => c.status === 'in_progress').length, 0, 'the runner never sets In progress')
+  })
+
+  it('a failing setStatus is retried without a second comment, and the comment follows the status change', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    const real = h.nooted.setStatus
+    let fail = true
+    h.nooted.setStatus = (async (id: string, status: string) => {
+      if (fail) throw new Error('boom')
+      return real(id, status)
+    }) as never
+    approve(h)
+    await h.settle()
+    await h.settle()
+    assert.deepEqual(h.bodies(), [])
+    fail = false
+    await h.settle()
+    await h.settle()
+    assert.deepEqual(h.bodies(), [TEXT])
+    assert.equal(h.nooted.statusCalls.length, 1)
+  })
+
+  it('a new approval episode after going back to new is handled again', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    approve(h)
+    await h.settle()
+    await h.settle()
+    approve(h)
+    await h.settle()
+    await h.settle()
+    assert.deepEqual(h.bodies(), [TEXT, TEXT])
+  })
+
+  it('a human comment together with the approval still gets a discussion turn', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'approved', approved: true, latestCommentAuthorKind: 'user', latestCommentAt: h.now() + 1 })
+    await h.settle()
+    await h.settle()
+    assert.equal(h.turns.length, 2)
+    assert.equal(h.turns[1]!.phase, 'discussion')
+    assert.equal(h.bodies().filter((b) => b === TEXT).length, 1)
+    assert.equal(h.releaseCalls.length, 0)
+  })
+
+  it('in triage with a worktree and queued without one', async () => {
+    // Without a worktree: over the limit, queued.
+    const q = harness({ config: { maxActive: 1 } })
+    await q.boot()
+    q.add('r1')
+    q.add('r2')
+    q.agentCtl.gate = new Promise(() => {})
+    await q.orch.tick()
+    await flush()
+    assert.equal(q.req('r2')!.worktreePath, null)
+    approve(q, 'r2')
+    await q.orch.tick()
+    await flush()
+    await flush()
+    assert.deepEqual(q.nooted.statusCalls, [{ id: 'r2', status: 'new' }])
+    assert.deepEqual(q.bodies(), [TEXT])
+    assert.equal(q.releaseCalls.length, 0)
+    assert.equal(q.phase('r2'), 'triage')
+
+    // With a worktree, triage turn still running.
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    h.agentCtl.gate = new Promise(() => {})
+    await h.orch.tick()
+    await flush()
+    await flush()
+    assert.equal(h.phase('r1'), 'triage')
+    assert.ok(h.req('r1')!.worktreePath)
+    approve(h)
+    await h.orch.tick()
+    await flush()
+    // the turn job is running, so the decision waits; no release or preview either way
+    assert.equal(h.releaseCalls.length, 0)
+    assert.equal(h.preview.servers.length, 0)
+  })
+
+  it('approved in review still releases', async () => {
+    const h = harness()
+    await toReview(h)
+    approve(h)
+    await h.settle()
+    assert.equal(h.releaseCalls.length, 1)
+    assert.ok(!h.bodies().includes(TEXT))
+    assert.equal(h.nooted.statusCalls.filter((c) => c.status === 'new').length, 0)
+  })
+
+  it('approved while implementing is left alone', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'in_progress' })
+    h.agentCtl.gate = new Promise(() => {})
+    await h.orch.tick()
+    await flush()
+    await flush()
+    assert.equal(h.phase('r1'), 'implementing')
+    approve(h)
+    await h.orch.tick()
+    await flush()
+    assert.ok(!h.bodies().includes(TEXT))
+    assert.equal(h.nooted.statusCalls.length, 0)
+  })
+})
+
+describe('saving work before cleanup', () => {
+  const SAVED = { saved: true as const, ref: 'refs/nooted/saved/r1-1000', sha: 'abcdef0123456789' }
+  const TEXT = 'Work in progress was saved before cleanup: commit `abcdef0`. To restore it, run: git branch <branch-name> refs/nooted/saved/r1-1000'
+
+  it('dismissed with work: saves before removing, then posts one comment with the ref', async () => {
+    const h = harness()
+    h.saveCtl.result = SAVED
+    await toReview(h)
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    assert.deepEqual(h.saveCtl.calls, [{ branch: 'nooted/r1', kind: 'dismissed', worktree: '/wt/nooted/r1' }])
+    assert.ok(h.events.indexOf('save') < h.events.indexOf('wt-remove'), 'saved first')
+    assert.equal(h.bodies().filter((b) => b === TEXT).length, 1)
+    assert.equal(h.req('r1'), undefined)
+    assert.equal(h.nooted.statusCalls.length, 0, 'the comment does not change the status')
+    assert.ok(h.logs.some((l) => l.includes('saved work in refs/nooted/saved/r1-1000')))
+    assert.ok(h.nooted.activity.filter((a) => a.id === 'r1').every((a) => a.state === 'clear' || !a.detail?.includes('saved')))
+  })
+
+  it('nothing to save: no comment', async () => {
+    const h = harness()
+    await toReview(h)
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    assert.equal(h.saveCtl.calls.length, 1)
+    assert.ok(!h.bodies().some((b) => b.startsWith('Work in progress')))
+    assert.equal(h.req('r1'), undefined)
+  })
+
+  it('done saves too and still keeps the branch', async () => {
+    const h = harness()
+    h.saveCtl.result = SAVED
+    await toReview(h)
+    h.patchEntry('r1', { status: 'done' })
+    await h.settle()
+    assert.equal(h.saveCtl.calls[0]!.kind, 'done')
+    assert.deepEqual(h.worktrees.removed, [{ branch: 'nooted/r1', force: true, keepBranch: true }])
+    assert.equal(h.bodies().filter((b) => b === TEXT).length, 1)
+  })
+
+  it('a release teardown does not save', async () => {
+    const h = harness()
+    h.saveCtl.result = SAVED
+    await toReview(h)
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(h.req('r1'), undefined)
+    assert.equal(h.saveCtl.calls.length, 0)
+    assert.ok(!h.bodies().some((b) => b.startsWith('Work in progress')))
+  })
+
+  it('a failing save keeps the worktree and branch, warns once and retries next tick', async () => {
+    const h = harness()
+    h.saveCtl.fail = 'git exploded'
+    await toReview(h)
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    await h.settle()
+    await h.settle()
+    assert.equal(h.worktrees.removed.length, 0)
+    assert.ok(h.req('r1'), 'still tracked')
+    assert.equal(h.saveCtl.calls.length, 3, 'retried every tick')
+    assert.equal(h.logs.filter((l) => l.includes('could not save work before cleanup')).length, 1)
+    h.saveCtl.fail = null
+    h.saveCtl.result = SAVED
+    await h.settle()
+    assert.equal(h.worktrees.removed.length, 1)
+    assert.equal(h.req('r1'), undefined)
+    assert.equal(h.bodies().filter((b) => b === TEXT).length, 1)
+  })
+
+  it('a failed comment never blocks teardown', async () => {
+    const h = harness()
+    h.saveCtl.result = SAVED
+    await toReview(h)
+    const real = h.nooted.addComment
+    h.nooted.addComment = (async () => {
+      throw new Error('comment down')
+    }) as never
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    h.nooted.addComment = real
+    assert.equal(h.req('r1'), undefined)
+    assert.equal(h.worktrees.removed.length, 1)
+    assert.ok(h.logs.some((l) => l.includes('comment on') && l.includes('failed')))
+  })
+
+  it('a failed removal after a successful save does not save again', async () => {
+    const h = harness()
+    h.saveCtl.result = SAVED
+    await toReview(h)
+    const real = h.worktrees.remove
+    let fail = true
+    h.worktrees.remove = (async (a: Parameters<typeof real>[0]) => {
+      if (fail) throw new Error('rm failed')
+      return real(a)
+    }) as never
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    await h.settle()
+    fail = false
+    await h.settle()
+    assert.equal(h.saveCtl.calls.length, 1)
+    assert.equal(h.req('r1'), undefined)
   })
 })

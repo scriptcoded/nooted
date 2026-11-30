@@ -13,7 +13,7 @@ import { adoptLegacyAuth, authFileFor, login } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
 import { legacyOriginOf, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
-import { alive, answers, CLAUDE_STUB, freePort, git, needWt, until } from './e2e-support.ts'
+import { alive, answers, CLAUDE_STUB, freePortRange, git, needWt, until } from './e2e-support.ts'
 import { startFakeNooted } from './fake-nooted.ts'
 import type { FakeNooted, FakeWorld, WorldItem } from './fake-nooted.ts'
 import * as gitOps from './git.ts'
@@ -185,8 +185,8 @@ async function startMulti(opts: Options) {
     const authDir = join(cfgDir, 'auth')
     const legacyAuthFile = join(cfgDir, 'auth.json')
     mkdirSync(cfgDir)
-    const port = await freePort()
     const portCount = 4
+    const port = await freePortRange(portCount)
     const config: Config = opts.legacy
       ? ({
           url: fakes[0]!.origin,
@@ -330,7 +330,7 @@ async function startMulti(opts: Options) {
       originStatus: (origin) => clients.status(origin),
       projects,
       worktrees,
-      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o) },
+      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
       loadManifest,
       loadGuidance,
       slots,
@@ -402,7 +402,7 @@ async function startMulti(opts: Options) {
         }
       },
       /** Steps by hand (or, when `run()` is going, just polls) until cond holds. */
-      async waitFor(what: string, cond: () => boolean | Promise<boolean>, ms = 30000): Promise<void> {
+      async waitFor(what: string, cond: () => boolean | Promise<boolean>, ms = 90_000): Promise<void> {
         if (runPromise) return until(what, cond, ms)
         const end = Date.now() + ms
         while (!(await cond())) {

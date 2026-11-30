@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import type { Spawner } from './spawn.ts'
 
 /** Git helpers over the Spawner. None of them ever force-pushes. */
@@ -155,4 +156,57 @@ export async function readCommittedFile(
 export async function listRemotes(spawner: Spawner, repo: string): Promise<string[]> {
   const out = await must(spawner, repo, ['remote'])
   return out.split('\n').map((s) => s.trim()).filter(Boolean)
+}
+
+export type SaveWorkOptions = {
+  /** The main checkout (refs live here). */
+  repo: string
+  /** The request's worktree directory (may be gone). */
+  worktree: string
+  /** The request's branch. */
+  branch: string
+  /** What is about to happen to the request; goes into the snapshot commit message. */
+  kind: 'dismissed' | 'done'
+  /** Item id: its first 8 characters name the saved ref. */
+  id: string
+  /** Default branch to compare against; detected from the main checkout's HEAD (else main/master) when omitted. */
+  defaultBranch?: string
+  /** Unix milliseconds (default Date.now). */
+  now?: () => number
+  /** Worktree existence check (default fs.existsSync). */
+  exists?: (path: string) => boolean
+}
+
+export type SaveWorkResult = { saved: false } | { saved: true; ref: string; sha: string }
+
+/**
+ * Safety net before a worktree and branch are deleted: commits uncommitted work and points the hidden ref
+ * `refs/nooted/saved/<short-id>-<unix-seconds>` at the branch tip (reachable, so gc keeps it, and not in the branch list).
+ * Nothing to save (no commits beyond the default branch, clean tree) returns `{ saved: false }`. Any git failure throws.
+ */
+export async function saveWork(spawner: Spawner, o: SaveWorkOptions): Promise<SaveWorkResult> {
+  const now = o.now ?? Date.now
+  const exists = o.exists ?? existsSync
+  const short = o.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8) || 'request'
+  let sha: string
+  if (exists(o.worktree)) {
+    sha = (await snapshotCommit(spawner, { cwd: o.worktree, message: `Nooted request ${short}: work in progress when the request was ${o.kind}` })).sha
+  } else {
+    if (!(await refExists(spawner, o.repo, `refs/heads/${o.branch}`))) return { saved: false }
+    sha = await must(spawner, o.repo, ['rev-parse', `refs/heads/${o.branch}^{commit}`])
+  }
+  let def = o.defaultBranch
+  if (!def) {
+    const head = await git(spawner, o.repo, ['symbolic-ref', '--short', 'HEAD'])
+    def = head.code === 0 && head.out ? head.out : undefined
+  }
+  if (!def) {
+    for (const n of ['main', 'master']) if (await refExists(spawner, o.repo, `refs/heads/${n}`)) def = n
+  }
+  if (!def) throw new Error(`could not find the default branch of ${o.repo}`)
+  const base = await must(spawner, o.repo, ['merge-base', `refs/heads/${def}`, sha])
+  if (base === sha) return { saved: false }
+  const ref = `refs/nooted/saved/${short}-${Math.floor(now() / 1000)}`
+  await must(spawner, o.repo, ['update-ref', ref, sha])
+  return { saved: true, ref, sha }
 }

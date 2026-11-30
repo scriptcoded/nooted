@@ -9,6 +9,8 @@
     "./note": "./src/note.ts",
     "./comment": "./src/comment.ts",
     "./status": "./src/status.ts",
+    "./activity": "./src/activity.ts",
+    "./activity-format": "./src/activity-format.ts",
     "./ua": "./src/ua.ts"
   },
   "scripts": {

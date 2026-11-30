@@ -5,6 +5,8 @@ import { requireUser } from '../auth/middleware.ts'
 import type { AuthEnv, AuthUser } from '../auth/middleware.ts'
 import { validate } from '../validation.ts'
 import { createFeedbackRoutes } from '../feedback/routes.ts'
+import { nowOf } from '../oauth/shared.ts'
+import { createActivityRepo, toView } from '../feedback/activity-repo.ts'
 import { createFeedbackRepo } from '../feedback/repo.ts'
 import { normalizeOrigin } from './origin.ts'
 import { createProjectRepo } from './repo.ts'
@@ -27,6 +29,7 @@ const memberBody = z.object({ email })
 export function createProjectRoutes(deps: AppDeps) {
   const repo = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
+  const activityRepo = createActivityRepo(deps.db)
 
   return new Hono<AuthEnv>()
     .use(requireUser(deps))
@@ -44,7 +47,15 @@ export function createProjectRoutes(deps: AppDeps) {
     .get('/:id/feedback', async (c) => {
       const id = c.req.param('id')
       if (!(await repo.get(c.var.user, id))) return c.json({ error: 'not_found' as const }, 404)
-      return c.json({ items: await feedback.listForProject(id) })
+      const items = await feedback.listForProject(id)
+      const rows = await activityRepo.forItems(items.filter((i) => i.status !== 'done' && i.status !== 'dismissed').map((i) => i.id))
+      const now = nowOf(deps)
+      return c.json({
+        items: items.map((i) => {
+          const row = rows.get(i.id)
+          return { ...i, activity: row ? { state: row.state, stale: toView(row, now).stale } : null }
+        }),
+      })
     })
     .patch('/:id', validate('json', patchBody), async (c) => {
       const id = c.req.param('id')

@@ -1,6 +1,8 @@
 import { queryOptions } from '@tanstack/react-query'
 import { api } from './api.ts'
 
+const hasFreshActivity = (a: { stale: boolean } | null | undefined) => a != null && !a.stale
+
 export class ApiError extends Error {
   status: number
 
@@ -68,6 +70,9 @@ export const feedbackQuery = (projectId: string) =>
       if (!res.ok) throw await toApiError(res)
       return res.json()
     },
+    // Poll while any request has fresh agent activity; stops otherwise. Paused in background tabs.
+    refetchInterval: (query) => (query.state.data?.items.some((i) => hasFreshActivity(i.activity)) ? 5000 : false),
+    refetchIntervalInBackground: false,
   })
 
 export const feedbackItemQuery = (projectId: string, itemId: string) =>
@@ -79,6 +84,9 @@ export const feedbackItemQuery = (projectId: string, itemId: string) =>
       return res.json()
     },
     retry: false,
+    // Fast while the agent is active, slower otherwise so a new activity shows up unprompted.
+    refetchInterval: (query) => (hasFreshActivity(query.state.data?.activity) ? 3000 : 15000),
+    refetchIntervalInBackground: false,
   })
 
 export const oauthRequestQuery = (id: string) =>

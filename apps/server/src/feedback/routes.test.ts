@@ -6,6 +6,7 @@ import { hc } from 'hono/client'
 import type { AppType } from '../app.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
 import { createTestApp, signIn } from '../test-helpers.ts'
+import { createActivityRepo } from './activity-repo.ts'
 import { createFeedbackRepo } from './repo.ts'
 import { createReportStore } from './report-store.ts'
 
@@ -41,8 +42,8 @@ const payload = (overrides: Record<string, unknown> = {}) => ({
 })
 const gz = (body: unknown) => gzipSync(Buffer.from(JSON.stringify(body)))
 
-async function setup() {
-  const t = await createTestApp()
+async function setup(clock?: () => number) {
+  const t = await createTestApp(clock ? { oauth: { now: clock } } : {})
   const now = Date.now()
   for (const id of ['p1', 'p2']) {
     await t.db.insertInto('projects').values({ id, name: id, public_key: `pk_${id}`, retention_days: 90, created_at: now }).execute()
@@ -381,5 +382,77 @@ describe('collaboration routes', () => {
     assert.equal(after.status, 'in_progress')
     assert.equal(after.approved_by, null)
     assert.equal(after.approved_at, null)
+  })
+})
+
+describe('agent activity in the console API', () => {
+  async function withClock() {
+    let clock = Date.now()
+    const s = await setup(() => clock)
+    return { ...s, advance: (ms: number) => (clock += ms), now: () => clock }
+  }
+  const report = (s: { t: { db: Parameters<typeof createActivityRepo>[0] }; now: () => number }, id: string, state: 'thinking' | 'waiting', detail?: string) =>
+    createActivityRepo(s.t.db, { now: s.now }).report('p1', id, state, detail)
+  type Detail = { activity: { state: string; detail: string | null; since: number; heartbeatAt: number; stale: boolean } | null }
+
+  it('has null activity when there is no row', async () => {
+    const s = await withClock()
+    const id = await s.upload(payload())
+    assert.equal(((await (await s.get(`/p1/feedback/${id}`)).json()) as Detail).activity, null)
+  })
+
+  it('serves fresh activity, then stale after 60 s, with a changing ETag', async () => {
+    const s = await withClock()
+    const id = await s.upload(payload())
+    const idle = await s.get(`/p1/feedback/${id}`)
+    await report(s, id, 'thinking', 'Reading the page')
+    const since = s.now()
+    const fresh = await s.get(`/p1/feedback/${id}`, undefined, { 'if-none-match': idle.headers.get('etag')! })
+    assert.equal(fresh.status, 200)
+    assert.deepEqual(((await fresh.json()) as Detail).activity, { state: 'thinking', detail: 'Reading the page', since, heartbeatAt: since, stale: false })
+    const freshEtag = fresh.headers.get('etag')!
+    assert.notEqual(freshEtag, idle.headers.get('etag'))
+    s.advance(60_000)
+    assert.equal((await s.get(`/p1/feedback/${id}`, undefined, { 'if-none-match': freshEtag })).status, 304)
+    s.advance(1)
+    const stale = await s.get(`/p1/feedback/${id}`, undefined, { 'if-none-match': freshEtag })
+    assert.equal(stale.status, 200)
+    assert.notEqual(stale.headers.get('etag'), freshEtag)
+    assert.equal(((await stale.json()) as Detail).activity?.stale, true)
+  })
+
+  it('shows no activity once the request is done or dismissed', async () => {
+    const s = await withClock()
+    const id = await s.upload(payload())
+    await report(s, id, 'waiting')
+    for (const status of ['done', 'dismissed']) {
+      await s.t.db.updateTable('feedback_items').set({ status }).where('id', '=', id).execute()
+      assert.equal(((await (await s.get(`/p1/feedback/${id}`)).json()) as Detail).activity, null, status)
+      const list = (await (await s.get('/p1/feedback')).json()) as { items: { activity: unknown }[] }
+      assert.equal(list.items[0]!.activity, null, status)
+    }
+  })
+
+  it('adds compact activity to the list in one pass', async () => {
+    const s = await withClock()
+    const a = await s.upload(payload())
+    const b = await s.upload(payload())
+    await report(s, a, 'thinking', 'secret detail not for the list')
+    s.advance(61_000)
+    await report(s, b, 'waiting')
+    const text = await (await s.get('/p1/feedback')).text()
+    assert.ok(!text.includes('secret detail'))
+    const items = (JSON.parse(text) as { items: { id: string; activity: { state: string; stale: boolean } | null }[] }).items
+    assert.deepEqual(items.find((i) => i.id === a)!.activity, { state: 'thinking', stale: true })
+    assert.deepEqual(items.find((i) => i.id === b)!.activity, { state: 'waiting', stale: false })
+  })
+
+  it('does not leak activity to non-members', async () => {
+    const s = await withClock()
+    const id = await s.upload(payload())
+    await report(s, id, 'thinking')
+    const other = await signIn(s.t, { email: 'other@example.com', name: 'Other' })
+    assert.equal((await s.get(`/p1/feedback/${id}`, other.cookie)).status, 404)
+    assert.equal((await s.get('/p1/feedback', other.cookie)).status, 404)
   })
 })

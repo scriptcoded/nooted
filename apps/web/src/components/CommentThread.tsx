@@ -64,10 +64,41 @@ export function CommentThread({ projectId, itemId, comments }: { projectId: stri
 
   return (
     <Stack spacing={2} component="section" aria-label="Comments" data-testid="comment-thread">
+      <Stack
+        component="form"
+        spacing={1}
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (canSubmit) post.mutate(trimmed)
+        }}
+      >
+        {error && <Alert severity="error">{error}</Alert>}
+        <TextField
+          multiline
+          minRows={3}
+          placeholder="Add a comment"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            // Ctrl+Enter (Cmd+Enter on a Mac) sends, like the button. Ignored while an IME is composing text.
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              if (canSubmit) post.mutate(trimmed)
+            }
+          }}
+          error={tooLong}
+          helperText={`${draft.length} / ${MAX_COMMENT_LENGTH} · Ctrl+Enter to send`}
+          slotProps={{ htmlInput: { 'aria-label': 'Comment', 'data-testid': 'comment-input' } }}
+        />
+        <Button type="submit" variant="contained" disabled={!canSubmit} data-testid="comment-submit" sx={{ alignSelf: 'flex-end' }}>
+          Comment
+        </Button>
+      </Stack>
       <Typography variant="overline" color="text.secondary" sx={{ lineHeight: 1 }}>
         {comments.length === 1 ? '1 comment' : `${comments.length} comments`}
       </Typography>
-      {comments.map((c) => {
+      {/* The server sends oldest first; the thread shows newest first, under the composer. */}
+      {[...comments].reverse().map((c) => {
         const agent = c.authorKind === 'agent'
         return (
           <Paper
@@ -94,29 +125,6 @@ export function CommentThread({ projectId, itemId, comments }: { projectId: stri
           </Paper>
         )
       })}
-      <Stack
-        component="form"
-        spacing={1}
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (canSubmit) post.mutate(trimmed)
-        }}
-      >
-        {error && <Alert severity="error">{error}</Alert>}
-        <TextField
-          multiline
-          minRows={3}
-          placeholder="Add a comment"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          error={tooLong}
-          helperText={`${draft.length} / ${MAX_COMMENT_LENGTH}`}
-          slotProps={{ htmlInput: { 'aria-label': 'Comment', 'data-testid': 'comment-input' } }}
-        />
-        <Button type="submit" variant="contained" disabled={!canSubmit} data-testid="comment-submit" sx={{ alignSelf: 'flex-end' }}>
-          Comment
-        </Button>
-      </Stack>
     </Stack>
   )
 }

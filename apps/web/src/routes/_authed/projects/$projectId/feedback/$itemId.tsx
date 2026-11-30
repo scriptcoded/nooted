@@ -10,6 +10,7 @@ import { absoluteTime, isHttpUrl, pageLabel, relativeTime } from '../../../../..
 import { summarizeUserAgent } from '@nooted/shared/ua'
 import { StatusSelect } from '../../../../../components/StatusSelect.tsx'
 import { MuiRouterLink, NoteText } from '../../../../../components/NoteText.tsx'
+import { ActivityBanner } from '../../../../../components/ActivityBanner.tsx'
 import { CommentThread } from '../../../../../components/CommentThread.tsx'
 import { CaptureCard } from '../../../../../components/CaptureCard.tsx'
 
@@ -73,6 +74,7 @@ function FeedbackItemPage() {
         }}
       >
         <Stack spacing={3} sx={{ minWidth: 0 }}>
+          <ActivityBanner activity={data.activity} />
           <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
             <Typography
               data-testid="feedback-note"

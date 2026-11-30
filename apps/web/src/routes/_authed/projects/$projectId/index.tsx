@@ -5,6 +5,7 @@ import {
   CircularProgress,
   Link,
   Paper,
+  Stack,
   Table,
   TableBody,
   TableCell,
@@ -15,6 +16,7 @@ import {
   Typography,
 } from '@mui/material'
 import { feedbackQuery } from '../../../../queries.ts'
+import { ActivityChip } from '../../../../components/ActivityChip.tsx'
 import { StatusChip } from '../../../../components/StatusChip.tsx'
 import { isHttpUrl, pageLabel, relativeTime } from '../../../../format.ts'
 import { NoteRouterLink, NoteText } from '../../../../components/NoteText.tsx'
@@ -82,7 +84,10 @@ function FeedbackPage() {
               </TableCell>
               <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>{item.reporter.name || item.reporter.email}</TableCell>
               <TableCell>
-                <StatusChip status={item.status} />
+                <Stack spacing={0.5} sx={{ alignItems: 'flex-start' }}>
+                  <StatusChip status={item.status} />
+                  <ActivityChip activity={item.activity} />
+                </Stack>
               </TableCell>
               <TableCell align="right" data-testid="capture-count" sx={{ color: item.captureCount > 0 ? 'text.primary' : 'text.disabled' }}>
                 {item.captureCount > 0 ? item.captureCount : '\u2014'}

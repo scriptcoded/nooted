@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { ACTIVITY_DETAIL_MAX, ACTIVITY_STATES } from '@nooted/shared/activity'
 import { AGENT_STATUSES, FEEDBACK_STATUSES, STATUS_LABELS, isFeedbackStatus } from '@nooted/shared/status'
 import type { FeedbackStatus } from '@nooted/shared/status'
 import { z } from 'zod'
 import type { AppDeps } from '../app.ts'
+import { createActivityRepo } from '../feedback/activity-repo.ts'
 import { createFeedbackRepo } from '../feedback/repo.ts'
+import { nowOf } from '../oauth/shared.ts'
 import type { ReportStore } from '../feedback/report-store.ts'
 import type { BearerAuth } from '../oauth/bearer.ts'
 import { createProjectRepo } from '../projects/repo.ts'
@@ -69,6 +72,7 @@ export function decodeChangeCursor(cursor: string): { updatedAt: number; id: str
 export function registerTools(server: McpServer, deps: AppDeps, store: ReportStore, auth: BearerAuth) {
   const projects = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
+  const activity = createActivityRepo(deps.db, { now: () => nowOf(deps) })
 
   // Visibility is evaluated on every call, so membership changes apply immediately.
   const canRead = auth.scopes.includes('feedback.read')
@@ -465,6 +469,32 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
       }
       if (!(await feedback.setPreviewUrl(projectId, itemId, value))) return fail(NOT_FOUND)
       return text(value ? `Preview URL of ${itemId} set.` : `Preview URL of ${itemId} cleared.`)
+    },
+  )
+
+  server.registerTool(
+    'set_agent_activity',
+    {
+      title: 'Report what you are doing',
+      description:
+        'For the runner to report what it is doing on a request, so people watching it in the console see progress. ' +
+        `State is one of ${ACTIVITY_STATES.join(', ')}, or "clear" to remove it. Detail is an optional plain-text line (at most ${ACTIVITY_DETAIL_MAX} characters, no markup). ` +
+        'Report the same state again as a heartbeat; it counts as stale after 60 seconds without a report. ' +
+        'This does not change the request: no status, approval, comment or activity-feed change. Requires permission to collaborate.',
+      inputSchema: {
+        itemId: z.string().describe('Change request id from list_feedback.'),
+        state: z.enum([...ACTIVITY_STATES, 'clear']).describe('What you are doing now, or "clear".'),
+        detail: z.string().max(ACTIVITY_DETAIL_MAX).optional().describe('Optional plain-text detail.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ itemId, state, detail }) => {
+      if (!canCollaborate) return fail(NO_COLLABORATE)
+      const projectId = await visibleItemProject(itemId)
+      if (!projectId) return fail(NOT_FOUND)
+      const ok = state === 'clear' ? await activity.clear(projectId, itemId) : await activity.report(projectId, itemId, state, detail)
+      if (!ok) return fail(NOT_FOUND)
+      return text(state === 'clear' ? `Activity of ${itemId} cleared.` : `Activity of ${itemId} set to ${state}.`)
     },
   )
 }

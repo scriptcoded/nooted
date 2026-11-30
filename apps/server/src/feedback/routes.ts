@@ -8,6 +8,8 @@ import type { AppDeps } from '../app.ts'
 import { validate } from '../validation.ts'
 import type { AuthEnv } from '../auth/middleware.ts'
 import { createProjectRepo } from '../projects/repo.ts'
+import { nowOf } from '../oauth/shared.ts'
+import { createActivityRepo, toView } from './activity-repo.ts'
 import { createFeedbackRepo } from './repo.ts'
 import { createReportStore } from './report-store.ts'
 import type { ReportStore } from './report-store.ts'
@@ -30,6 +32,7 @@ const commentBody = z.object({ body: z.string().trim().min(1).max(4000) })
 export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createReportStore(deps)) {
   const projects = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
+  const activityRepo = createActivityRepo(deps.db)
   const notFound = { error: 'not_found' as const }
 
   async function find(user: AuthEnv['Variables']['user'], projectId: string, itemId: string) {
@@ -66,6 +69,9 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         approval = { by: u?.name ?? 'Unknown', at: item.approvedAt }
       }
       const comments = await loadThread(item.id)
+      // Not shown for finished requests. `stale` depends on the clock, so the ETag changes when it flips.
+      const row = item.status === 'done' || item.status === 'dismissed' ? null : await activityRepo.get(item.id)
+      const activity = row ? toView(row, nowOf(deps)) : null
       const base = {
         id: item.id,
         note: item.note,
@@ -79,6 +85,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         previewUrl: item.previewUrl,
         approval,
         comments,
+        activity,
       }
       const body =
         report.kind === 'v2'

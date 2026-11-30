@@ -7,6 +7,7 @@ import * as m001 from './migrations/001_init.ts'
 import * as m002 from './migrations/002_capture_count.ts'
 import * as m003 from './migrations/003_oauth.ts'
 import * as m004 from './migrations/004_oauth_token_binding.ts'
+import * as m005 from './migrations/005_collaboration.ts'
 import { createKysely, openDatabase } from './node-sqlite-adapter.ts'
 import type { DB } from './schema.ts'
 
@@ -24,9 +25,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 5)
+    assert.equal(executed.length, 6)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 5)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 6)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -223,5 +224,33 @@ describe('migrations', () => {
     await migrateToLatest(db)
     assert.deepEqual(await db.selectFrom('feedback_comments').selectAll().execute(), [])
     assert.deepEqual(await db.selectFrom('comment_attachments').selectAll().execute(), [])
+  })
+
+  it('006 adds agent_activity on upgrade from 005 and on a fresh database, and cascades with the item', async () => {
+    const first = new Migrator({
+      db,
+      provider: { getMigrations: async () => ({ '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005 }) },
+    })
+    assert.equal((await first.migrateToLatest()).error, undefined)
+    const now = Date.now()
+    await db
+      .insertInto('users')
+      .values({ id: 'u1', issuer: 'i', subject: 's', email: 'a@example.com', email_verified: 1, name: 'A', created_at: now })
+      .execute()
+    await db.insertInto('projects').values({ id: 'p1', name: 'P', public_key: 'pk_1', retention_days: 90, created_at: now }).execute()
+    await db
+      .insertInto('feedback_items')
+      .values({
+        id: 'f1', project_id: 'p1', client_report_id: 'c1', reporter_id: 'u1', note: 'n', url: 'https://x',
+        captured_at: now, release: null, blob_key: 'k', created_at: now,
+      })
+      .execute()
+    await migrateToLatest(db)
+    assert.deepEqual(await db.selectFrom('agent_activity').selectAll().execute(), [])
+    await db.insertInto('agent_activity').values({ item_id: 'f1', state: 'thinking', detail: null, since: now, heartbeat_at: now }).execute()
+    await assert.rejects(db.insertInto('agent_activity').values({ item_id: 'f1', state: 'testing', detail: null, since: now, heartbeat_at: now }).execute(), /UNIQUE|PRIMARY/)
+    await assert.rejects(db.insertInto('agent_activity').values({ item_id: 'nope', state: 'testing', detail: null, since: now, heartbeat_at: now }).execute(), /FOREIGN/)
+    await db.deleteFrom('feedback_items').execute()
+    assert.equal((await db.selectFrom('agent_activity').selectAll().execute()).length, 0)
   })
 })

@@ -153,13 +153,13 @@ describe('/mcp', () => {
     assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/i)
   })
 
-  it('lists the nine tools, none that approves or releases', async () => {
+  it('lists the ten tools, none that approves or releases', async () => {
     const s = await setup()
     const { c } = await s.connectClient()
     const { tools } = await c.listTools()
     assert.deepEqual(
       tools.map((x) => x.name).sort(),
-      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_feedback', 'list_projects', 'set_feedback_status', 'set_preview_url', 'upload_attachment'],
+      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_feedback', 'list_projects', 'set_agent_activity', 'set_feedback_status', 'set_preview_url', 'upload_attachment'],
     )
     const status = tools.find((x) => x.name === 'set_feedback_status')!
     assert.ok(!/approved/i.test(status.description ?? ''))
@@ -558,6 +558,7 @@ describe('/mcp', () => {
         ['upload_attachment', { itemId: id, data: b64(PNG) }],
         ['add_comment', { itemId: id, body: 'hi' }],
         ['set_preview_url', { itemId: id, url: 'https://x.example' }],
+        ['set_agent_activity', { itemId: id, state: 'thinking' }],
       ] as const) {
         const res = await s.call(c, name, args)
         assert.equal(res.isError, true, name)
@@ -647,6 +648,8 @@ describe('/mcp', () => {
         ['upload_attachment', { itemId: id, data: b64(PNG) }],
         ['add_comment', { itemId: id, body: 'hi' }],
         ['set_preview_url', { itemId: id, url: 'https://x.example' }],
+        ['set_agent_activity', { itemId: id, state: 'thinking' }],
+        ['set_agent_activity', { itemId: id, state: 'clear' }],
       ] as const) {
         const res = await s.call(c, name, args)
         assert.equal(res.isError, true, name)
@@ -671,6 +674,52 @@ describe('/mcp', () => {
       assert.equal(await preview(), 'https://pr-1.preview.example/')
       assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: '' })).isError)
       assert.equal(await preview(), null)
+      await c.close()
+    })
+
+    it('reports, heartbeats and clears agent activity without touching the request', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const { createFeedbackRepo } = await import('../feedback/repo.ts')
+      assert.equal(await createFeedbackRepo(s.t.db).approve('p1', id, s.userRow.id), 'ok')
+      const item = () => s.t.db.selectFrom('feedback_items').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+      const row = () => s.t.db.selectFrom('agent_activity').selectAll().where('item_id', '=', id).executeTakeFirst()
+      const before = { ...(await item()) }
+      const position = before.updated_at
+
+      const first = await s.call(c, 'set_agent_activity', { itemId: id, state: 'implementing', detail: 'Making the change' })
+      assert.ok(!first.isError, first.text)
+      const r1 = (await row())!
+      assert.equal(r1.state, 'implementing')
+      assert.equal(r1.detail, 'Making the change')
+      assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'implementing' })).isError)
+      const r2 = (await row())!
+      assert.equal(r2.since, r1.since)
+      assert.ok(r2.heartbeat_at >= r1.heartbeat_at)
+
+      // The request is untouched and the poller sees nothing.
+      assert.deepEqual({ ...(await item()) }, before)
+      const feed = await s.call(c, 'list_changes', { projectId: 'p1', since: position })
+      assert.deepEqual((feed.r.structuredContent as { entries: unknown[] }).entries, [])
+
+      assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'clear' })).isError)
+      assert.equal(await row(), undefined)
+      assert.deepEqual({ ...(await item()) }, before)
+      assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().execute()).length, 0)
+      await c.close()
+    })
+
+    it('rejects unknown states and over-long details, leaving the activity unchanged', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      await s.call(c, 'set_agent_activity', { itemId: id, state: 'testing' })
+      assert.equal((await s.call(c, 'set_agent_activity', { itemId: id, state: 'dancing' })).isError, true)
+      assert.equal((await s.call(c, 'set_agent_activity', { itemId: id, state: 'thinking', detail: 'x'.repeat(121) })).isError, true)
+      assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'testing', detail: 'x'.repeat(120) })).isError)
+      const row = await s.t.db.selectFrom('agent_activity').selectAll().where('item_id', '=', id).executeTakeFirstOrThrow()
+      assert.equal(row.state, 'testing')
       await c.close()
     })
 

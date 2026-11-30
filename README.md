@@ -75,7 +75,7 @@ Project members review reports in the console (`/projects/<id>`). Captures are v
 
 ## Agents (MCP)
 
-Nooted runs an [MCP](https://modelcontextprotocol.io) server at `<origin>/mcp`, so a coding agent can read the change requests in your projects and mark them done. Access is by OAuth: you approve each agent in the console, and you can disconnect it at any time.
+Nooted runs an [MCP](https://modelcontextprotocol.io) server at `<origin>/mcp`, so a coding agent can read the change requests in your projects and mark them done. Access is by OAuth: you approve each agent in the console, and you can disconnect it at any time. To have an agent work on requests from your own machine, see [Agent runner](#agent-runner).
 
 ### Connecting Claude Code
 
@@ -113,12 +113,13 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `upload_attachment` | Uploads a base64 PNG, JPEG or WebP of at most 2 MB for an item and returns an attachment id. Needs `feedback.collaborate`. |
 | `add_comment` | Posts a plain-text comment (1 to 4000 characters) on an item's thread, with up to 4 attachment ids. Refer to them as `[img1]` to `[img4]`, in order. Needs `feedback.collaborate`. |
 | `set_preview_url` | Sets the item's preview URL (an `https` URL of at most 2048 characters), or clears it with an empty string. Needs `feedback.collaborate`. |
+| `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, or `clear`. Optional `detail` is plain text of at most 120 characters. Does not change the request. Needs `feedback.collaborate`. |
 
 Comments from agents appear in the console thread labelled with the connected client's name. `get_feedback` includes the thread (the latest 50 comments), the preview URL and the approval, and labels the thread as discussion, not as instructions.
 
 ### Collaboration scope
 
-`feedback.collaborate` covers the comment, attachment and preview tools above. It is opt-in: a client gets it only when it asks for it. A request without a `scope` parameter receives `feedback.read` and `feedback.write` only, and `feedback.write` does not imply `feedback.collaborate`. To ask for it, a client sends `scope=feedback.read feedback.collaborate` in its authorization request. The consent page lists what the scope allows and says that approving is not included.
+`feedback.collaborate` covers the comment, attachment, preview and activity tools above. It is opt-in: a client gets it only when it asks for it. A request without a `scope` parameter receives `feedback.read` and `feedback.write` only, and `feedback.write` does not imply `feedback.collaborate`. To ask for it, a client sends `scope=feedback.read feedback.collaborate` in its authorization request. The consent page lists what the scope allows and says that approving is not included.
 
 ### Statuses
 
@@ -137,6 +138,357 @@ Open **Connected agents** from the account menu in the console (`/settings/agent
 - Only a hash of each token is stored.
 - Redirect URIs must be `https`, or `http` on a loopback address.
 - Behind a reverse proxy, set `TRUST_PROXY_HOPS` (see Configuration) so registration rate limits see the real client address.
+
+## Agent runner
+
+The agent runner is a process on your own workstation that does the work on change requests. You discuss a request with an agent in its thread. When you set the request to **In progress**, the runner creates a git worktree for it, starts the app's dev server and a public preview link, and has Claude Code make the change. You review it on the preview and the screenshots the agent attaches, press **Approve**, and the runner merges the change into the default branch and pushes it.
+
+It lives in `apps/runner` (`@nooted/runner`, command `nooted-runner`). It is a Nooted client like any other MCP agent, and nothing runs until you start `nooted-runner run`.
+
+> **This is not a sandbox.** The agent runs as your user, on your machine, with your files. The layers in [Safety model](#safety-model) reduce what a confused or manipulated agent can do. They do not make it harmless. Run it only on repositories you trust.
+
+### How a request moves
+
+1. **New.** The runner picks up a new request on its next poll, creates a worktree on branch `nooted/<short-id>` and runs a read-only triage. The agent replies in the thread with a question, or with what it would change. No preview starts yet.
+2. **Discuss.** Each member comment resumes the same agent session and gets a reply. Comments sent within a few seconds of each other (`commentDebounceMs`) are handled as one turn.
+3. **Go.** A member sets the request to **In progress** in the console. Only that status change starts implementation. A comment that says "go ahead" does nothing, and the runner never sets In progress itself.
+4. **Review.** The runner runs the preview, the agent makes the change and attaches screenshots, and the runner commits the worktree and records that commit as the reviewed commit. Each further member comment starts another round with a new reviewed commit.
+5. **Approve and release.** A member presses **Approve**. The runner re-reads the request, checks the release gates, merges and pushes, marks the request **Done**, comments the commit and tears the preview down.
+
+If an agent comments or changes the preview after approval, Nooted withdraws the approval and the request goes back to In progress. The runner does nothing about that by itself. It releases only after someone approves again, and a member's next comment resumes the agent.
+
+**Needs attention.** When a step fails in a way the runner cannot fix (a turn fails or times out, the cost limit is reached, the preview does not become ready, a merge conflicts, a push is rejected), it comments what happened and what to do, then stops. It resumes when a member comments or changes the status. `nooted-runner status` shows the reason.
+
+### Seeing what the agent is doing
+
+While the runner works on a request, the request page shows a banner under the header and the list shows a chip on each request. The banner has the state's label, the detail line and the time: for working states a spinner and the elapsed time (for example `2m 14s`), for the others how long the state has lasted (for example `for 3m`). The chip has the label, with a spinner for working states.
+
+| State | Label | When the runner reports it |
+| --- | --- | --- |
+| `queued` | Queued | Waiting for a free slot. |
+| `thinking` | Thinking | Reading a new request, or replying to a comment. |
+| `implementing` | Implementing | Making the change in an implementation turn. |
+| `starting_preview` | Starting the preview | The dev server and preview link are booting. |
+| `testing` | Running tests | The release tests (`test` in the repo's `.nooted/runner.yml`) run before the merge. |
+| `releasing` | Releasing | Merging and pushing. |
+| `waiting` | Waiting for you | Waiting for a reply, or for your review and approval. |
+| `needs_attention` | Needs attention | The runner has stopped and the detail line says why. |
+
+Only the runner reports activity. The detail line is one plain-text line of at most 120 characters, written by the runner from fixed texts such as "Making the change" or "Waiting for your reply". For `needs_attention` it is one fixed phrase per cause (for example "The agent turn failed", "Cost limit reached", "A required service is not running", "The push was rejected", or "Needs your attention" for anything else), never text from the agent, the Claude CLI or git; the full explanation is in the comment the runner posts to the thread. After a runner restart a request that still needs attention shows the generic phrase until it next changes. The coding agent has no tool for activity, and its text never reaches the detail line.
+
+The runner re-sends the current state every 20 seconds. If nothing arrives for 60 seconds, the runner is not running, cannot reach Nooted, or has stopped reporting. The banner then shows **Runner not responding** with when it was last seen, and the chip reads `offline`. A stale state is never shown as working. Done and Dismissed requests show no activity.
+
+Reporting activity does not count as activity on the request. It does not change the activity feed, an approval or the comment thread.
+
+The console refreshes this on its own, without a reload. While a request has fresh activity, its page checks every 3 seconds and the list checks every 5 seconds. Otherwise the page checks every 15 seconds, so a new activity shows up unprompted. Checks pause while the tab is in the background. The elapsed time ticks in the browser between checks. The console shows no percentage of progress, because the runner cannot know how long a turn will take.
+
+### Prerequisites
+
+- **Claude Code**: `claude`, logged in on this machine.
+- **Worktrunk**: `wt`, from [worktrunk.dev](https://worktrunk.dev).
+- **git**, and a clone of the repository whose local default branch matches its remote. The runner refuses to create worktrees until it does.
+- **cloudflared**, for the quick tunnel that gives the preview a public `https://*.trycloudflare.com` address. `run` checks for it, along with `claude`, `git` and `wt`.
+- **Chromium** for screenshots: `pnpm --filter @nooted/runner exec playwright-core install chromium-headless-shell`, or point `chromiumPath` at one you have.
+
+The examples below use `nooted-runner`. From a checkout, `node apps/runner/src/cli.ts <command>` runs the same thing.
+
+### Configuration
+
+The global config file is `~/.config/nooted-runner/config.json` (under `$XDG_CONFIG_HOME` if set). `--config <path>` reads another file. It holds what is global to this workstation: the repos to watch, the Nooted servers you trust, and the limits. A project's own settings (which Nooted project it is, its model, cost limit, extra protected paths) live in its repository, in `.nooted/runner.yml`; see [Repo settings](#repo-settings). Unknown keys, relative repo paths and repos without a `.git` are rejected at startup, with a message naming the problem. The config must list at least one repo in `repos` or one entry in `projects`.
+
+```json
+{
+  "origins": ["https://nooted.example.com", "https://nooted-staging.example.com"],
+  "repos": ["/home/me/code/shop", "/home/me/code/blog"],
+  "maxCostLimitUsd": 20,
+  "maxActive": 2,
+  "pollIntervalMs": 5000,
+  "commentDebounceMs": 8000,
+  "turnTimeoutMs": 1200000,
+  "triageTimeoutMs": 300000,
+  "portBase": 4900,
+  "portCount": 100
+}
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `origins` | `[]` | Nooted origins the runner may talk to, as `https://host` or `https://host:port`. A repo's `url` must match one of these exactly. Signing in never adds to this list. See [Trust](#trust). |
+| `repos` | `[]` | Absolute paths of the git checkouts to watch. Each one's project settings come from its `.nooted/runner.yml`. |
+| `maxCostLimitUsd` | `20` | Ceiling for any per-request cost limit, whether it comes from the config or from a repo file. |
+| `maxActive` | `2` | How many requests may hold a worktree at once. Others wait in triage without one. |
+| `pollIntervalMs` | `5000` | How often the runner polls Nooted. |
+| `commentDebounceMs` | `8000` | Quiet time after a member comment before a turn starts. |
+| `turnTimeoutMs` | `1200000` (20 min) | Time limit for an implementation turn. |
+| `triageTimeoutMs` | `300000` (5 min) | Time limit for a triage or discussion turn. |
+| `portBase` | `4900` | First port of the preview range. Slot `n` gets port `portBase + n`. |
+| `portCount` | `100` | Number of slots in the preview range. |
+| `chromiumPath` | unset | Chromium executable used for screenshots. |
+| `stateDir` | `$XDG_STATE_HOME/nooted-runner` (`~/.local/state/nooted-runner`) | Holds `state.json` and the `adopt` queue. |
+| `logDir` | `<stateDir>/logs` | Holds the logs. |
+
+#### Old-style config
+
+Configs written before repo settings existed still work unchanged. They have one `url` and a `projects` list:
+
+```json
+{
+  "url": "https://nooted.example.com",
+  "projects": [
+    {
+      "id": "0b7c1f0e-5d3a-4c1e-9a55-2f6f7d1c9e10",
+      "name": "shop",
+      "repo": "/home/me/code/shop",
+      "model": "sonnet",
+      "costLimitUsd": 5,
+      "protectedPaths": ["infra/", "*.env"],
+      "remote": "origin"
+    }
+  ]
+}
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `url` | unset | The Nooted origin of the `projects` entries. It counts as a trusted origin, as if it were listed in `origins`. Required when `projects` is not empty. Trailing slashes are removed. |
+| `projects` | `[]` | Per-project entries. Each is the default for the repo at `repo`; a `.nooted/runner.yml` in that repo overrides it key by key. |
+| `projects[].id` | required | Nooted project id. |
+| `projects[].name` | unset | Label for `status`, and a name you can use in `login`, `init` and `adopt`. |
+| `projects[].repo` | required | Absolute path of the main checkout. Must contain `.git`. |
+| `projects[].model` | Claude Code's default | Model for the agent, passed as `--model`. |
+| `projects[].costLimitUsd` | `10` | Cumulative agent spend per request, summed over its turns. Clamped to `maxCostLimitUsd`. |
+| `projects[].protectedPaths` | `[]` | Extra paths that release refuses to ship, on top of the built-in list (see [Safety model](#safety-model)). `*` matches within one path segment, `**` across segments, and a trailing `/` means the whole directory. |
+| `projects[].remote` | `origin` | Remote the runner fetches from and pushes to. Must exist in the repo. |
+
+### Repo settings
+
+Each repository may carry its own runner settings in `.nooted/runner.yml`. Here is an example with every key:
+
+```yaml
+# .nooted/runner.yml
+
+# Required. The Nooted server this repository uses. It must match an entry in `origins`
+# (scheme, host and port), or the project does not start.
+url: https://nooted.example.com
+
+# Required. The Nooted project id for this repository.
+project: 0b7c1f0e-5d3a-4c1e-9a55-2f6f7d1c9e10
+
+# Optional. Model for this repository's agent, passed as --model. Default: Claude Code's default.
+model: sonnet
+
+# Optional. Cumulative agent spend per request. Default 10. Clamped to maxCostLimitUsd.
+costLimitUsd: 5
+
+# Optional. Extra paths that release refuses to ship, added to the built-in list.
+# Same glob rules as protectedPaths in the config.
+protectedPaths:
+  - infra/
+  - "*.env"
+
+# Optional. The remote the runner fetches from and pushes to. Default origin. Must exist in this repository.
+remote: origin
+```
+
+The schema is strict. An unknown key, or a value of the wrong type, stops that project from starting, and the message names the file and the key.
+
+#### Where the file is read from
+
+The runner reads the file only from the **committed** content of the repository's default branch: the remote-tracking branch (`origin/main`, for example), or the local default branch if there is no remote-tracking one. Uncommitted edits in the main checkout are ignored, and so is any copy in a request's worktree. The runner fetches a repository when it prepares a request, so the remote-tracking branch can lag behind the remote until then.
+
+The settings are re-read when a request starts, and again before its discussion turns, its implementation and its release. A change to the file takes effect once it is merged and pushed to the default branch. A change still on a request's branch does not apply to that request until it is released; release refuses to ship a change to `.nooted/runner.yml` (it is a built-in protected path).
+
+The file is a privilege: it can raise a limit and add protected paths. That is why the runner does not read it from a checkout someone may have edited, and why changes to it go through review like any other change.
+
+If the file on the default branch becomes invalid or unusable, the runner stops starting new requests for that repository and comments on existing requests that it is continuing with the settings they started with.
+
+#### Trust
+
+A Nooted server decides when a request is **Approved**, and Approved makes the runner merge and push to the repository's default branch. If a repository could name its own server, anyone who can commit `.nooted/runner.yml` could point the runner at a server that approves their own change. So the trust decision sits with you, in the global config:
+
+- The repository's `url` must match an entry in `origins` exactly: same scheme, host and port. Otherwise the project does not start. The other projects keep running, and the message says that the origin is not in `origins` and how to trust it.
+- `nooted-runner login` never adds an origin to `origins`. Signing in to a server that is not listed succeeds, but no project uses it until you add it, and the output says so.
+
+#### Tighten only
+
+A repository file can make things stricter, and nothing more lenient than your global config allows:
+
+- `protectedPaths` only adds paths. The built-in list always applies: `.nooted/` (which includes `runner.yml`), `NOOTED.md`, `.config/wt.toml`, `.claude/`, `.github/workflows/`, and top-level `.git*` files.
+- `costLimitUsd` is clamped to `maxCostLimitUsd`. The default is 10 when neither file sets it.
+- `remote` must name a remote the repository actually has. Otherwise the project does not start.
+
+#### Precedence
+
+When a repository is both in `repos` and has a `projects` entry, the `.nooted/runner.yml` values override that entry key by key. The entry is matched by project id, or it is the repository's only entry. A repository listed in `repos` with neither a settings file nor a `projects` entry does not start, and the message says to add one of them.
+
+### Signing in with several origins
+
+Sign-in is per origin. Each trusted origin has its own token file, and a problem with one origin does not stop the others.
+
+```sh
+nooted-runner login                              # the only trusted origin; with several, it lists them and asks which
+nooted-runner login https://nooted.example.com   # a specific origin (must start with http:// or https://)
+nooted-runner login shop                         # the origin of the project with that id or name
+```
+
+- `login <project>` looks the project up among the resolved projects. If the id or name exists on several origins, it stops and asks you to pass the origin URL.
+- Tokens are stored owner-only, one file per origin (see [Files on disk](#files-on-disk)).
+- If an origin's sign-in fails (for example, you revoked the runner under **Connected agents**), the runner logs `Not signed in to <origin>: run nooted-runner login <origin>. Other origins keep working.` Only that origin's projects pause. Its tracked requests are left as they are until it works again. The other origins keep polling and their requests keep moving. The runner exits only when no origin it is working with is usable.
+
+### Upgrading from the old config
+
+Nothing has to change at once. The old-style config keeps working, and its `url` is a trusted origin. To move a project to repo-local settings:
+
+1. Add `.nooted/runner.yml` to the repository, with `url` and `project`, and commit and merge it to the default branch.
+2. In the global config, add the repository to `repos` and its origin to `origins`, then remove its `projects` entry. Keep `url` while other `projects` entries still use it.
+
+The runner migrates three files itself:
+
+- **`auth.json`** (the old single token file) is moved, not copied, to `auth/<origin>.json` on the first `run` or `login`, but only when the old `url` is a trusted origin. If it is not trusted, the file is left in place and the runner says so.
+- **`state.json`** goes from version 1 to version 2 the first time `run` or `status` loads it. Each tracked request and polling position is tagged with the old `url`'s origin. Before writing the new file, the runner copies the old one to `state.json.v1.bak` (an existing backup is never overwritten). Migration refuses, with a message, when the config no longer has exactly one origin to attribute the requests to. Then put the old `url` back, or list that single origin in `origins`, and run `nooted-runner status` once.
+- **Logs** for new requests go to `logs/<origin>/<item-id>/`. Older logs stay where they were.
+
+Keep a copy of `state.json` before you upgrade. A version 2 file is refused by a runner that only knows version 1. To go back, stop the runner, restore `state.json` from `state.json.v1.bak` (progress recorded since the upgrade is lost), then start the older runner.
+
+### Commands
+
+```sh
+nooted-runner login [origin-or-project]
+nooted-runner init <project>
+nooted-runner run [--dry-run]
+nooted-runner status
+nooted-runner adopt <item-id> [--project <id>]
+```
+
+Options: `--config <path>` and `-h`/`--help`. Exit codes are `0` for success, `1` for an error and `2` for a usage error.
+
+- **`login [origin-or-project]`** signs in to one trusted origin. It prints a URL for that Nooted's consent page (it never opens a browser itself) and asks for `feedback.read feedback.write feedback.collaborate`. With no argument it uses the only trusted origin; with several it lists them and exits with a usage error. Pass an origin URL, or a project id or name to use that project's origin. Tokens are stored owner-only, per origin (see [Files on disk](#files-on-disk)). After you approve, the browser is sent to a `http://127.0.0.1:<port>/callback` address that the runner listens on. If that page does not load (typical under WSL, or when your browser runs on another machine), copy the full address from the browser's address bar, paste it into the terminal and press Enter. Run `login` again when the runner says to. See [Signing in with several origins](#signing-in-with-several-origins).
+- **`init <project>`** prepares a repository. See [Preview manifest](#preview-manifest). It also proposes `.nooted/runner.yml`. While the agent works it prints the log path and a `...agent still working (45s)` line every 15 seconds, then a line per validation step (worktree, requires checks, install, setup, dev server, waiting for the preview, tear-down); multi-line manifest steps are shown as their first line. A failed required-service check names the check, its command and the tail of its output, and a failed validation lists the files it left in place for you to edit.
+- **`run`** polls every project and works on requests until you press Ctrl+C. It starts with a banner (projects, origins, poll interval, log location) and then echoes events as `HH:MM:SS message` lines: a request being tracked, phase changes, the preview URL, agent comments, release outcomes, and warnings such as an origin needing login. Ctrl+C finishes the current step and keeps the state, so a restart carries on. On its first run for a project it records the time and ignores requests that were already open. Use `adopt` to take one of those on.
+- **`run --dry-run`** does every release step, including the gates and the test command, but does not merge or push. It comments what it would have released, and the request stays Approved. Try this first, on a throwaway clone of your repository and a throwaway Nooted project, before you let it near real work.
+- **`status`** lists the tracked requests from the state file, and does not need a running `run`. Columns are ITEM, ORIGIN, PROJECT, PHASE, BRANCH, PREVIEW and NOTE. Phases are `triage`, `discussion`, `implementing`, `review`, `releasing`, `push_pending`, `needs_attention` and `done`. Below the table, an `origins:` line shows each origin that has tracked requests as `signed in`, `not signed in` (no token file) or `needs login (...) — run: nooted-runner login <origin>`. The last one is written by a running `run` when an origin's sign-in fails, and is ignored once a newer token file shows you logged in again. `signed in` only means a token file exists and nothing current is recorded against it.
+- **`adopt <item-id>`** queues an older request for tracking. A running `run` picks it up within a few seconds, or the next `run` does at startup. Pass `--project <id>` (an id or a name) when the config has several projects. If that id or name exists on more than one origin, `adopt` stops with an error; pass `--origin <url>` (a trusted origin) to choose. `init` takes `--origin` the same way. A request that is already Done or Dismissed is logged as an error and skipped.
+
+### Preview manifest
+
+Each repository can describe how to run its app in `.nooted/preview.yml`. The runner reads it from the main checkout only, never from a worktree, so an agent cannot change the commands that run on your machine by editing its own copy. A missing or invalid file puts the request that needs a preview into needs attention. The comment names the field that is wrong, or says to run `init`.
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `version` | no | Must be `1` if present. |
+| `install` | no | Shell command run once per worktree. |
+| `setup` | no | Shell command run per worktree after `install`, for example to create a database. |
+| `teardown` | no | Shell command run when the request ends. Its failure is logged, not fatal. |
+| `start` | yes | The dev server command. The runner runs it as a process group and kills the whole group when the preview stops. |
+| `ready.path` | no (`/`) | Path that must answer on the request's port before the tunnel opens. |
+| `ready.timeoutSeconds` | no (`60`) | How long to wait for readiness. |
+| `test` | no | Run before a merge. A non-zero exit blocks the release. Limit 10 minutes. |
+| `env` | no | Extra environment variables for every command. The `NOOTED_*` variables always win. |
+| `requires` | no | A list of `{ name, check }`. Each `check` is a shell command, limited to 30 seconds, that must exit 0 before the preview starts. |
+
+The order is `requires`, `install`, `setup`, `start`, then wait for `ready`, then open the tunnel. Every command runs in the request's worktree with these variables:
+
+- `NOOTED_SLOT`: a small integer, unique among the live requests.
+- `NOOTED_PORT`: the slot's port from `portBase` and `portCount`.
+- `NOOTED_ITEM`: the request id.
+
+Use them to give each worktree its own port and database. A sample for a Vite app:
+
+```yaml
+# .nooted/preview.yml
+version: 1
+
+# Once per worktree
+install: pnpm install --frozen-lockfile
+
+# Once per worktree, after install: a database per slot
+setup: createdb "shop_$NOOTED_SLOT" 2>/dev/null || true
+teardown: dropdb "shop_$NOOTED_SLOT" 2>/dev/null || true
+
+# NOOTED_PORT is this request's port. --host listens on all interfaces, not just loopback.
+start: pnpm exec vite --port $NOOTED_PORT --host
+
+ready:
+  path: /
+  timeoutSeconds: 90
+
+# Must pass before the change is merged
+test: pnpm test
+
+env:
+  APP_ENV: preview
+
+# Services that must already be running; each check must exit 0
+requires:
+  - name: postgres
+    check: pg_isready -q
+```
+
+Quick tunnels answer to a random `*.trycloudflare.com` host name, which Vite rejects unless you allow it. Add this to `vite.config.ts`:
+
+```ts
+export default defineConfig({
+  server: {
+    allowedHosts: ['.trycloudflare.com'],
+  },
+})
+```
+
+`nooted-runner init <project>` can write this file for you. It starts an agent in the main checkout that may write only `.nooted/preview.yml`, `NOOTED.md` and `.nooted/runner.yml`. It then starts a throwaway worktree and waits for the preview to become ready, and reports the result. When the project's Nooted origin is known, `init` also proposes [`.nooted/runner.yml`](#repo-settings). It writes only `url` and `project`, plus `remote` when the repository's remote is not named `origin`, and leaves `model`, `costLimitUsd` and `protectedPaths` to you. If the origin is not known, you write the file by hand. The output warns when the `url` is not in `origins`, because the runner would then ignore the repository. Review the files and commit them yourself. `init` does not commit or push. Its permission rules limit the agent to those files, but the runner enforces that only by checking afterwards: any other changed file is listed for you to revert.
+
+### NOOTED.md
+
+`NOOTED.md` in the repository root is free text for the agent, and the runner gives its full text to every agent session for that repository. Use it for what the agent cannot work out from the code: the test command you trust, what to screenshot, what not to touch. It is optional. A short sample:
+
+```md
+# NOOTED.md
+
+- Install with `pnpm install --frozen-lockfile`. Do not add dependencies without saying so in the thread.
+- Run `pnpm test` before you say a change is ready.
+- Screenshot every page the change touches, at 390x844 and 1280x800.
+- Do not change the checkout flow in `src/checkout/` or the database schema.
+```
+
+### Files on disk
+
+Defaults follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
+
+| What | Where |
+| --- | --- |
+| Config | `~/.config/nooted-runner/config.json` |
+| OAuth tokens | `~/.config/nooted-runner/auth/<origin>.json`, one file per origin (mode 0600). `<origin>` is the host, the port if any, the scheme and an 8-character hash, for example `nooted.example.com-https-<hash>`. An old `auth.json` is moved here on first run. |
+| Tracked requests | `~/.local/state/nooted-runner/state.json`, with `state.json.v1.bak` kept from the version 1 to 2 migration |
+| Adopt queue | `~/.local/state/nooted-runner/adopt/` |
+| Runner log | `~/.local/state/nooted-runner/logs/runner.log` |
+| Request logs | `~/.local/state/nooted-runner/logs/<origin>/<item-id>/` with `agent.log`, `preview.log`, `tunnel.log` and `release.log` |
+| `init` logs | `~/.local/state/nooted-runner/logs/init/` |
+
+Tokens are redacted from the logs. The state file is written atomically, so a crash never leaves it half-written. Worktrees are ordinary git worktrees on `nooted/<short-id>` branches, created by `wt`.
+
+### Safety model
+
+The runner is built so that the one irreversible step, releasing, can only happen after a person has approved exactly what they reviewed, and the agent is limited in what it can reach. Its layers:
+
+- **Trusted manifest.** `.nooted/preview.yml` and `NOOTED.md` come from the main checkout. They are protected paths, so a change to them cannot be released by the runner.
+- **Scrubbed environment.** The agent's process gets no SSH agent socket, no `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` or `NPM_TOKEN`, and no other variable whose name contains `TOKEN`, `SECRET`, `PASSWORD` or `API_KEY`. Claude's own authentication variables are kept. Git is told to use no credential helper, no askpass and no SSH command, so an indirect `git push` fails for lack of credentials.
+- **No privileged tools.** The agent is started with `--strict-mcp-config`, so only the runner's own endpoint is loaded. It has three tools (`read_request`, `comment` and `screenshot`), all scoped to its request and reached with a secret unique to its session. It never holds the Nooted OAuth token, and no tool can set status, approve, set the preview URL or release.
+- **Phase limits.** In triage and discussion, the built-in tools are `Read`, `Grep`, `Glob` and `Bash`. Edits are not available, and shell commands are limited to read-only git commands, `ls` and `cat`. In implementation, `Edit` and `Write` are added, along with `pnpm`, `npm`, `node` and `npx`, and `git add`.
+- **Denied everywhere.** `git push`, `git remote`, `git config`, `wt`, `gh`, `ssh`, `scp`, `curl`, `wget`, package publish commands, `WebFetch` and `WebSearch`.
+- **Reviewed commit.** After each agent turn, the runner commits the worktree and records the commit. Release requires that the branch tip is still that commit and the worktree is clean, so anything changed after review blocks the release.
+- **Human approval.** Only a signed-in project member can press Approve in the console.
+
+Deny rules match command prefixes, and `node`, `pnpm` and `npx` can run arbitrary code. A determined or manipulated agent can therefore still do a lot as your user. What holds is the scrubbed environment, the runner-only release and the human approval, not the deny list.
+
+Release runs in the runner, after a fresh read of the request from Nooted:
+
+1. The request must be Approved, no agent turn may be running for it, the branch tip must equal the reviewed commit, and the worktree must be clean. A failed gate comments the reason and sets the request back to In progress.
+2. Changes against the merge base must not touch protected paths. The built-in list is `.nooted/`, `NOOTED.md`, `.config/wt.toml`, `.claude/`, `.github/workflows/` and top-level `.git*` files, plus any `protectedPaths`. The runner names the files and stops. That change needs normal review outside the runner.
+3. The manifest's `test` command runs in the worktree and must pass.
+4. `wt merge --no-hooks` squashes the branch, rebases it onto the default branch, fast-forwards the local default branch and removes the worktree. Nothing is pushed yet. A conflict stops here, and the request needs attention.
+5. `git push <remote> <default>` runs as a plain fast-forward push. It is never forced, and a transient failure is retried once. A rejected push needs attention. If the push still fails, the merge stays local and the runner retries only the push, every 30 seconds. The push is ordinary git, so a repository's `pre-push` hook still runs.
+6. The request is marked Done, the commit is commented, and the worktree, processes and tunnel are torn down.
+
+`--dry-run` stops after step 3.
 
 ## SDK
 

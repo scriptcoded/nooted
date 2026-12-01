@@ -57,7 +57,7 @@ function harness(o: Opts = {}) {
     const entries: ChangeEntry[] = []
     const comments: { id: string; body: string }[] = []
     const statusCalls: { id: string; status: string }[] = []
-    const previewUrls: { id: string; url: string }[] = []
+    const previewUrls: { id: string; url: string; status?: string }[] = []
     const uploads: string[] = []
     const activity: { id: string; state: string; detail?: string }[] = []
     const o = {
@@ -98,7 +98,7 @@ function harness(o: Opts = {}) {
         uploads.push(id)
         return 'att'
       },
-      setPreviewUrl: async (id: string, url: string) => void previewUrls.push({ id, url }),
+      setPreviewUrl: async (id: string, url: string, status?: string) => void previewUrls.push({ id, url, ...(status ? { status } : {}) }),
       setStatus: async (id: string, status: string) => {
         statusCalls.push({ id, status })
         const e = entries.find((x) => x.id === id)
@@ -315,6 +315,15 @@ function harness(o: Opts = {}) {
     return releaseCtl.outcome
   }
 
+  const fetchCtl = {
+    calls: [] as string[],
+    /** Answers a probe of a tunnel URL (default: the tunnel is up). */
+    respond: (async () => new Response('ok', { status: 200 })) as (url: string, n: number) => Promise<Response>,
+  }
+  const fakeFetch = (async (url: string) => {
+    fetchCtl.calls.push(url)
+    return fetchCtl.respond(url, fetchCtl.calls.filter((u) => u === url).length)
+  }) as unknown as typeof fetch
   const timer = { fn: null as (() => void) | null, ms: 0, starts: 0, cancels: 0 }
   const activityTimer = (fn: () => void, ms: number) => {
     timer.fn = fn
@@ -359,6 +368,7 @@ function harness(o: Opts = {}) {
     now,
     sleep: async () => {},
     activityTimer,
+    fetch: fakeFetch,
     newSessionId: (() => {
       let n = 0
       return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
@@ -393,6 +403,7 @@ function harness(o: Opts = {}) {
     logs,
     unregistered,
     timer,
+    fetchCtl,
     /** The activity states reported for an item, in order (heartbeat repeats included). */
     reports: (id: string, on = nooted) => on.activity.filter((a) => a.id === id),
     /** Fire the heartbeat timer once and let the sends finish. */
@@ -585,7 +596,10 @@ describe('implementation and review', () => {
     await toReview(h)
     assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
     assert.equal(h.preview.servers.length, 1)
-    assert.deepEqual(h.nooted.previewUrls, [{ id: 'r1', url: 'https://t1.trycloudflare.com' }])
+    assert.deepEqual(h.nooted.previewUrls, [
+      { id: 'r1', url: 'https://t1.trycloudflare.com', status: 'connecting' },
+      { id: 'r1', url: 'https://t1.trycloudflare.com', status: 'ready' },
+    ])
     const impl = h.turns.at(-1)!
     assert.equal(impl.phase, 'implementing')
     assert.equal(impl.env?.NOOTED_PORT, '4900')
@@ -980,7 +994,10 @@ describe('recovery', () => {
     await h.settle()
     assert.equal(h.preview.servers.length, 1)
     assert.deepEqual(h.preview.steps, ['migrate'])
-    assert.deepEqual(h.nooted.previewUrls, [{ id: 'r1', url: 'https://t1.trycloudflare.com' }])
+    assert.deepEqual(h.nooted.previewUrls, [
+      { id: 'r1', url: 'https://t1.trycloudflare.com', status: 'connecting' },
+      { id: 'r1', url: 'https://t1.trycloudflare.com', status: 'ready' },
+    ])
     assert.deepEqual(h.slots.inUse(), [3])
     assert.equal(h.tools.registrations.length, 1)
     assert.equal(h.phase('r1'), 'review')
@@ -1855,5 +1872,126 @@ describe('saving work before cleanup', () => {
     await h.settle()
     assert.equal(h.saveCtl.calls.length, 1)
     assert.equal(h.req('r1'), undefined)
+  })
+})
+
+describe('publishing the tunnel URL', () => {
+  const notConnected = () => new Response('error code: 1033', { status: 530, headers: { server: 'cloudflare', 'cf-ray': 'x' } })
+  const T1 = 'https://t1.trycloudflare.com'
+
+  it('publishes at once as connecting, and marks ready after the first good answer', async () => {
+    const h = harness()
+    let published: string[] = []
+    h.fetchCtl.respond = async (_u, n) => {
+      published = h.nooted.previewUrls.map((p) => p.status ?? '')
+      if (n === 1) return notConnected()
+      if (n === 2) return new Response('<html>Cloudflare Tunnel error</html>', { status: 502 })
+      if (n === 3) return new Response('x', { status: 503, headers: { 'cf-ray': 'abc' } })
+      assert.deepEqual(published, ['connecting'], 'only connecting before it answers')
+      return new Response('app', { status: 404 }) // any other answer, even a 404, means up
+    }
+    await toReview(h)
+    assert.equal(h.fetchCtl.calls.length, 4)
+    assert.deepEqual(h.nooted.previewUrls, [
+      { id: 'r1', url: T1, status: 'connecting' },
+      { id: 'r1', url: T1, status: 'ready' },
+    ])
+    assert.equal(h.req('r1')!.previewUrl, T1)
+  })
+
+  it('a plain 502 without Cloudflare headers counts as the app answering', async () => {
+    const h = harness()
+    h.fetchCtl.respond = async () => new Response('bad gateway', { status: 502 })
+    await toReview(h)
+    assert.equal(h.fetchCtl.calls.length, 1)
+    assert.deepEqual(h.nooted.previewUrls.map((p) => p.status), ['connecting', 'ready'])
+  })
+
+  it('marks the link unreachable after 90 s and says so', async () => {
+    const h = harness()
+    h.fetchCtl.respond = async () => notConnected()
+    await toReview(h)
+    assert.deepEqual(h.nooted.previewUrls.map((p) => p.status), ['connecting', 'unreachable'])
+    assert.equal(h.fetchCtl.calls.length, 61, '90 s at 1.5 s intervals')
+    assert.ok(h.logs.some((l) => l.includes('tunnel URL did not answer within 90s; marked not responding')))
+  })
+
+  it('a tunnel restart repeats connecting then ready, showing starting_preview meanwhile', async () => {
+    const h = harness()
+    await toReview(h)
+    assert.equal(h.nooted.previewUrls.length, 2)
+    const before = h.nooted.activity.length
+    h.fetchCtl.respond = async (_u, n) => (n < 3 ? notConnected() : new Response('ok'))
+    h.tunnels.tunnelUrls[0]!('https://t2.trycloudflare.com')
+    await h.orch.idle()
+    assert.deepEqual(
+      h.nooted.previewUrls.map((p) => `${p.url}|${p.status}`),
+      [`${T1}|connecting`, `${T1}|ready`, 'https://t2.trycloudflare.com|connecting', 'https://t2.trycloudflare.com|ready'],
+    )
+    assert.equal(h.fetchCtl.calls.filter((u) => u.includes('t2')).length, 3)
+    assert.deepEqual(h.nooted.activity.slice(before).map((a) => `${a.state}: ${a.detail}`), ['starting_preview: Booting the preview', 'waiting: Waiting for your review and approval'])
+  })
+
+  it('a stale wait for the old URL never sets a status on the new one', async () => {
+    const h = harness()
+    h.fetchCtl.respond = async (u) => (u.includes('t2') ? new Response('ok') : new Promise<Response>(() => {}))
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.orch.tick()
+    for (let i = 0; i < 30; i++) await flush()
+    h.tunnels.tunnelUrls[0]!('https://t2.trycloudflare.com')
+    await h.orch.idle()
+    assert.deepEqual(
+      h.nooted.previewUrls.map((p) => `${p.url}|${p.status}`),
+      [`${T1}|connecting`, 'https://t2.trycloudflare.com|connecting', 'https://t2.trycloudflare.com|ready'],
+    )
+  })
+
+  it('teardown during the wait cancels it: no status follows the connecting publish', async () => {
+    const h = harness()
+    h.fetchCtl.respond = () => new Promise<Response>(() => {})
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.orch.tick()
+    for (let i = 0; i < 30; i++) await flush()
+    assert.equal(h.fetchCtl.calls.length, 1, 'waiting on the tunnel')
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.orch.tick()
+    await h.orch.idle()
+    assert.equal(h.req('r1'), undefined)
+    assert.deepEqual(h.nooted.previewUrls.map((p) => p.status), ['connecting'])
+    assert.ok(!h.logs.some((l) => l.includes('ERROR')))
+  })
+
+  it('shutdown during the wait cancels it', async () => {
+    const h = harness()
+    h.fetchCtl.respond = () => new Promise<Response>(() => {})
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.orch.tick()
+    for (let i = 0; i < 30; i++) await flush()
+    await h.orch.shutdown()
+    await h.orch.idle()
+    assert.deepEqual(h.nooted.previewUrls.map((p) => p.status), ['connecting'])
+  })
+
+  it('still never sets the preview URL of an approved request', async () => {
+    const h = harness({ dryRun: true })
+    h.releaseCtl.outcome = { kind: 'dry_run', message: 'would merge' }
+    await toReview(h)
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(h.nooted.previewUrls.length, 2)
+    h.tunnels.tunnelUrls[0]!('https://t2.trycloudflare.com')
+    await h.orch.idle()
+    assert.equal(h.nooted.previewUrls.length, 2)
+    assert.ok(h.logs.some((l) => l.includes('not published (request is approved or releasing)')))
+    assert.equal(h.req('r1')!.previewUrl, 'https://t2.trycloudflare.com')
   })
 })

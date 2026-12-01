@@ -16,6 +16,7 @@ import type { ReleaseFn, ReleaseOutcome } from './release-types.ts'
 import type { RunningProcess } from './spawn.ts'
 import { projectKey, requestKey, type RequestPhase, type RequestSettings, type StateStore, type TrackedRequest } from './state.ts'
 import type { SessionHandle, ToolServer } from './tools.ts'
+import { waitForTunnel } from './tunnel-ready.ts'
 import type { TunnelHandle, TunnelManager } from './tunnel.ts'
 import { branchFor, type WorktreeManager } from './worktree.ts'
 
@@ -96,6 +97,8 @@ export type OrchestratorDeps = {
   newSessionId?: () => string
   /** Worktree existence check used by recovery (default fs.existsSync). */
   pathExists?: (path: string) => boolean
+  /** fetch used to see whether a tunnel URL answers after it is published (default: global fetch). */
+  fetch?: typeof fetch
   /** Starts the activity heartbeat timer and returns its cancel function (default: unref'd setInterval, 20 s). Tests inject a fake. */
   activityTimer?: (fn: () => void, ms: number) => () => void
 }
@@ -122,6 +125,9 @@ type Live = {
   env?: Record<string, string>
   previewUrl?: string | null
   tornDown?: boolean
+  /** Cancels the wait for the current tunnel URL to answer. */
+  tunnelAbort?: AbortController
+  tunnelWaiting?: boolean
 }
 
 type Action = () => Promise<void>
@@ -184,7 +190,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   /** What the request is doing when no job is working on it: waiting for a person, a slot, or needing attention. */
   function rest(id: string): void {
     const req = state.get(id)
-    if (!req || stopping || req.phase === 'done') return
+    if (!req || stopping || req.phase === 'done' || lives.get(id)?.tunnelWaiting) return
     const e = cache.get(id)
     if (e && ended(e.status)) return
     switch (req.phase) {
@@ -327,16 +333,51 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     return cache.get(id)?.approved !== true
   }
 
+  /**
+   * cloudflared prints the URL before the tunnel has connected. The URL is published at once with status 'connecting'
+   * (so there is a link right away), then a background wait polls until the tunnel answers ('ready') or gives up after 90 s
+   * ('unreachable'). The wait is replaced by a newer URL (tunnel restart) and cancelled by stopProcesses (teardown, shutdown);
+   * a stale wait never sets a status on a newer URL.
+   */
   function onTunnelUrl(id: string, url: string): void {
     if (!state.get(id)) return
-    live(id).previewUrl = url
+    const l = live(id)
+    l.tunnelAbort?.abort()
+    const ac = new AbortController()
+    l.tunnelAbort = ac
+    l.tunnelWaiting = true
+    if (!turnBatch.has(id)) act(id, 'starting_preview', ACTIVITY_TEXT.startingPreview)
+    l.previewUrl = url
     patch(id, { previewUrl: url })
-    if (!canSetPreviewUrl(id)) {
-      logger.info(`${id}: tunnel URL ${url} not published (request is approved or releasing)`)
-      return
+    const current = () => l.tunnelAbort === ac && !ac.signal.aborted && !stopping && !!state.get(id)
+    const setStatus = async (status: 'connecting' | 'ready' | 'unreachable'): Promise<void> => {
+      const req = state.get(id)
+      if (!req || !canSetPreviewUrl(id)) return
+      await nc(req)
+        .setPreviewUrl(req.itemId, url, status)
+        .catch((e: unknown) => logger.error(`set_preview_url for ${id} failed: ${errMsg(e)}`))
     }
-    logger.info(`${id}: preview URL ${url}`)
-    track(nc(state.get(id)!).setPreviewUrl(state.get(id)!.itemId, url)).catch((e) => logger.error(`set_preview_url for ${id} failed: ${errMsg(e)}`))
+    track(
+      (async () => {
+        if (!canSetPreviewUrl(id)) logger.info(`${id}: tunnel URL ${url} not published (request is approved or releasing)`)
+        else logger.info(`${id}: preview URL ${url} (connecting)`)
+        await setStatus('connecting')
+        if (!current()) return
+        const r = await waitForTunnel({
+          url,
+          signal: ac.signal,
+          now,
+          ...(deps.fetch ? { fetch: deps.fetch } : {}),
+          ...(deps.sleep ? { sleep: deps.sleep } : {}),
+        }).catch(() => 'cancelled' as const)
+        if (l.tunnelAbort === ac) l.tunnelWaiting = false
+        if (r === 'cancelled' || !current()) return
+        l.tunnelAbort = undefined
+        if (r === 'timeout') logger.warn(`${id}: tunnel URL did not answer within 90s; marked not responding`)
+        await setStatus(r === 'ready' ? 'ready' : 'unreachable')
+        if (!running.has(id)) rest(id)
+      })().catch((e) => logger.error(`${id}: waiting for the tunnel failed: ${errMsg(e)}`)),
+    )
   }
 
   /** Stops tunnel and dev server (process groups). Never throws. */
@@ -344,6 +385,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const l = lives.get(id)
     if (!l) return
     const { tunnel, proc } = l
+    l.tunnelAbort?.abort()
+    l.tunnelAbort = undefined
+    l.tunnelWaiting = false
     l.tunnel = undefined
     l.proc = undefined
     try {

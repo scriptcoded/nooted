@@ -54,11 +54,15 @@ A member SHALL be able to change an approved item to any other status from the c
 - **THEN** the item shows no approval
 
 ### Requirement: Preview URL
-An item SHALL have an optional preview URL, set and cleared by agents with the `feedback.collaborate` scope. It SHALL be an `https` URL of at most 2048 characters. The console SHALL show it as a link that opens in a new tab without sending the referrer, together with its host.
+An item SHALL have an optional preview URL, set and cleared by agents with the `feedback.collaborate` scope. It SHALL be an `https` URL of at most 2048 characters. The console SHALL show it as a link that opens in a new tab without sending the referrer, together with its host. A preview MAY also have a status set by the agent that reports it: `connecting` (published but not answering yet), `ready` or `unreachable`; the console SHALL show it next to the link as "Connecting…", "Ready" or "Not responding". Changing only the status of an unchanged URL SHALL NOT change the request's activity time or withdraw an approval.
 
 #### Scenario: Agent sets a preview
 - **WHEN** an agent sets `https://abc.trycloudflare.com` as an item's preview URL
 - **THEN** the item page shows a link to it
+
+#### Scenario: Connecting
+- **WHEN** an agent sets a preview URL with status `connecting` and later `ready` for the same URL
+- **THEN** the item page shows the link with "Connecting…", then "Ready", without a reload, and an approval is not withdrawn by the second call
 
 #### Scenario: Unsafe URL
 - **WHEN** an agent sets a preview URL that is `javascript:`, `http:` or `data:`

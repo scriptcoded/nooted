@@ -6,7 +6,7 @@ Lets project members open a feedback item in the console and see what the change
 ## Requirements
 
 ### Requirement: Item detail page
-Each feedback item SHALL have a console page showing its original report (note, reporter, page URL, report time, device and viewport, release if any, and captures) pinned at the top as the Original request, then its status and the thread of comments, any of which may be a report with its own captures. Only project members SHALL be able to open it; for anyone else the page SHALL show a not-found state that reveals nothing about the item.
+Each feedback item SHALL have a console page showing its status, the reporter, page URL, report time, device and viewport and release (if any) of its original report, and the thread of comments (see `feedback-comments`), the first of which is the original request with its note and captures and any of the others may be a report with its own captures. Only project members SHALL be able to open it; for anyone else the page SHALL show a not-found state that reveals nothing about the item.
 
 #### Scenario: Member opens an item
 - **WHEN** a member opens a feedback item from the list

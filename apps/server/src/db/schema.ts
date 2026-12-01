@@ -76,6 +76,7 @@ export interface FeedbackItemsTable {
   created_at: number
   updated_at: Generated<number> // activity clock; the migration backfills it from created_at, ingest sets it explicitly
   preview_url: string | null
+  preview_status: string | null // migration 009: 'connecting' | 'ready' | 'unreachable'; null without a link or when unknown
   approved_by: string | null // user id; no FK so deleting a user does not touch the record
   approved_at: number | null
 }

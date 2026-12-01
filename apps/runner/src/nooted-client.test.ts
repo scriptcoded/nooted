@@ -90,13 +90,18 @@ describe('nooted client', () => {
     assert.deepEqual(await client.addComment('i1', 'hello', ['att1']), { commentId: 'c1' })
     assert.equal(await client.uploadAttachment('i1', new Uint8Array([1, 2, 3])), 'att1')
     await client.setPreviewUrl('i1', 'https://x.example')
+    await client.setPreviewUrl('i1', 'https://x.example', 'ready')
     await client.setPreviewUrl('i1', '')
     await client.setStatus('i1', 'in_progress')
     const byTool = Object.fromEntries(fake.calls.map((c) => [c.tool, c.args]))
     assert.deepEqual(byTool.add_comment, { itemId: 'i1', body: 'hello', attachmentIds: ['att1'] })
     assert.equal(byTool.upload_attachment!.data, Buffer.from([1, 2, 3]).toString('base64'))
     assert.deepEqual(byTool.set_feedback_status, { itemId: 'i1', status: 'in_progress' })
-    assert.equal(fake.calls.filter((c) => c.tool === 'set_preview_url').length, 2)
+    assert.equal(fake.calls.filter((c) => c.tool === 'set_preview_url').length, 3)
+    assert.deepEqual(
+      fake.calls.filter((c) => c.tool === 'set_preview_url').map((c) => c.args.status),
+      [undefined, 'ready', undefined],
+    )
   })
 
   it('getStatus reads status and approved from list_changes, scanning only from the last seen time', async () => {

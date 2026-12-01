@@ -7,6 +7,8 @@ import { NeedsLoginError } from './auth.ts'
 import type { FileAuthProvider } from './auth.ts'
 
 /** Statuses the runner may set (never `approved`; the server refuses it too). */
+/** Whether the tunnel behind a preview URL answers. */
+export type PreviewStatus = 'connecting' | 'ready' | 'unreachable'
 export type SettableStatus = 'new' | 'in_progress' | 'done' | 'dismissed'
 
 /** States the runner reports with set_agent_activity (the server enforces the same vocabulary). */
@@ -74,8 +76,8 @@ export type NootedClient = {
   getRequest(itemId: string): Promise<RequestRead>
   addComment(itemId: string, body: string, attachmentIds?: string[]): Promise<{ commentId: string }>
   uploadAttachment(itemId: string, bytes: Uint8Array): Promise<string>
-  /** Empty string clears the preview URL. */
-  setPreviewUrl(itemId: string, url: string): Promise<void>
+  /** Empty string clears the preview URL. `status` says whether the tunnel behind it answers (omitted: none). */
+  setPreviewUrl(itemId: string, url: string, status?: PreviewStatus): Promise<void>
   setStatus(itemId: string, status: SettableStatus): Promise<void>
   /** Report (or, with 'clear', remove) the agent's activity. Re-sending the same state is a heartbeat. */
   setAgentActivity(itemId: string, state: AgentActivityState | 'clear', detail?: string): Promise<void>
@@ -256,8 +258,8 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
       if (typeof id !== 'string') throw new Error('upload_attachment returned no attachment id')
       return id
     },
-    async setPreviewUrl(itemId, url) {
-      await call('set_preview_url', { itemId, url })
+    async setPreviewUrl(itemId, url, status) {
+      await call('set_preview_url', { itemId, url, ...(status ? { status } : {}) })
     },
     async setStatus(itemId, status) {
       await call('set_feedback_status', { itemId, status })

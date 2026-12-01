@@ -461,3 +461,146 @@ describe('login', () => {
     assert.equal(await main(['login', 'Nope', '--config', s.configFile], f.deps), 1)
   })
 })
+
+describe('doctor', () => {
+  type Answer = { status: number; headers?: Record<string, string>; body?: string } | 'down'
+  function seed(requests: Partial<TrackedRequest>[]) {
+    const s = setup()
+    const store = createStateStore(join(defaultPaths(s.env).stateDir, 'state.json'))
+    store.load()
+    for (const r of requests) store.put(request(r))
+    store.save()
+    return s
+  }
+  function doctorDeps(answers: Record<string, Answer>, opts: { running?: boolean | null; exists?: boolean; tail?: string[] | null } = {}) {
+    const probed: string[] = []
+    return {
+      probed,
+      doctor: {
+        fetch: (async (url: string) => {
+          probed.push(url)
+          const a = answers[url] ?? 'down'
+          if (a === 'down') throw new Error('connect ECONNREFUSED 127.0.0.1')
+          return new Response(a.body ?? 'x', { status: a.status, headers: a.headers ?? {} })
+        }) as unknown as typeof fetch,
+        runnerProcess: () => (opts.running === null ? null : { running: opts.running !== false, ...(opts.running !== false ? { pid: 4242 } : {}) }),
+        exists: () => opts.exists !== false,
+        tail: () => (opts.tail === undefined ? ['line a', 'line b'] : opts.tail),
+      },
+    }
+  }
+  const PREVIEW = 'https://x.trycloudflare.com'
+  const live = { itemId: 'abc12345', phase: 'review' as const, slot: 3, worktreePath: '/wt/abc', previewUrl: PREVIEW }
+  const run = async (s: ReturnType<typeof setup>, d: ReturnType<typeof doctorDeps>, ...args: string[]) => {
+    const f = fakes(s.env)
+    f.deps.doctor = d.doctor
+    const code = await main(['doctor', ...args, '--config', s.configFile], f.deps)
+    return { code, out: f.out, err: f.err }
+  }
+
+  it('prints PASS for everything and exits 0 when all is fine', async () => {
+    const s = seed([live])
+    const d = doctorDeps({ 'http://127.0.0.1:4903/': { status: 200 }, [PREVIEW]: { status: 200 } })
+    const r = await run(s, d)
+    assert.equal(r.code, 0)
+    const lines = r.out.trimEnd().split('\n')
+    assert.equal(lines[0], 'Request abc12345 (https://nooted.test, project p1, phase review)')
+    assert.equal(lines[1], 'PASS  runner process: a `nooted-runner run` process is running (pid 4242)')
+    assert.equal(lines[2], 'PASS  worktree: /wt/abc')
+    assert.equal(lines[3], 'PASS  dev server: http://127.0.0.1:4903/ answered HTTP 200')
+    assert.equal(lines[4], `PASS  preview URL: ${PREVIEW} answered HTTP 200`)
+    assert.equal(lines[5], 'Logs:')
+    const slug = originSlug(ORIGIN)
+    for (const n of ['runner.log', 'agent.log', 'preview.log', 'tunnel.log']) assert.ok(lines.some((l) => l.trim().startsWith(n) && l.includes(n)))
+    assert.ok(lines.some((l) => l.includes(`${slug}/abc12345/tunnel.log`)))
+    assert.doesNotMatch(r.out, /FAIL/)
+  })
+
+  it('dev server down: FAIL with the preview.log tail and path, exit 1', async () => {
+    const s = seed([live])
+    const r = await run(s, doctorDeps({ [PREVIEW]: { status: 200 } }))
+    assert.equal(r.code, 1)
+    assert.match(r.out, /^FAIL  dev server: http:\/\/127\.0\.0\.1:4903\/ did not answer \(connect ECONNREFUSED/m)
+    assert.match(r.out, /The dev server is the problem/)
+    assert.match(r.out, /Last lines of preview\.log \(.*preview\.log\):\n {2}line a\n {2}line b/)
+  })
+
+  it('tunnel not connected (530 and 1033): FAIL naming the tunnel, with the tunnel.log tail', async () => {
+    for (const a of [{ status: 530 }, { status: 404, body: 'error code: 1033' }] as Answer[]) {
+      const s = seed([live])
+      const r = await run(s, doctorDeps({ 'http://127.0.0.1:4903/': { status: 200 }, [PREVIEW]: a }))
+      assert.equal(r.code, 1)
+      assert.match(r.out, /^FAIL  preview URL: .*the tunnel is up but not connected yet/m)
+      assert.match(r.out, /the tunnel is the problem/)
+      assert.match(r.out, /Last lines of tunnel\.log/)
+      assert.match(r.out, /^PASS  dev server/m)
+    }
+  })
+
+  it('tunnel not reachable at all', async () => {
+    const s = seed([live])
+    const r = await run(s, doctorDeps({ 'http://127.0.0.1:4903/': { status: 200 } }))
+    assert.match(r.out, /^FAIL  preview URL: .*the tunnel is not reachable \(connect ECONNREFUSED/m)
+    assert.equal(r.code, 1)
+  })
+
+  it('FAILs a missing worktree and a stopped runner; SKIPs what is not applicable', async () => {
+    const s = seed([live])
+    const r = await run(s, doctorDeps({ 'http://127.0.0.1:4903/': { status: 200 }, [PREVIEW]: { status: 200 } }, { running: false, exists: false }))
+    assert.match(r.out, /^FAIL  runner process: no `nooted-runner run` process found/m)
+    assert.match(r.out, /^FAIL  worktree: \/wt\/abc does not exist/m)
+    assert.equal(r.code, 1)
+
+    const s2 = seed([{ itemId: 'q1', phase: 'discussion', slot: null, worktreePath: null, previewUrl: null }])
+    const r2 = await run(s2, doctorDeps({}, { running: null }))
+    assert.equal(r2.code, 0)
+    assert.match(r2.out, /^SKIP  runner process: cannot look for processes/m)
+    assert.match(r2.out, /^SKIP  dev server: no preview slot is assigned/m)
+    assert.match(r2.out, /^SKIP  preview URL: not set/m)
+  })
+
+  it('a review without a preview URL fails', async () => {
+    const s = seed([{ ...live, previewUrl: null }])
+    const r = await run(s, doctorDeps({ 'http://127.0.0.1:4903/': { status: 200 } }))
+    assert.match(r.out, /^FAIL  preview URL: not set yet; the runner publishes it as soon as the tunnel prints its address/m)
+  })
+
+  it('uses portBase from the config', async () => {
+    const s = setup({ portBase: 5000 })
+    const store = createStateStore(join(defaultPaths(s.env).stateDir, 'state.json'))
+    store.load()
+    store.put(request({ ...live }))
+    store.save()
+    const d = doctorDeps({ 'http://127.0.0.1:5003/': { status: 200 }, [PREVIEW]: { status: 200 } })
+    assert.equal((await run(s, d)).code, 0)
+  })
+
+  it('picks the only request, accepts a unique prefix, and rejects unknown or ambiguous ids with exit 2', async () => {
+    const s = seed([live, { ...live, itemId: 'abc99999' }, { ...live, itemId: 'zzz00001' }])
+    const d = doctorDeps({})
+    const none = await run(s, d)
+    assert.equal(none.code, 2)
+    assert.match(none.err, /Several requests are tracked; say which:\n {2}nooted-runner doctor abc12345/)
+    assert.equal((await run(s, d, 'nope')).code, 2)
+    const amb = await run(s, d, 'abc')
+    assert.equal(amb.code, 2)
+    assert.match(amb.err, /matches several requests \(abc12345, abc99999\)/)
+    const byPrefix = await run(s, doctorDeps({ 'http://127.0.0.1:4903/': { status: 200 }, [PREVIEW]: { status: 200 } }), 'zzz')
+    assert.match(byPrefix.out, /^Request zzz00001/)
+    const single = seed([live])
+    assert.match((await run(single, doctorDeps({}))).out, /^Request abc12345/)
+  })
+
+  it('no tracked request: says so and exits 1', async () => {
+    const s = seed([])
+    const r = await run(s, doctorDeps({}))
+    assert.equal(r.code, 1)
+    assert.match(r.out, /No tracked requests/)
+  })
+
+  it('is listed in the help text', async () => {
+    const f = fakes(setup().env)
+    await main(['--help'], f.deps)
+    assert.match(f.out, /doctor \[item-id\]/)
+  })
+})

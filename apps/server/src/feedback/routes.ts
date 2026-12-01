@@ -125,6 +125,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         reporter: item.reporter,
         updatedAt: item.updatedAt,
         previewUrl: item.previewUrl,
+        previewStatus: item.previewUrl ? item.previewStatus : null,
         approval,
         comments,
         activity,
@@ -152,6 +153,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
       if (item.status === 'done' || item.status === 'dismissed') return c.json({ error: 'request_finished' as const }, 409)
+      if (item.previewUrl && item.previewStatus === 'connecting') return c.json({ error: 'preview_connecting' as const }, 409)
       let preview: URL | null = null
       try {
         preview = item.previewUrl ? new URL(item.previewUrl) : null

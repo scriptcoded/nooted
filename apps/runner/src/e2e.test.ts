@@ -284,6 +284,7 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       release,
       logger,
       sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
+      fetch: async () => new Response('ok'),
       ...(opts.dryRun ? { dryRun: true } : {}),
       ...(opts.heartbeatMs
         ? {

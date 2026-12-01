@@ -23,7 +23,9 @@ export type FeedbackListItem = {
   reporter: { id: string; name: string; email: string }
 }
 
-export type FeedbackItemRecord = FeedbackListItem & { blobKey: string }
+export type PreviewStatus = 'connecting' | 'ready' | 'unreachable'
+
+export type FeedbackItemRecord = FeedbackListItem & { blobKey: string; previewStatus: PreviewStatus | null }
 
 export type CommentAuthor =
   | { kind: 'user'; userId: string; label: string }
@@ -475,11 +477,28 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
     },
 
     /** Agent mutation: sets or clears (null) the preview URL. Withdraws approval. Returns false when not in the project. */
-    async setPreviewUrl(projectId: string, itemId: string, previewUrl: string | null): Promise<boolean> {
+    async setPreviewUrl(projectId: string, itemId: string, previewUrl: string | null, status: PreviewStatus | null = null): Promise<boolean> {
       return db.transaction().execute(async (trx) => {
+        const cur = await trx
+          .selectFrom('feedback_items')
+          .select('preview_url')
+          .where('project_id', '=', projectId)
+          .where('id', '=', itemId)
+          .executeTakeFirst()
+        if (!cur) return false
+        // Same link, only the status differs: runner housekeeping. No activity, no approval withdrawal.
+        if (previewUrl !== null && cur.preview_url === previewUrl) {
+          await trx
+            .updateTable('feedback_items')
+            .set({ preview_status: status })
+            .where('project_id', '=', projectId)
+            .where('id', '=', itemId)
+            .execute()
+          return true
+        }
         const res = await trx
           .updateTable('feedback_items')
-          .set({ preview_url: previewUrl, updated_at: now() })
+          .set({ preview_url: previewUrl, preview_status: previewUrl === null ? null : status, updated_at: now() })
           .where('project_id', '=', projectId)
           .where('id', '=', itemId)
           .executeTakeFirst()
@@ -600,12 +619,12 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
       const r = await db
         .selectFrom('feedback_items')
         .innerJoin('users', 'users.id', 'feedback_items.reporter_id')
-        .select([...ITEM_COLUMNS, 'feedback_items.blob_key'])
+        .select([...ITEM_COLUMNS, 'feedback_items.blob_key', 'feedback_items.preview_status'])
         .where('feedback_items.project_id', '=', projectId)
         .where('feedback_items.id', '=', itemId)
         .executeTakeFirst()
       if (!r) return null
-      return { ...toListItem(r), blobKey: r.blob_key }
+      return { ...toListItem(r), blobKey: r.blob_key, previewStatus: (r.preview_status as PreviewStatus | null) ?? null }
     },
   }
 }

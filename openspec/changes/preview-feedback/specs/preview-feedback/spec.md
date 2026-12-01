@@ -36,6 +36,10 @@ Project members SHALL be able to get a preview link from a request page. The con
 - **WHEN** the request is Done or Dismissed
 - **THEN** no token is issued
 
+#### Scenario: Preview still connecting
+- **WHEN** the preview's status is `connecting`
+- **THEN** no token is issued and the answer says the preview is still connecting
+
 #### Scenario: Not a member
 - **WHEN** a non-member, or a client with an access token instead of a session, asks for a link
 - **THEN** the response is 404 or 401 and no token is issued
@@ -89,7 +93,7 @@ When the SDK was started by a preview link, it SHALL be on for that tab only and
 - **THEN** the report window says the link has expired and to open the preview again from Nooted
 
 ### Requirement: Preview link in the console
-The request page SHALL offer **Open preview and leave feedback** whenever the request has an https preview URL and is New, In progress or Approved. Pressing it SHALL open the preview in a new tab with a fresh token, without sending the Nooted page to the preview as its opener. A plain preview link without a token SHALL remain.
+The request page SHALL offer **Open preview and leave feedback** whenever the request has an https preview URL and is New, In progress or Approved. Pressing it SHALL open the preview in a new tab with a fresh token, without sending the Nooted page to the preview as its opener. While the preview's status is `connecting` the button SHALL be disabled with a note that the preview is still connecting. When the preview is ready and the button is offered, the page SHALL show the button without the plain preview link; the plain link (which does not carry a token) SHALL be shown, with a short reason, whenever the preview is not fully ready (connecting, not responding or unknown), the button is not offered, or issuing the token failed.
 
 #### Scenario: Open
 - **WHEN** a member presses the button
@@ -98,3 +102,7 @@ The request page SHALL offer **Open preview and leave feedback** whenever the re
 #### Scenario: Request finished
 - **WHEN** the request is Done or Dismissed
 - **THEN** the button is not offered
+
+#### Scenario: Still connecting
+- **WHEN** the preview shows "Connecting…"
+- **THEN** the button is disabled until the status is ready or not responding

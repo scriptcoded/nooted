@@ -85,7 +85,8 @@ export const feedbackItemQuery = (projectId: string, itemId: string) =>
     },
     retry: false,
     // Fast while the agent is active, slower otherwise so a new activity shows up unprompted.
-    refetchInterval: (query) => (hasFreshActivity(query.state.data?.activity) ? 3000 : 15000),
+    refetchInterval: (query) =>
+      hasFreshActivity(query.state.data?.activity) || query.state.data?.previewStatus === 'connecting' ? 3000 : 15000,
     refetchIntervalInBackground: false,
   })
 

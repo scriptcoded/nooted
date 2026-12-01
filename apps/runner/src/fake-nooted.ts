@@ -23,6 +23,8 @@ export type WorldItem = {
   status: string
   updatedAt: number
   previewUrl: string | null
+  /** Status last sent with the preview URL ('connecting' | 'ready' | 'unreachable'), null when none. */
+  previewStatus?: string | null
   comments: WorldComment[]
 }
 
@@ -239,13 +241,16 @@ export async function startFakeNooted(): Promise<FakeNooted> {
         w.attachments.push({ itemId: args.itemId, bytes: Buffer.from(args.data, 'base64').length })
         return text('Uploaded', { structuredContent: { attachmentId: `att${w.attachments.length}` } })
       })
-      mcp.registerTool('set_preview_url', { inputSchema: { itemId: z.string(), url: z.string() } }, async (args) => {
+      mcp.registerTool('set_preview_url', { inputSchema: { itemId: z.string(), url: z.string(), status: z.enum(['connecting', 'ready', 'unreachable']).optional() } }, async (args) => {
         rec('set_preview_url', args)
         const it = w.items.get(args.itemId)
         if (!it) return text('Not found.', { isError: true })
         if (args.url && !args.url.startsWith('https://')) return text('The preview URL must use https.', { isError: true })
+        const sameUrl = !!args.url && it.previewUrl === args.url
         it.previewUrl = args.url || null
-        if (it.status === 'approved') it.status = 'in_progress'
+        it.previewStatus = args.url ? (args.status ?? null) : null
+        // The same URL with a new status only updates the status; a new URL withdraws an approval.
+        if (!sameUrl && it.status === 'approved') it.status = 'in_progress'
         it.updatedAt = stamp()
         return text('ok')
       })
@@ -296,7 +301,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
       rec('upload_attachment', args)
       return text('Uploaded', { structuredContent: { attachmentId: 'att1' } })
     })
-    mcp.registerTool('set_preview_url', { inputSchema: { itemId: z.string(), url: z.string() } }, async (args) => {
+    mcp.registerTool('set_preview_url', { inputSchema: { itemId: z.string(), url: z.string(), status: z.enum(['connecting', 'ready', 'unreachable']).optional() } }, async (args) => {
       rec('set_preview_url', args)
       if (args.url && !args.url.startsWith('https://')) return text('The preview URL must use https.', { isError: true })
       return text('ok')

@@ -6,6 +6,8 @@ import * as gitOps from './git.ts'
 import { adoptLegacyAuth, authFileFor, login as defaultLogin, NeedsLoginError } from './auth.ts'
 import { defaultPaths, legacyOriginOf, loadConfig, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
+import { defaultDoctorDeps, runDoctor } from './doctor.ts'
+import type { DoctorDeps } from './doctor.ts'
 import { runInit } from './init.ts'
 import { NoUsableOriginError } from './orchestrator.ts'
 import { normalizeOrigin, sameOrigin } from './origin.ts'
@@ -21,6 +23,8 @@ Commands:
   login [origin-or-project]     Sign in to a Nooted origin (prints a URL to open; stores tokens owner-only)
   run [--dry-run]               Poll Nooted and work on change requests until stopped
   status                        Show tracked requests from the state file (no running process needed)
+  doctor [item-id]              Check why a request's preview shows nothing: runner, worktree, dev server, tunnel, logs
+                                (item id may be a unique prefix; optional when exactly one request is tracked)
   adopt <item-id> [--project <id>] [--origin <url>]
                                 Start tracking an older request; picked up by the running (or next) \`run\`
   init <project> [--origin <url>]
@@ -81,6 +85,8 @@ export type CliDeps = {
    */
   originForProject?(config: Config, idOrName: string): string | undefined | Promise<string | undefined>
   runInit: typeof runInit
+  /** Probes for `doctor` (fetch, runner process, files); default: real ones. Tests inject fakes. */
+  doctor?: DoctorDeps
   /** Registers a handler for SIGINT/SIGTERM and returns an unregister function. */
   onSignal(handler: () => void): () => void
 }
@@ -383,6 +389,39 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
         }
         deps.stdout(`origins: ${origins.map((o) => `${o} ${describe(o)}`).join('; ')}\n`)
         return 0
+      }
+
+      case 'doctor': {
+        if (args.positionals.length > 1) return usage('doctor takes at most one <item-id>')
+        let config: Config | null = null
+        try {
+          config = loadConfig(configPath)
+        } catch (e) {
+          if (args.config) throw e
+        }
+        const dirs = config ? resolveDirs(config, deps.env) : { ...defaultPaths(deps.env) }
+        const store = createStateStore(dirs.stateFile, Date.now, { ...(config && legacyOriginOf(config) ? { legacyOrigin: legacyOriginOf(config)! } : {}) })
+        store.load()
+        const requests = store.list()
+        if (requests.length === 0) {
+          deps.stdout(`No tracked requests (${dirs.stateFile}); nothing to check.\n`)
+          return 1
+        }
+        const want = args.positionals[0]
+        let chosen: (typeof requests)[number]
+        if (want === undefined) {
+          if (requests.length > 1) return usage(`Several requests are tracked; say which:\n${requests.map((r) => `  nooted-runner doctor ${r.itemId}`).join('\n')}`)
+          chosen = requests[0]!
+        } else {
+          const exact = requests.filter((r) => r.itemId === want)
+          const found = exact.length ? exact : requests.filter((r) => r.itemId.startsWith(want))
+          if (found.length === 0) return usage(`No tracked request matches ${want}.`)
+          if (found.length > 1) return usage(`${want} matches several requests (${found.map((r) => r.itemId).join(', ')}); give more of the id.`)
+          chosen = found[0]!
+        }
+        const report = await runDoctor({ request: chosen, portBase: config?.portBase ?? 4900, logDir: dirs.logDir }, deps.doctor ?? defaultDoctorDeps())
+        deps.stdout(report.lines.join('\n') + '\n')
+        return report.ok ? 0 : 1
       }
 
       case 'adopt': {

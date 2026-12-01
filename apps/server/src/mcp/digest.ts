@@ -36,6 +36,7 @@ export type DigestComment = {
 /** Collaboration state of the item; omitted for items that have none. */
 export type DigestCollab = {
   previewUrl: string | null
+  previewStatus?: 'connecting' | 'ready' | 'unreachable' | null
   approval: { by: string; at: number } | null
   comments: DigestComment[]
   /** Comments older than the ones given. */
@@ -215,7 +216,11 @@ export function buildDigest({ item, report, consoleUrl, collab }: DigestInput): 
   if (item.release) meta.push(`Release: ${item.release}`)
   if (meta.length > 0) out.push(meta.join(' · '))
   out.push(`Console: ${consoleUrl}`)
-  if (collab?.previewUrl) out.push(`Preview: ${singleLine(collab.previewUrl)}`)
+  if (collab?.previewUrl) {
+    const words = { connecting: 'connecting, not answering yet', ready: 'ready', unreachable: 'not responding' }
+    const st = collab.previewStatus ? ` (${words[collab.previewStatus]})` : ''
+    out.push(`Preview: ${singleLine(collab.previewUrl)}${st}`)
+  }
   if (collab?.approval) out.push(`Approved by ${singleLine(collab.approval.by)} on ${formatTimestamp(collab.approval.at)}`)
   out.push('', '## Note', ...fencedNote(item.note))
 

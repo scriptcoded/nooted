@@ -908,6 +908,42 @@ describe('/mcp', () => {
       await c.close()
     })
 
+    it('stores a preview status; a status-only change keeps updated_at and approval, a new URL does not', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const row = () => s.t.db.selectFrom('feedback_items').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+      const U = 'https://pr-1.preview.example/'
+      for (const st of ['connecting', 'ready', 'unreachable'] as const) {
+        assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: U, status: st })).isError)
+        assert.equal((await row()).preview_status, st)
+      }
+      assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: U })).isError)
+      assert.equal((await row()).preview_status, null)
+      assert.equal((await s.call(c, 'set_preview_url', { itemId: id, url: U, status: 'bogus' })).isError, true)
+      const { createFeedbackRepo } = await import('../feedback/repo.ts')
+      assert.equal(await createFeedbackRepo(s.t.db).approve('p1', id, s.userRow.id), 'ok')
+      const before = await row()
+      assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: U, status: 'ready' })).isError)
+      const after = await row()
+      assert.equal(after.preview_status, 'ready')
+      assert.equal(after.updated_at, before.updated_at)
+      assert.equal(after.status, 'approved')
+      assert.ok(after.approved_by)
+      assert.match((await s.call(c, 'get_feedback', { itemId: id })).text, /Preview: https:\/\/pr-1\.preview\.example\/ \(ready\)/)
+      // a new URL behaves as before
+      assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: 'https://pr-2.preview.example/', status: 'connecting' })).isError)
+      const moved = await row()
+      assert.equal(moved.status, 'in_progress')
+      assert.equal(moved.preview_status, 'connecting')
+      // clearing clears the status
+      assert.ok(!(await s.call(c, 'set_preview_url', { itemId: id, url: '', status: 'ready' })).isError)
+      const cleared = await row()
+      assert.equal(cleared.preview_url, null)
+      assert.equal(cleared.preview_status, null)
+      await c.close()
+    })
+
     it('reports, heartbeats and clears agent activity without touching the request', async () => {
       const s = await setup()
       const id = await s.upload('p1', [pointCapture], 'Mine [1]')

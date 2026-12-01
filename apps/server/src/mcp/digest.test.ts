@@ -324,6 +324,15 @@ describe('buildDigest', () => {
     })
     const withCollab = (collab: DigestCollab) => buildDigest({ item: item(), report: v2([]), consoleUrl: CONSOLE, collab })
 
+    it('words the preview status', () => {
+      const line = (previewStatus?: 'connecting' | 'ready' | 'unreachable' | null) =>
+        withCollab({ previewUrl: 'https://pr-1.preview.example', previewStatus, approval: null, comments: [], omitted: 0 })
+      expect(line('connecting')).toContain('Preview: https://pr-1.preview.example (connecting, not answering yet)')
+      expect(line('ready')).toContain('Preview: https://pr-1.preview.example (ready)')
+      expect(line('unreachable')).toContain('Preview: https://pr-1.preview.example (not responding)')
+      expect(line(null)).toContain('Preview: https://pr-1.preview.example\n')
+    })
+
     it('shows preview, approval and a thread framed as discussion', () => {
       const out = withCollab({
         previewUrl: 'https://pr-1.preview.example',

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Box, Button, Link, Paper, Skeleton, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Link, Paper, Skeleton, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
+import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import { api } from '../../../../../api.ts'
 import { ApiError, feedbackItemQuery, toApiError } from '../../../../../queries.ts'
@@ -12,8 +13,8 @@ import { StatusSelect } from '../../../../../components/StatusSelect.tsx'
 import { MuiRouterLink, NoteText } from '../../../../../components/NoteText.tsx'
 import { ActivityBanner } from '../../../../../components/ActivityBanner.tsx'
 import { isWorkingState } from '@nooted/shared/activity'
-import { CommentThread, captureKey, type ThreadComment } from '../../../../../components/CommentThread.tsx'
-import { CaptureCard, captureDomId } from '../../../../../components/CaptureCard.tsx'
+import { CommentThread, ORIGINAL_DOM_ID, captureKey, originalKey, type ThreadComment } from '../../../../../components/CommentThread.tsx'
+import { captureDomId } from '../../../../../components/CaptureCard.tsx'
 
 export const Route = createFileRoute('/_authed/projects/$projectId/feedback/$itemId')({
   component: FeedbackItemPage,
@@ -34,6 +35,13 @@ function FeedbackItemPage() {
     clearTimeout(timer.current)
     timer.current = setTimeout(() => setHighlighted(null), 1200)
   }, [])
+
+  const jumpToOriginal = useCallback(() => {
+    document.getElementById(ORIGINAL_DOM_ID)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    setHighlighted(originalKey(itemId))
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setHighlighted(null), 1200)
+  }, [itemId])
 
   const copy = useCallback((selector: string) => {
     void navigator.clipboard?.writeText(selector).then(() => setCopied(true), () => undefined)
@@ -66,10 +74,7 @@ function FeedbackItemPage() {
     const comments = data.comments as unknown as ThreadComment[]
     const original = comments.find((c) => c.id === itemId)
     const report = original?.kind === 'report' ? original.report : null
-    const captures = report?.captures ?? []
     const device = report?.device ?? null
-    const numbers = captures.map((c) => c.n)
-    const thread = comments.filter((c) => c.id !== itemId)
     body = (
       <Box
         sx={{
@@ -84,39 +89,14 @@ function FeedbackItemPage() {
       >
         <Stack spacing={3} sx={{ minWidth: 0 }}>
           <ActivityBanner activity={data.activity} />
-          <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
-            <Typography
-              data-testid="feedback-note"
-              sx={{ fontSize: '1.125rem', lineHeight: 1.65, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
-            >
-              <NoteText note={data.note} scope={itemId} onRef={jumpTo} available={numbers} />
-            </Typography>
-          </Paper>
-          {original?.reportUnavailable && (
-            <Alert severity="info">The captures and details of the original report are unavailable.</Alert>
+          {comments.length > 1 && (
+            <Box>
+              <Button size="small" startIcon={<ArrowDownwardIcon />} onClick={jumpToOriginal} data-testid="jump-to-original">
+                Jump to original request
+              </Button>
+            </Box>
           )}
-          {report?.legacy && (
-            <Alert severity="info">This report was sent by an older SDK and has no viewable captures.</Alert>
-          )}
-          {captures.length > 0 && (
-            <Stack spacing={2} component="section" aria-label="Captures">
-              <Typography variant="overline" color="text.secondary" sx={{ lineHeight: 1 }}>
-                {captures.length === 1 ? '1 capture' : `${captures.length} captures`}
-              </Typography>
-              {captures.map((c) => (
-                <CaptureCard
-                  key={c.n}
-                  projectId={projectId}
-                  itemId={itemId}
-                  commentId={itemId}
-                  capture={c}
-                  highlighted={highlighted === captureKey(itemId, c.n)}
-                  onCopy={copy}
-                />
-              ))}
-            </Stack>
-          )}
-          <CommentThread projectId={projectId} itemId={itemId} comments={thread} highlighted={highlighted} onJump={jumpTo} onCopy={copy} />
+          <CommentThread projectId={projectId} itemId={itemId} comments={comments} highlighted={highlighted} onJump={jumpTo} onCopy={copy} />
         </Stack>
         <Paper variant="outlined" component="aside" data-testid="feedback-meta" sx={{ p: 2.5, position: { md: 'sticky' }, top: { md: 16 }, order: { xs: -1, md: 0 } }}>
           <Stack spacing={2}>
@@ -134,12 +114,13 @@ function FeedbackItemPage() {
               </Typography>
             )}
             {data.previewUrl && (
-              <Field label="Preview">
-                <PreviewLink url={data.previewUrl} />
-              </Field>
-            )}
-            {data.previewUrl && isHttpsUrl(data.previewUrl) && ['new', 'in_progress', 'approved'].includes(data.status) && (
-              <OpenPreviewButton projectId={projectId} itemId={itemId} />
+              <PreviewArea
+                projectId={projectId}
+                itemId={itemId}
+                url={data.previewUrl}
+                status={data.previewStatus}
+                requestStatus={data.status}
+              />
             )}
             <Field label="Reporter">
               <Typography variant="body2">{data.reporter.name || data.reporter.email}</Typography>
@@ -310,6 +291,44 @@ function ApproveButton({ projectId, itemId, agentWorking }: { projectId: string;
   )
 }
 
+// The preview field: the feedback button when all is well, the plain link whenever something is not.
+function PreviewArea({
+  projectId,
+  itemId,
+  url,
+  status,
+  requestStatus,
+}: {
+  projectId: string
+  itemId: string
+  url: string
+  status: 'connecting' | 'ready' | 'unreachable' | null
+  requestStatus: string
+}) {
+  const [failed, setFailed] = useState(false)
+  const offered = isHttpsUrl(url) && ['new', 'in_progress', 'approved'].includes(requestStatus)
+  const showLink = !offered || status !== 'ready' || failed
+  let why: string | null = null
+  if (failed) why = 'The feedback link could not be created; this opens the preview without feedback.'
+  else if (offered && status === 'connecting') why = 'The preview is still connecting.'
+  else if (offered && status === 'unreachable') why = 'The preview is not responding.'
+  else if (offered && status !== 'ready') why = 'The preview address could not be checked.'
+  return (
+    <>
+      <Field label="Preview">
+        {showLink && <PreviewLink url={url} />}
+        <PreviewStatusLine status={status} />
+        {showLink && why && (
+          <Typography variant="caption" color="text.secondary" data-testid="preview-why">
+            {why}
+          </Typography>
+        )}
+      </Field>
+      {offered && <OpenPreviewButton projectId={projectId} itemId={itemId} connecting={status === 'connecting'} onFailedChange={setFailed} />}
+    </>
+  )
+}
+
 function isHttpsUrl(url: string): boolean {
   try {
     return new URL(url).protocol === 'https:'
@@ -321,10 +340,40 @@ function isHttpsUrl(url: string): boolean {
 const PREVIEW_ERRORS: Record<string, string> = {
   no_preview: 'This request has no https preview yet.',
   request_finished: 'This request is finished.',
+  preview_connecting: 'Waiting for the preview to connect.',
+}
+
+function PreviewStatusLine({ status }: { status: 'connecting' | 'ready' | 'unreachable' | null }) {
+  if (!status) return null
+  if (status === 'connecting') {
+    return (
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }} data-testid="preview-status">
+        <CircularProgress size={12} />
+        <Typography variant="caption" color="text.secondary">
+          Connecting… (the link works once the tunnel is up)
+        </Typography>
+      </Stack>
+    )
+  }
+  return (
+    <Typography variant="caption" color={status === 'ready' ? 'success.main' : 'warning.main'} data-testid="preview-status">
+      {status === 'ready' ? 'Ready' : 'Not responding'}
+    </Typography>
+  )
 }
 
 // Opens the preview signed in as the viewer, so reports sent there land on this request.
-function OpenPreviewButton({ projectId, itemId }: { projectId: string; itemId: string }) {
+function OpenPreviewButton({
+  projectId,
+  itemId,
+  connecting,
+  onFailedChange,
+}: {
+  projectId: string
+  itemId: string
+  connecting: boolean
+  onFailedChange: (failed: boolean) => void
+}) {
   const [error, setError] = useState<string | null>(null)
   const [fallback, setFallback] = useState<string | null>(null)
   const [expiresAt, setExpiresAt] = useState<number | null>(null)
@@ -335,6 +384,7 @@ function OpenPreviewButton({ projectId, itemId }: { projectId: string; itemId: s
       return res.json()
     },
     onSuccess: ({ url, expiresAt: exp }, w) => {
+      onFailedChange(false)
       setExpiresAt(exp)
       if (w) {
         w.opener = null
@@ -345,6 +395,7 @@ function OpenPreviewButton({ projectId, itemId }: { projectId: string; itemId: s
     },
     onError: (err, w) => {
       w?.close()
+      onFailedChange(true)
       setError(PREVIEW_ERRORS[err.message] ?? err.message)
     },
   })
@@ -357,11 +408,13 @@ function OpenPreviewButton({ projectId, itemId }: { projectId: string; itemId: s
   }
   return (
     <Box>
-      <Button variant="outlined" fullWidth disabled={open.isPending} onClick={click} startIcon={<OpenInNewIcon />} data-testid="open-preview-feedback-button">
+      <Button variant="outlined" fullWidth disabled={open.isPending || connecting} onClick={click} startIcon={<OpenInNewIcon />} data-testid="open-preview-feedback-button">
         Open preview and leave feedback
       </Button>
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-        Opens the preview signed in as you for 4 hours. Reports you send there are added to this request.
+        {connecting
+          ? 'Waiting for the preview to connect.'
+          : 'Opens the preview signed in as you for 4 hours. Reports you send there are added to this request.'}
       </Typography>
       {expiresAt != null && (
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>

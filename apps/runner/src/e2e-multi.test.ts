@@ -341,6 +341,7 @@ async function startMulti(opts: Options) {
       release,
       logger,
       sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
+      fetch: async () => new Response('ok'),
     })
     const abort = new AbortController()
     let runPromise: Promise<void> | null = null

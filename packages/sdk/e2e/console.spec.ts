@@ -30,8 +30,8 @@ test.afterAll(async () => {
   await admin?.close()
 })
 
-// Capture cards have comment-scoped ids (`capture-<commentId>-<n>`); the original request is pinned first,
-// so its capture n is the first match.
+// Capture cards have comment-scoped ids (`capture-<commentId>-<n>`); the first match in the thread
+// is the one these specs use (they have a single report per request).
 const card = (page: Page, n: number) => page.locator(`[id^="capture-"][id$="-${n}"]`).first()
 
 test('the report reached the server with three captures', async () => {

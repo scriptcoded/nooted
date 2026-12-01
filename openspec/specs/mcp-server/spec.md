@@ -186,7 +186,11 @@ An unknown capture number, an unknown comment, or a comment that is not a report
 - **THEN** the tool returns an error and nothing is stored
 
 ### Requirement: Preview tool
-`set_preview_url` SHALL take an item id and an https URL, or an empty value to clear it (see `feedback-approval`). It SHALL require the `feedback.collaborate` scope and follow the project scope.
+`set_preview_url` SHALL take an item id, an https URL (or an empty value to clear it) and optionally a status of `connecting`, `ready` or `unreachable` (see `feedback-approval`). Setting only a different status for the same URL SHALL leave the request's activity time and any approval alone. It SHALL require the `feedback.collaborate` scope and follow the project scope.
+
+#### Scenario: Status only
+- **WHEN** an agent sets the same URL again with status `ready`
+- **THEN** the status changes and nothing else about the request does
 
 #### Scenario: Set and clear
 - **WHEN** an agent sets a preview URL and later clears it

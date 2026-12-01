@@ -70,7 +70,7 @@ An attachment SHALL be served only to signed-in members of its item's project, w
 - **THEN** the response is 404
 
 ### Requirement: Thread display
-The console item page SHALL show the original request (the first comment) pinned at the top, then the thread with the composer for members at the top of it and the other comments under the composer, newest first, a report comment showing its note and its own captures. Agent and user comments SHALL be visually distinguished. Bodies SHALL be shown as plain text with `[imgN]` tokens rendered as the image.
+The console item page SHALL show the thread with the composer for members at the top of it and the comments under the composer, newest first, so the original request, being the first comment, is the last card and is labelled "Original request"; a report comment, the original included, shows its note and its own captures. When the thread has more than one comment, a link near the top SHALL scroll to the original request. Agent and user comments SHALL be visually distinguished. Bodies SHALL be shown as plain text with `[imgN]` tokens rendered as the image.
 
 #### Scenario: Plain text only
 - **WHEN** a comment body contains HTML or Markdown

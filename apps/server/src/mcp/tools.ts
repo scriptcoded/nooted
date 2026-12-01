@@ -250,7 +250,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         },
         report,
         consoleUrl: `${deps.config.publicUrl}/projects/${projectId}/feedback/${itemId}`,
-        collab: { previewUrl: item.previewUrl, approval: thread.approval, comments: thread.comments, omitted: thread.omitted },
+        collab: { previewUrl: item.previewUrl, previewStatus: item.previewStatus, approval: thread.approval, comments: thread.comments, omitted: thread.omitted },
       })
 
       // Stills come from the original report and from the newest later report comment that has captures.
@@ -511,14 +511,18 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
       title: 'Set the preview link',
       description:
         `Sets the https URL where people can try your change for a request, or clears it when url is an empty string (at most ${MAX_PREVIEW_URL} characters). ` +
-        'Changing it withdraws any approval of the request. Requires permission to collaborate.',
+        'Changing it withdraws any approval of the request; setting only the status of the same URL does not. Requires permission to collaborate.',
       inputSchema: {
         itemId: z.string().describe('Change request id from list_feedback.'),
         url: z.string().max(MAX_PREVIEW_URL).describe('An https URL, or an empty string to clear.'),
+        status: z
+          .enum(['connecting', 'ready', 'unreachable'])
+          .optional()
+          .describe('How the link is doing: connecting (published, not answering yet), ready, or unreachable (never answered). Omit when unknown.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ itemId, url }) => {
+    async ({ itemId, url, status }) => {
       if (!canCollaborate) return fail(NO_COLLABORATE)
       const projectId = await visibleItemProject(itemId)
       if (!projectId) return fail(NOT_FOUND)
@@ -533,7 +537,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         if (parsed.protocol !== 'https:') return fail('The preview URL must use https.')
         value = url
       }
-      if (!(await feedback.setPreviewUrl(projectId, itemId, value))) return fail(NOT_FOUND)
+      if (!(await feedback.setPreviewUrl(projectId, itemId, value, value ? (status ?? null) : null))) return fail(NOT_FOUND)
       return text(value ? `Preview URL of ${itemId} set.` : `Preview URL of ${itemId} cleared.`)
     },
   )

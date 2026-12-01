@@ -34,6 +34,10 @@ export interface ThreadReport {
 /** The `highlighted` key for a capture: capture numbers are per comment. */
 export const captureKey = (commentId: string, n: number) => `${commentId}:${n}`
 
+/** DOM id of the original request's card, and the `highlighted` key that outlines it. */
+export const ORIGINAL_DOM_ID = 'original-request'
+export const originalKey = (itemId: string) => `${itemId}:card`
+
 // A report comment: its note with `[n]` refs scoped to its own captures, page, release and capture cards.
 function ReportBody({
   projectId,
@@ -52,9 +56,10 @@ function ReportBody({
 }) {
   const report = comment.report
   const captures = report?.captures ?? []
+  const original = comment.id === itemId
   return (
     <Stack spacing={1.5}>
-      <Typography variant="body2" data-testid="report-note" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      <Typography variant="body2" data-testid={original ? 'feedback-note' : 'report-note'} sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         <NoteText note={comment.body} scope={comment.id} onRef={onJump} available={captures.map((c) => c.n)} />
       </Typography>
       {report && (
@@ -76,7 +81,12 @@ function ReportBody({
       )}
       {comment.reportUnavailable && (
         <Typography variant="body2" color="text.secondary">
-          The captures of this report are unavailable.
+          {original ? 'The captures and details of the original report are unavailable.' : 'The captures of this report are unavailable.'}
+        </Typography>
+      )}
+      {report?.legacy && (
+        <Typography variant="body2" color="text.secondary">
+          This report was sent by an older SDK and has no viewable captures.
         </Typography>
       )}
       {captures.map((c) => (
@@ -191,9 +201,11 @@ export function CommentThread({
       {/* The server sends oldest first; the thread shows newest first, under the composer. */}
       {[...comments].reverse().map((c) => {
         const agent = c.authorKind === 'agent'
+        const original = c.id === itemId
         return (
           <Paper
             key={c.id}
+            id={original ? ORIGINAL_DOM_ID : undefined}
             variant="outlined"
             data-testid="comment"
             data-author-kind={c.authorKind}
@@ -202,6 +214,10 @@ export function CommentThread({
               borderLeft: 4,
               borderLeftColor: agent ? 'secondary.main' : 'divider',
               bgcolor: agent ? 'action.hover' : undefined,
+              scrollMarginTop: 16,
+              transition: 'outline-color 200ms',
+              outline: '2px solid',
+              outlineColor: original && highlighted === originalKey(itemId) ? 'primary.main' : 'transparent',
             }}
           >
             <Stack direction="row" spacing={1} sx={{ alignItems: 'baseline', mb: 0.5, flexWrap: 'wrap' }}>
@@ -211,7 +227,7 @@ export function CommentThread({
               <Typography variant="caption" color="text.secondary">
                 {absoluteTime(c.createdAt)}
               </Typography>
-              {c.kind === 'report' && <Chip label="Report" size="small" variant="outlined" sx={{ height: 20, fontSize: '0.7rem' }} />}
+              {c.kind === 'report' && <Chip label={original ? 'Original request' : 'Report'} size="small" variant="outlined" sx={{ height: 20, fontSize: '0.7rem' }} />}
             </Stack>
             {c.kind === 'report' ? (
               <ReportBody projectId={projectId} itemId={itemId} comment={c} highlighted={highlighted} onJump={onJump} onCopy={onCopy} />

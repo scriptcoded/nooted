@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 8)
+    assert.equal(executed.length, 9)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 8)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 9)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -336,7 +336,9 @@ describe('migrations', () => {
     assert.deepEqual((await repo.listComments('f3')).map((c) => c.kind), ['report'])
 
     // Items are untouched.
-    assert.deepEqual(await db.selectFrom('feedback_items').selectAll().orderBy('id').execute(), itemsBefore)
+    // 009 adds a column, which is null on every existing row.
+    const itemsAfter = (await db.selectFrom('feedback_items').selectAll().orderBy('id').execute()).map(({ preview_status, ...rest }) => (assert.equal(preview_status, null), rest))
+    assert.deepEqual(itemsAfter, itemsBefore.map((r) => ({ ...r })))
 
     // Running the backfill again adds nothing.
     await BACKFILL_REPORT_COMMENTS.execute(db)
@@ -373,5 +375,17 @@ describe('migrations', () => {
     await assert.rejects(db.insertInto('upload_tokens').values({ id: 't3', hash: 'h3', ...base, item_id: 'nope' }).execute())
     await db.deleteFrom('feedback_items').where('id', '=', 'f1').execute()
     assert.deepEqual((await db.selectFrom('upload_tokens').select('id').execute()).map((r) => r.id), ['t1'])
+  })
+
+  it('009 adds a nullable preview_status to feedback_items', async () => {
+    await migrateToLatest(db)
+    const now = Date.now()
+    await db.insertInto('users').values({ id: 'u1', issuer: 'iss', subject: 'sub', email: 'a@example.com', email_verified: 1, name: 'A', created_at: now }).execute()
+    await db.insertInto('projects').values({ id: 'p1', name: 'Shop', public_key: 'pk_1', retention_days: null, created_at: now }).execute()
+    const base = { project_id: 'p1', reporter_id: 'u1', note: 'n', url: 'https://x', captured_at: now, release: null, blob_key: 'k', created_at: now }
+    await db.insertInto('feedback_items').values({ id: 'f1', client_report_id: 'c1', ...base }).execute()
+    await db.insertInto('feedback_items').values({ id: 'f2', client_report_id: 'c2', ...base, preview_status: 'ready' }).execute()
+    const rows = await db.selectFrom('feedback_items').select(['id', 'preview_status']).orderBy('id').execute()
+    assert.deepEqual(rows.map((r) => r.preview_status), [null, 'ready'])
   })
 })

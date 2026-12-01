@@ -652,6 +652,27 @@ describe('POST /:id/feedback/:itemId/preview-token', () => {
     assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
   })
 
+  it('409 preview_connecting while connecting; allowed when ready, unreachable or unset; detail shows previewStatus', async () => {
+    const s = await setup()
+    const id = await withPreview(s, PREVIEW)
+    const repo = createFeedbackRepo(s.t.db)
+    const detail = async () => ((await (await s.get(`/p1/feedback/${id}`)).json()) as { previewStatus: unknown }).previewStatus
+    assert.equal(await detail(), null)
+    await repo.setPreviewUrl('p1', id, PREVIEW, 'connecting')
+    assert.equal(await detail(), 'connecting')
+    const res = await mint(s, id)
+    assert.equal(res.status, 409)
+    assert.deepEqual(await res.json(), { error: 'preview_connecting' })
+    assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
+    for (const st of ['ready', 'unreachable'] as const) {
+      await repo.setPreviewUrl('p1', id, PREVIEW, st)
+      assert.equal(await detail(), st)
+      assert.equal((await mint(s, id)).status, 200)
+    }
+    await repo.setPreviewUrl('p1', id, null, 'ready')
+    assert.equal(await detail(), null)
+  })
+
   it('409 request_finished for a done or dismissed request', async () => {
     const s = await setup()
     const id = await withPreview(s, PREVIEW)

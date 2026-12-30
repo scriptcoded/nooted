@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 11)
+    assert.equal(executed.length, 12)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 11)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 12)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -390,6 +390,24 @@ describe('migrations', () => {
     await migrateToLatest(db)
     const rows = await db.selectFrom('feedback_comments').select(['id', 'body', 'answers']).where('id', '=', 'old').execute()
     assert.deepEqual(rows.map((r) => ({ ...r })), [{ id: 'old', body: 'Which?', answers: null }])
+  })
+
+  it('012 keeps existing activity rows, with no hold, and adds project_agent', async () => {
+    const before = new Migrator({
+      db,
+      provider: { getMigrations: async () => ({ '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006 }) },
+    })
+    await before.migrateToLatest()
+    await sql`INSERT INTO users (id, issuer, subject, email, email_verified, name, created_at) VALUES ('u1', 'iss', 'sub', 'a@example.com', 1, 'A', 1)`.execute(db)
+    await sql`INSERT INTO projects (id, name, public_key, retention_days, created_at) VALUES ('p1', 'Shop', 'pk_1', NULL, 1)`.execute(db)
+    await sql`INSERT INTO feedback_items (id, project_id, client_report_id, reporter_id, note, url, captured_at, release, blob_key, created_at) VALUES ('f1', 'p1', 'c1', 'u1', 'n', 'https://x', 1, NULL, 'k', 1)`.execute(db)
+    await sql`INSERT INTO agent_activity (item_id, state, detail, since, heartbeat_at) VALUES ('f1', 'testing', 'd', 5, 6)`.execute(db)
+    await migrateToLatest(db)
+    const rows = await db.selectFrom('agent_activity').selectAll().execute()
+    assert.deepEqual(rows.map((r) => ({ ...r })), [{ item_id: 'f1', state: 'testing', detail: 'd', since: 5, heartbeat_at: 6, hold_reason: null, hold_until: null, run_anyway_at: null }])
+    await db.insertInto('project_agent').values({ project_id: 'p1', five_hour_mark: 60, ahead_of_pace: 15, usage: null }).execute()
+    await db.deleteFrom('projects').where('id', '=', 'p1').execute()
+    assert.deepEqual(await db.selectFrom('project_agent').selectAll().execute(), [])
   })
 
   it('009 adds a nullable preview_status to feedback_items', async () => {

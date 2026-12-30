@@ -619,6 +619,71 @@ describe('agent activity in the console API', () => {
   })
 })
 
+describe('usage limits in the console API', () => {
+  const until = Date.now() + 3600_000
+  async function start() {
+    let clock = Date.now()
+    const s = await setup(() => clock)
+    const admin = await signIn(s.t, { email: 'admin@example.com', name: 'Root' })
+    const id = await s.upload(payload())
+    const send = (method: string, path: string, cookie: string, body?: unknown) =>
+      s.t.app.request(`/api/projects${path}`, {
+        method,
+        headers: { cookie, origin: 'http://localhost:5173', ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+    const repo = createActivityRepo(s.t.db, { now: () => clock })
+    const held = () => repo.report('p1', id, 'held', 'd', { reason: 'weekly', until })
+    return { ...s, admin, id, send, repo, held, advance: (ms: number) => (clock += ms) }
+  }
+
+  it('lets only an admin read and change the settings', async () => {
+    const s = await start()
+    assert.equal((await s.send('GET', '/p1/agent', s.member.cookie)).status, 403)
+    assert.equal((await s.send('PATCH', '/p1/agent', s.member.cookie, { fiveHourMark: 90 })).status, 403)
+    assert.equal((await s.send('GET', '/nope/agent', s.admin.cookie)).status, 404)
+    const read = async () => (await (await s.send('GET', '/p1/agent', s.admin.cookie)).json()) as unknown
+    assert.deepEqual(await read(), { settings: { fiveHourMark: 60, aheadOfPace: 15 }, usage: null })
+    for (const body of [{ fiveHourMark: 0 }, { fiveHourMark: 101 }, { fiveHourMark: 1.5 }, { aheadOfPace: -1 }, { aheadOfPace: 101 }]) {
+      assert.equal((await s.send('PATCH', '/p1/agent', s.admin.cookie, body)).status, 400, JSON.stringify(body))
+    }
+    assert.equal((await s.send('PATCH', '/p1/agent', s.admin.cookie, { aheadOfPace: 0 })).status, 200)
+    assert.equal((await s.send('PATCH', '/p1/agent', s.admin.cookie, { fiveHourMark: 100 })).status, 200)
+    assert.deepEqual(await read(), { settings: { fiveHourMark: 100, aheadOfPace: 0 }, usage: null })
+  })
+
+  it('returns the hold with the detail and the list, and runs it anyway for an admin only', async () => {
+    const s = await start()
+    const run = (cookie: string, item = s.id) => s.send('POST', `/p1/feedback/${item}/run-anyway`, cookie)
+    assert.equal((await run(s.admin.cookie)).status, 409)
+    await s.held()
+    const detail = async () => ((await (await s.get(`/p1/feedback/${s.id}`)).json()) as { activity: Record<string, unknown>; updatedAt: number })
+    const before = await detail()
+    assert.deepEqual([before.activity.holdReason, before.activity.holdUntil, before.activity.runAnyway], ['weekly', until, false])
+    const list = (await (await s.get('/p1/feedback')).json()) as { items: { activity: unknown }[] }
+    assert.deepEqual(list.items[0]!.activity, { state: 'held', stale: false, holdReason: 'weekly', holdUntil: until, runAnyway: false })
+
+    assert.equal((await run(s.member.cookie)).status, 403)
+    assert.equal((await detail()).activity.runAnyway, false)
+    assert.equal((await run(s.admin.cookie, 'nope')).status, 404)
+    assert.equal((await run(s.admin.cookie)).status, 204)
+    const after = await detail()
+    assert.equal(after.activity.runAnyway, true)
+    assert.equal(after.updatedAt, before.updatedAt)
+
+    // A new state uses the pass up.
+    await s.repo.report('p1', s.id, 'thinking')
+    assert.equal((await run(s.admin.cookie)).status, 409)
+    await s.held()
+    assert.equal((await detail()).activity.runAnyway, false)
+    s.advance(61_000)
+    assert.equal((await run(s.admin.cookie)).status, 409)
+    await s.held()
+    await s.t.db.updateTable('feedback_items').set({ status: 'done' }).where('id', '=', s.id).execute()
+    assert.equal((await run(s.admin.cookie)).status, 409)
+  })
+})
+
 describe('POST /:id/feedback/:itemId/preview-token', () => {
   const PREVIEW = 'https://abc.trycloudflare.com'
   const mint = (s: Awaited<ReturnType<typeof setup>>, itemId: string, cookie: string | null = s.member.cookie, headers: Record<string, string> = {}) =>

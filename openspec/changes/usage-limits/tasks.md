@@ -8,10 +8,10 @@
 
 ## 2. Server
 
-- [ ] 2.1 Migration (next free number): table `project_agent` and the three columns on `agent_activity`, in `migrate.ts` and `schema.ts`; verify in `migrate.test.ts` that existing activity rows survive
-- [ ] 2.2 `set_agent_activity` takes `held` with reason and time, and the list and detail return them; verify in `activity-repo.test.ts`, `mcp.test.ts` and `routes.test.ts`, including a missing reason and that the request's activity time is unchanged
-- [ ] 2.3 `sync_usage` and the README tool table; verify in `mcp.test.ts`: figures, unknown, no figures, passes returned, and refusal of a member, a missing scope and a hidden project
-- [ ] 2.4 Admin routes to read and change usage settings, and the Run anyway route; verify in `routes.test.ts`: 403 for members, 404 hidden project, 400 bad values, 409 not held or stale, and that a new activity state clears the pass
+- [x] 2.1 Migration (next free number): table `project_agent` and the three columns on `agent_activity`, in `migrate.ts` and `schema.ts`; verify in `migrate.test.ts` that existing activity rows survive
+- [x] 2.2 `set_agent_activity` takes `held` with reason and time, and the list and detail return them; verify in `activity-repo.test.ts`, `mcp.test.ts` and `routes.test.ts`, including a missing reason and that the request's activity time is unchanged
+- [x] 2.3 `sync_usage` and the README tool table; verify in `mcp.test.ts`: figures, unknown, no figures, passes returned, and refusal of a member, a missing scope and a hidden project
+- [x] 2.4 Admin routes to read and change usage settings, and the Run anyway route; verify in `routes.test.ts`: 403 for members, 404 hidden project, 400 bad values, 409 not held or stale, and that a new activity state clears the pass
 
 ## 3. Runner: reading usage
 

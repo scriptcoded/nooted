@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { ACTIVITY_DETAIL_MAX, ACTIVITY_STATES } from '@nooted/shared/activity'
+import { HOLD_REASONS } from '@nooted/shared/usage'
 import { AGENT_STATUSES, FEEDBACK_STATUSES, STATUS_LABELS, isFeedbackStatus } from '@nooted/shared/status'
 import type { FeedbackStatus } from '@nooted/shared/status'
 import { z } from 'zod'
@@ -12,6 +13,7 @@ import type { ReportCommentRecord } from '../feedback/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
 import type { LoadedReport, ReportStore } from '../feedback/report-store.ts'
 import type { BearerAuth } from '../oauth/bearer.ts'
+import { createAgentRepo } from '../projects/agent-repo.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { RenderError } from '../render/errors.ts'
 import type { CaptureRenderer, RenderContext } from '../render/renderer.ts'
@@ -32,6 +34,7 @@ const MAX_THREAD = 50
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 const MAX_COMMENT_ATTACHMENTS = 4
 const MAX_COMMENT_BODY = 4000
+const usageWindow = z.object({ percent: z.number().min(0).max(1000), resetsAt: z.number().int().positive() }).nullable()
 const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
 const suggestedAnswers = z
   .array(
@@ -87,6 +90,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
   const projects = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
   const activity = createActivityRepo(deps.db, { now: () => nowOf(deps) })
+  const agent = createAgentRepo(deps.db)
 
   // Visibility is evaluated on every call, so membership changes apply immediately.
   const canRead = auth.scopes.includes('feedback.read')
@@ -567,21 +571,55 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         'For the runner to report what it is doing on a request, so people watching it in the console see progress. ' +
         `State is one of ${ACTIVITY_STATES.join(', ')}, or "clear" to remove it. Detail is an optional plain-text line (at most ${ACTIVITY_DETAIL_MAX} characters, no markup). ` +
         'Report the same state again as a heartbeat; it counts as stale after 60 seconds without a report. ' +
+        `The state held says that the next step waits for a usage limit, and needs reason (${HOLD_REASONS.join(' or ')}) and until, the expected start. ` +
         'This does not change the request: no status, approval, comment or activity-feed change. Requires permission to collaborate.',
       inputSchema: {
         itemId: z.string().describe('Change request id from list_feedback.'),
         state: z.enum([...ACTIVITY_STATES, 'clear']).describe('What you are doing now, or "clear".'),
         detail: z.string().max(ACTIVITY_DETAIL_MAX).optional().describe('Optional plain-text detail.'),
+        reason: z.enum(HOLD_REASONS).optional().describe('With state held: the limit that holds the step.'),
+        until: z.number().int().positive().optional().describe('With state held: when the step is expected to start, in epoch milliseconds.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ itemId, state, detail }) => {
+    async ({ itemId, state, detail, reason, until }) => {
       if (!canCollaborate) return fail(NO_COLLABORATE)
       const projectId = await visibleItemProject(itemId)
       if (!projectId) return fail(NOT_FOUND)
-      const ok = state === 'clear' ? await activity.clear(projectId, itemId) : await activity.report(projectId, itemId, state, detail)
+      const hold = reason !== undefined && until !== undefined ? { reason, until } : undefined
+      if (state === 'held' && !hold) return fail('The state held needs a reason and a time (until).')
+      const ok = state === 'clear' ? await activity.clear(projectId, itemId) : await activity.report(projectId, itemId, state, detail, hold)
       if (!ok) return fail(NOT_FOUND)
       return text(state === 'clear' ? `Activity of ${itemId} cleared.` : `Activity of ${itemId} set to ${state}.`)
+    },
+  )
+
+  server.registerTool(
+    'sync_usage',
+    {
+      title: 'Report plan usage and fetch the limits',
+      description:
+        'For the runner: stores how much of its Claude plan is used (percent and reset time of each window, or unknown), and returns the usage limits of the project ' +
+        'and the requests an admin has let run despite them. Changes no request. Requires permission to collaborate and an instance admin.',
+      inputSchema: {
+        projectId: z.string().describe('Project id from list_projects.'),
+        usage: z
+          .union([z.literal('unknown'), z.object({ readAt: z.number().int().positive(), fiveHour: usageWindow, weekly: usageWindow })])
+          .optional()
+          .describe('The usage as last read, "unknown" when it has never been read, or left out to store nothing.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ projectId, usage }) => {
+      if (!canCollaborate) return fail(NO_COLLABORATE)
+      if (!(await visibleProject(projectId))) return fail(NOT_FOUND)
+      if (!auth.user.isAdmin) return fail('Only the agent of an instance admin can use the usage limits.')
+      if (usage !== undefined) await agent.setUsage(projectId, usage === 'unknown' ? null : usage)
+      const { settings } = await agent.get(projectId)
+      const runAnyway = await activity.passes(projectId)
+      return text(`5-hour mark ${settings.fiveHourMark}, ahead of pace ${settings.aheadOfPace}, run anyway: ${runAnyway.join(', ') || 'none'}.`, {
+        structuredContent: { settings, runAnyway },
+      })
     },
   )
 }

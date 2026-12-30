@@ -45,7 +45,36 @@ describe('activity repo', () => {
   it('sets an activity beginning now', async () => {
     t.tick(2000)
     assert.equal(await t.repo.report('p1', 'f1', 'implementing', 'Making the change'), true)
-    assert.deepEqual({ ...(await t.repo.get('f1')) }, { item_id: 'f1', state: 'implementing', detail: 'Making the change', since: 2000, heartbeat_at: 2000 })
+    assert.deepEqual({ ...(await t.repo.get('f1')) }, { item_id: 'f1', state: 'implementing', detail: 'Making the change', since: 2000, heartbeat_at: 2000, hold_reason: null, hold_until: null, run_anyway_at: null })
+  })
+
+  it('records a hold, keeps a pass while held and drops it with any other state', async () => {
+    t.tick(2000)
+    await t.repo.report('p1', 'f1', 'held', 'd', { reason: 'weekly', until: 9000 })
+    assert.equal(await t.repo.runAnyway('f1'), true)
+    t.tick(3000)
+    await t.repo.report('p1', 'f1', 'held', 'd', { reason: 'five_hour', until: 8000 })
+    const row = (await t.repo.get('f1'))!
+    assert.deepEqual([row.hold_reason, row.hold_until, row.run_anyway_at], ['five_hour', 8000, 2000])
+    assert.deepEqual(await t.repo.passes('p1'), ['f1'])
+    assert.deepEqual(await t.repo.passes('p2'), [])
+    assert.deepEqual(toView(row, 3000), { state: 'held', detail: 'd', since: 2000, heartbeatAt: 3000, stale: false, holdReason: 'five_hour', holdUntil: 8000, runAnyway: true })
+    await t.repo.report('p1', 'f1', 'thinking')
+    const after = (await t.repo.get('f1'))!
+    assert.deepEqual([after.hold_reason, after.hold_until, after.run_anyway_at], [null, null, null])
+    assert.equal(await t.repo.runAnyway('f1'), false)
+    await t.repo.report('p1', 'f1', 'held', 'd', { reason: 'weekly', until: 9000 })
+    assert.equal((await t.repo.get('f1'))!.run_anyway_at, null)
+  })
+
+  it('refuses a pass when the runner stopped reporting', async () => {
+    t.tick(2000)
+    await t.repo.report('p1', 'f1', 'held', 'd', { reason: 'weekly', until: 9000 })
+    t.tick(2000 + ACTIVITY_STALE_MS + 1)
+    assert.equal(await t.repo.runAnyway('f1'), false)
+    // A clock that stepped back a little does not make it stale.
+    t.tick(1500)
+    assert.equal(await t.repo.runAnyway('f1'), true)
   })
 
   it('keeps since on the same state, refreshing heartbeat and detail', async () => {
@@ -106,7 +135,7 @@ describe('activity repo', () => {
   })
 
   it('marks stale strictly after the threshold', () => {
-    const row = { item_id: 'f1', state: 'implementing', detail: null, since: 0, heartbeat_at: 10_000 }
+    const row = { item_id: 'f1', state: 'implementing', detail: null, since: 0, heartbeat_at: 10_000, hold_reason: null, hold_until: null, run_anyway_at: null }
     assert.equal(toView(row, 10_000 + ACTIVITY_STALE_MS).stale, false)
     assert.equal(toView(row, 10_000 + ACTIVITY_STALE_MS + 1).stale, true)
     assert.deepEqual(toView(row, 10_000), { state: 'implementing', detail: null, since: 0, heartbeatAt: 10_000, stale: false })

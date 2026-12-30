@@ -8,6 +8,8 @@ import { setup as oauthSetup } from '../oauth/test-utils.ts'
 import { RenderError } from '../render/errors.ts'
 import type { CaptureRenderer, RenderContext } from '../render/renderer.ts'
 import { ReportPayload } from '@nooted/shared'
+import { createActivityRepo } from '../feedback/activity-repo.ts'
+import { createAgentRepo } from '../projects/agent-repo.ts'
 import { createFeedbackRepo } from '../feedback/repo.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
 import { MCP_BODY_LIMIT } from './routes.ts'
@@ -181,13 +183,13 @@ describe('/mcp', () => {
     assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/i)
   })
 
-  it('lists the ten tools, none that approves or releases', async () => {
+  it('lists the eleven tools, none that approves or releases', async () => {
     const s = await setup()
     const { c } = await s.connectClient()
     const { tools } = await c.listTools()
     assert.deepEqual(
       tools.map((x) => x.name).sort(),
-      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_feedback', 'list_projects', 'set_agent_activity', 'set_feedback_status', 'set_preview_url', 'upload_attachment'],
+      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_feedback', 'list_projects', 'set_agent_activity', 'set_feedback_status', 'set_preview_url', 'sync_usage', 'upload_attachment'],
     )
     const status = tools.find((x) => x.name === 'set_feedback_status')!
     assert.ok(!/approved/i.test(status.description ?? ''))
@@ -997,6 +999,59 @@ describe('/mcp', () => {
       assert.deepEqual({ ...(await item()) }, before)
       assert.equal((await s.t.db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'comment').execute()).length, 0)
       await c.close()
+    })
+
+    it('takes a held state with its reason and time, and refuses it without them', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const row = () => s.t.db.selectFrom('agent_activity').selectAll().where('item_id', '=', id).executeTakeFirst()
+      const before = await s.t.db.selectFrom('feedback_items').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+      for (const extra of [{}, { reason: 'weekly' }, { until: 5 }, { reason: 'paused', until: 5 }]) {
+        assert.equal((await s.call(c, 'set_agent_activity', { itemId: id, state: 'held', ...extra })).isError, true)
+      }
+      assert.equal(await row(), undefined)
+      assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'held', reason: 'weekly', until: 1_800_000_000_000 })).isError)
+      assert.deepEqual([(await row())!.hold_reason, (await row())!.hold_until], ['weekly', 1_800_000_000_000])
+      assert.deepEqual(await s.t.db.selectFrom('feedback_items').selectAll().where('id', '=', id).executeTakeFirstOrThrow(), before)
+      await c.close()
+    })
+
+    it('sync_usage stores the figures and returns the settings and passes, for an admin only', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const usage = { readAt: 1_800_000_000_000, fiveHour: { percent: 72, resetsAt: 1_800_000_100_000 }, weekly: { percent: 34, resetsAt: 1_800_500_000_000 } }
+      const stored = async () => (await createAgentRepo(s.t.db).get('p1')).usage
+      const { c: member } = await s.connectClient(ALL)
+      assert.equal((await s.call(member, 'sync_usage', { projectId: 'p1', usage })).isError, true)
+      assert.equal(await stored(), null)
+      await member.close()
+
+      s.t.config.adminEmails = ['admin@example.com', 'user@example.com']
+      try {
+        const { c } = await s.connectClient(ALL)
+        const first = await s.call(c, 'sync_usage', { projectId: 'p1', usage })
+        assert.deepEqual(first.r.structuredContent, { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] })
+        assert.deepEqual(await stored(), usage)
+
+        await s.call(c, 'set_agent_activity', { itemId: id, state: 'held', reason: 'weekly', until: 1_800_000_000_000 })
+        assert.equal(await createActivityRepo(s.t.db).runAnyway(id), true)
+        await createAgentRepo(s.t.db).setSettings('p1', { fiveHourMark: 80 })
+        // Without figures nothing is stored over the last ones.
+        const second = await s.call(c, 'sync_usage', { projectId: 'p1' })
+        assert.deepEqual(second.r.structuredContent, { settings: { fiveHourMark: 80, aheadOfPace: 15 }, runAnyway: [id] })
+        assert.deepEqual(await stored(), usage)
+
+        assert.ok(!(await s.call(c, 'sync_usage', { projectId: 'p1', usage: 'unknown' })).isError)
+        assert.equal(await stored(), null)
+        assert.equal((await s.call(c, 'sync_usage', { projectId: 'nope' })).isError, true)
+        await c.close()
+        const { c: readOnly } = await s.connectClient('feedback.read feedback.write')
+        assert.equal((await s.call(readOnly, 'sync_usage', { projectId: 'p1' })).isError, true)
+        await readOnly.close()
+      } finally {
+        s.t.config.adminEmails = ['admin@example.com']
+      }
     })
 
     it('rejects unknown states and over-long details, leaving the activity unchanged', async () => {

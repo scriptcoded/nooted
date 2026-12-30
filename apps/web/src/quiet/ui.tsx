@@ -94,7 +94,7 @@ export function Button({
 export const menuPopup = 'nt z-10 box-border rounded-menu border border-solid border-border bg-card p-1.5 shadow-[0_12px_32px_rgb(0_0_0/0.28)] outline-none'
 export const menuItem = 'flex min-h-control w-full cursor-pointer select-none items-center gap-2.5 rounded-option px-3 py-1.5 outline-none data-highlighted:bg-accent data-disabled:cursor-not-allowed data-disabled:text-muted-foreground'
 
-/** A main button with one more choice behind a caret. */
+/** A main button with one more choice behind a caret. Not modal, so a click in the box around it focuses the field at once. */
 export function SplitButton({
   children,
   onClick,
@@ -118,7 +118,7 @@ export function SplitButton({
       >
         {children}
       </button>
-      <Menu.Root>
+      <Menu.Root modal={false}>
         <Menu.Trigger aria-label={moreLabel} disabled={disabled} className="flex min-h-control w-control shrink-0 items-center justify-center rounded-button rounded-l-mark bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-60">
           <Icon name="chevron" />
         </Menu.Trigger>

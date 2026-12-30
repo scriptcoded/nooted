@@ -150,6 +150,32 @@ test('a click anywhere in the box focuses the field, but not on its buttons or w
   await page.getByRole('button', { name: 'More choices' }).click()
   await expect(page.getByTestId('approve-regardless')).toBeVisible()
   await expect(field).not.toBeFocused()
+
+  // With the menu open, one click in the box closes it and focuses the field; Escape goes back to the menu's button.
+  const at = (await box.boundingBox())!
+  for (const [x, y] of [[80, 25], [at.width / 2, at.height - 25]] as const) {
+    await page.mouse.click(at.x + x, at.y + y)
+    await expect(page.getByTestId('approve-regardless')).toBeHidden()
+    await page.waitForTimeout(300) // the menu may still move the focus after it closed
+    await expect(field).toBeFocused()
+    await page.keyboard.type('a')
+    await expect(field).toHaveValue(/a$/)
+    await page.getByRole('button', { name: 'More choices' }).click()
+    await expect(page.getByTestId('approve-regardless')).toBeVisible()
+  }
+  await page.mouse.click(at.x + 80, (await field.boundingBox())!.y + 10) // the field itself
+  await page.waitForTimeout(300)
+  await expect(field).toBeFocused()
+  await page.getByRole('button', { name: 'More choices' }).click()
+  await expect(page.getByTestId('approve-regardless')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'More choices' })).toBeFocused()
+  await page.getByTestId('status-select').click()
+  await expect(page.getByTestId('status-option-new')).toBeVisible()
+  await page.mouse.click(at.x + at.width - 5, at.y + at.height / 2)
+  await expect(page.getByTestId('status-option-new')).toBeHidden()
+  await page.waitForTimeout(300)
+  await expect(field).toBeFocused()
   await page.close()
 })
 

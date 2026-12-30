@@ -74,7 +74,7 @@ export type NootedClient = {
     opts: { since: number; after?: string; limit?: number; shouldStop?: (entries: ChangeEntry[]) => boolean },
   ): Promise<ChangesPage>
   getRequest(itemId: string): Promise<RequestRead>
-  addComment(itemId: string, body: string, attachmentIds?: string[]): Promise<{ commentId: string }>
+  addComment(itemId: string, body: string, attachmentIds?: string[], answers?: string[]): Promise<{ commentId: string }>
   uploadAttachment(itemId: string, bytes: Uint8Array): Promise<string>
   /** Empty string clears the preview URL. `status` says whether the tunnel behind it answers (omitted: none). */
   setPreviewUrl(itemId: string, url: string, status?: PreviewStatus): Promise<void>
@@ -246,8 +246,8 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
       const first = r.content.find((b) => b.type === 'text')
       return { content: r.content, digest: first && first.type === 'text' ? first.text : '' }
     },
-    async addComment(itemId, body, attachmentIds) {
-      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}) })
+    async addComment(itemId, body, attachmentIds, answers) {
+      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(answers?.length ? { answers } : {}) })
       const id = structured('add_comment', r).commentId
       if (typeof id !== 'string') throw new Error('add_comment returned no comment id')
       return { commentId: id }

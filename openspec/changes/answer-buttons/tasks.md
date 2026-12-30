@@ -10,8 +10,8 @@
 
 ## 2. Runner
 
-- [ ] 2.1 `comment` tool and `NootedClient.addComment` pass `answers` on, and leave the field out when there are none; the fake Nooted accepts and records it; verify in `tools.test.ts` and `nooted-client.test.ts`, including a rejected list and a comment with both screenshots and answers
-- [ ] 2.2 One line in the system prompt's rules on when and how to offer answers; verify with a test that triage, discussion and implementing prompts contain it
+- [x] 2.1 `comment` tool and `NootedClient.addComment` pass `answers` on, and leave the field out when there are none; the fake Nooted accepts and records it; verify in `tools.test.ts` and `nooted-client.test.ts`, including a rejected list and a comment with both screenshots and answers
+- [x] 2.2 One line in the system prompt's rules on when and how to offer answers; verify with a test that triage, discussion and implementing prompts contain it
 
 ## 3. Request page
 

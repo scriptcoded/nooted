@@ -86,6 +86,15 @@ describe('nooted client', () => {
     assert.equal(r.content[1]!.type === 'image' && r.content[1]!.mimeType, 'image/png')
   })
 
+  it('sends a comment’s answers, and leaves the field out when there are none', async () => {
+    await client.addComment('i1', 'Which?', undefined, ['A', 'B'])
+    await client.addComment('i1', 'hello', [], [])
+    assert.deepEqual(
+      fake.calls.filter((c) => c.tool === 'add_comment').map((c) => c.args),
+      [{ itemId: 'i1', body: 'Which?', answers: ['A', 'B'] }, { itemId: 'i1', body: 'hello' }],
+    )
+  })
+
   it('comments, uploads, sets preview and status', async () => {
     assert.deepEqual(await client.addComment('i1', 'hello', ['att1']), { commentId: 'c1' })
     assert.equal(await client.uploadAttachment('i1', new Uint8Array([1, 2, 3])), 'att1')

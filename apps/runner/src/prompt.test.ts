@@ -12,6 +12,12 @@ describe('systemPrompt', () => {
     assert.ok(s.includes('/wt/abc') && s.includes('NOOTED_PORT: 4905') && s.includes('https://x.trycloudflare.com'))
     assert.ok(s.includes('read-only'))
   })
+  it('tells every request turn when and how to offer answers', () => {
+    for (const phase of ['triage', 'discussion', 'implementing'] as const) {
+      const s = systemPrompt({ ...base, phase })
+      for (const k of ['few likely answers', '`answers`', 'recommend first', 'whole reply']) assert.ok(s.includes(k), `${phase}: ${k}`)
+    }
+  })
   it('omits the guidance section when null and marks unknown facts', () => {
     const s = systemPrompt({ ...base, phase: 'discussion', guidance: null, port: null, previewUrl: null })
     assert.ok(!s.includes('BEGIN NOOTED.md'))

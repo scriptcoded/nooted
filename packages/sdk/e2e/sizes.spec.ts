@@ -109,6 +109,26 @@ test.describe('console', () => {
     })
   }
 
+  test('four long answers wrap on a phone', async ({ browser }) => {
+    const long = ['Move the deck aside and make the top card of the pile bigger', 'Keep the overlap, but put the discard pile in front of decks', 'Do both, and also show the card count right below the pile o', 'x'.repeat(60)]
+    expect(long.map((a) => a.length)).toEqual([60, 60, 60, 60])
+    const id = seedRequest(ids.projectId, { note: PILE, said: [{ by: 'agent', text: 'What should I do about the pile?', ago: 5 * MIN, answers: long }], activity: { state: 'waiting' } })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      const context = await browser.newContext({ storageState: STORAGE_STATE, baseURL: NOOTED_URL, viewport: { width: 390, height: 844 }, colorScheme, ...touch })
+      const page = await context.newPage()
+      await page.goto(`${NOOTED_URL}/projects/${ids.projectId}/feedback/${id}`)
+      const group = page.getByRole('group', { name: 'Answers to the agent' })
+      await group.getByRole('button').nth(1).click()
+      await shot(page, `answers-long-touch-${colorScheme}`)
+      for (const button of await group.getByRole('button').all()) {
+        expect(await height(button)).toBeGreaterThanOrEqual(44)
+        expect(await button.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+      await context.close()
+    }
+  })
+
   test('the other pages: projects, settings, agents', async ({ browser }) => {
     for (const [name, options, control] of [['mouse', { viewport: { width: 1280, height: 900 } }, 36], ['touch', { viewport: { width: 390, height: 844 }, ...touch }, 44]] as const) {
       const context = await browser.newContext({ storageState: STORAGE_STATE, baseURL: NOOTED_URL, ...options })

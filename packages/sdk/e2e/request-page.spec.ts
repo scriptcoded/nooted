@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { NOOTED_URL, STORAGE_STATE } from './env.ts'
-import { discussion, MIN, PILE, round1, round2, seedRequest, started, withDb, type Seed } from './request-seeds.ts'
+import { addSaid, discussion, MIN, PILE, round1, round2, seedRequest, started, withDb, type Said, type Seed } from './request-seeds.ts'
 
 // The request page in every situation. SHOTS=<dir> also saves a picture of each.
 
@@ -86,6 +86,158 @@ test('an answer can be sent without starting the work', async () => {
   await expect(page.getByTestId('request-section')).toContainText('What would you do?')
   expect(row(id).status).toBe('new')
   await page.close()
+})
+
+const WHERE = 'Should I move the deck aside, or keep the overlap and put the discard pile in front? I would move the deck.'
+const asked: Said = { by: 'agent', text: WHERE, ago: 5 * MIN, answers: ['Move the deck', 'Pile in front'] }
+const reviewed: Said = { by: 'agent', text: 'Moved the deck. Should the card count move too? I would leave it where it is, since it covers nothing at any width I tried.', ago: 5 * MIN, answers: ['Leave the count', 'Move it below the pile', 'Hide it on phones'] }
+const answers = (page: Page) => page.getByRole('group', { name: 'Answers to the agent' })
+const answer = (page: Page, name: string) => answers(page).getByRole('button', { name, exact: true })
+const field = (page: Page) => page.getByTestId('comment-input')
+const review: Seed = { note: PILE, status: 'in_progress', history: [started], said: [...discussion, reviewed], activity: { state: 'waiting' }, preview: 'ready' }
+
+test('answers are offered with a question, a review and by an agent that reports nothing', async () => {
+  for (const [name, s, heading] of [
+    ['answers-question', { note: PILE, said: [asked], activity: { state: 'waiting' } }, 'Your turn: answer the agent'],
+    ['answers-review', review, 'Your turn: try round 1'],
+    ['answers-start', { note: PILE, said: [asked] }, 'Your turn: start the work'],
+    ['answers-idle', { note: PILE, status: 'in_progress', said: [asked] }, 'In progress'],
+  ] as const) {
+    const id = seed(s)
+    const page = await open(id, name)
+    await expect(title(page)).toHaveText(heading)
+    await expect(page.getByTestId('status-box')).toContainText(s.said.at(-1)!.text)
+    await expect(answers(page).getByRole('button')).toHaveText(s.said.at(-1)!.answers!)
+    for (const button of await answers(page).getByRole('button').all()) await expect(button).toHaveAttribute('aria-pressed', 'false')
+    await expect(field(page)).toBeVisible()
+    await page.close()
+  }
+})
+
+test('no answers while the agent works, when the runner is silent, on needing attention, or after a reply', async () => {
+  const running: Seed = { note: PILE, status: 'in_progress', history: [started], said: [asked] }
+  for (const s of [
+    { ...running, activity: { state: 'implementing' } },
+    { ...running, activity: { state: 'waiting', seenAgo: 3 * MIN } },
+    { ...running, activity: { state: 'needs_attention', detail: 'The preview did not start' } },
+    { ...running, activity: { state: 'waiting' }, said: [asked, { by: 'Josef', text: 'Move it', ago: MIN }] },
+    { ...running, activity: { state: 'waiting' }, said: [asked, { by: 'agent', text: 'Never mind, I moved it.', ago: MIN }] },
+  ] satisfies Seed[]) {
+    const page = await open(seed(s))
+    await expect(field(page)).toBeVisible()
+    await expect(answers(page)).toHaveCount(0)
+    await page.close()
+  }
+})
+
+test('pressing selects or clears and sends nothing, also from the keyboard', async () => {
+  const id = seed({ note: PILE, said: [asked], activity: { state: 'waiting' } })
+  const page = await open(id)
+  const [move, pile] = [answer(page, 'Move the deck'), answer(page, 'Pile in front')]
+  await move.click()
+  await expect(move).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('Start work sends the selected answer, and the agent begins.')).toBeVisible()
+  await shoot(page, 'answers-selected')
+  await pile.click()
+  await expect(move).toHaveAttribute('aria-pressed', 'false')
+  await expect(pile).toHaveAttribute('aria-pressed', 'true')
+  await pile.click()
+  await expect(pile).toHaveAttribute('aria-pressed', 'false')
+
+  await field(page).focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(pile).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(pile).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Enter')
+  await expect(move).toHaveAttribute('aria-pressed', 'true')
+  await expect(pile).toHaveAttribute('aria-pressed', 'false')
+  await expect(move).toBeFocused()
+  expect(bodies(id)).toEqual([PILE, WHERE])
+  expect(row(id).status).toBe('new')
+  await page.close()
+})
+
+test('Start work sends the selected answer and starts', async () => {
+  const id = seed({ note: PILE, said: [asked], activity: { state: 'waiting' } })
+  const page = await open(id)
+  await answer(page, 'Move the deck').click()
+  await page.getByTestId('start-work-button').click()
+  await expect(page.getByTestId('status-select')).toContainText('In progress')
+  expect(bodies(id)).toEqual([PILE, WHERE, 'Move the deck'])
+  await expect(page.getByTestId('request-section')).toContainText('Move the deck')
+  await expect(answers(page)).toHaveCount(0)
+  await page.close()
+})
+
+test('the selected answer can be sent without starting, with what is written after it', async () => {
+  const id = seed({ note: PILE, said: [asked], activity: { state: 'waiting' } })
+  const page = await open(id)
+  await answer(page, 'Move the deck').click()
+  await field(page).fill('Also bigger cards')
+  await expect(page.getByText('Start work sends the selected answer and your text, and the agent begins.')).toBeVisible()
+  await shoot(page, 'answers-selected-and-text')
+  await page.getByRole('button', { name: 'More ways to send' }).click()
+  await page.getByTestId('send-only').click()
+  await expect(field(page)).toHaveValue('')
+  await expect(answers(page)).toHaveCount(0)
+  expect(bodies(id).slice(2)).toEqual(['Move the deck\n\nAlso bigger cards'])
+  expect(row(id).status).toBe('new')
+  await page.close()
+})
+
+test('in a review the answer alone can be sent, with Comment or Ctrl+Enter, and approves nothing', async () => {
+  for (const send of ['button', 'keys']) {
+    const id = seed({ ...review, said: [{ ...reviewed, answers: ['Approve and merge', 'Not yet'] }] })
+    const page = await open(id)
+    await expect(page.getByTestId('comment-submit')).toHaveAttribute('aria-disabled', 'true')
+    await answer(page, 'Approve and merge').click()
+    if (send === 'button') await page.getByTestId('comment-submit').click()
+    else await field(page).press('Control+Enter')
+    await expect(answers(page)).toHaveCount(0)
+    await expect(page.getByTestId('thread')).toContainText('Approve and merge')
+    expect(bodies(id).slice(2)).toEqual(['Approve and merge'])
+    expect(row(id).status).toBe('in_progress')
+    await expect(page.getByTestId('approve-button')).toBeEnabled()
+    await page.close()
+  }
+})
+
+test('when sending fails, the selection and the text are kept', async () => {
+  const id = seed(review)
+  const page = await open(id)
+  await page.route('**/comments', (r) => r.abort())
+  await answer(page, 'Leave the count').click()
+  await field(page).fill('for now')
+  await page.getByTestId('comment-submit').click()
+  await expect(page.getByTestId('status-box').getByRole('alert')).toBeVisible()
+  await expect(answer(page, 'Leave the count')).toHaveAttribute('aria-pressed', 'true')
+  await expect(field(page)).toHaveValue('for now')
+  await shoot(page, 'answers-failed')
+  await page.close()
+})
+
+test('a selection is dropped when the question is replaced or somebody else replies', async () => {
+  for (const next of [
+    { by: 'agent', text: 'Another thing: how big?', ago: 0, answers: ['Move the deck', 'Bigger'] },
+    { by: 'Josef', text: 'Move it, please', ago: 0 },
+  ] satisfies Said[]) {
+    const id = seed(review)
+    const page = await open(id)
+    await answer(page, 'Leave the count').click()
+    await field(page).fill('and more')
+    addSaid(id, next)
+    if (next.answers) {
+      // Even an answer with the same words is not selected in the new question.
+      await expect(answers(page).getByRole('button')).toHaveText(next.answers, { timeout: 15_000 })
+      for (const button of await answers(page).getByRole('button').all()) await expect(button).toHaveAttribute('aria-pressed', 'false')
+    } else await expect(answers(page)).toHaveCount(0, { timeout: 15_000 })
+    await page.getByTestId('comment-submit').click()
+    await expect(field(page)).toHaveValue('')
+    expect(bodies(id).at(-1)).toBe('and more')
+    await page.close()
+  }
 })
 
 test('working: Approve says why it can’t be pressed, and nothing asks for a person', async () => {

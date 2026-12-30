@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { readProject } from './helpers.ts'
 
 export const MIN = 60_000
-export type Said = { by: 'Josef' | 'Malcolm' | 'agent'; text: string; ago: number; report?: boolean }
+export type Said = { by: 'Josef' | 'Malcolm' | 'agent'; text: string; ago: number; report?: boolean; answers?: string[] }
 export interface Seed {
   note: string
   status?: string
@@ -37,6 +37,20 @@ function setActivity(db: DatabaseSync, id: string, a: NonNullable<Seed['activity
   )
 }
 
+const COMMENT = `INSERT INTO feedback_comments (id, item_id, author_kind, author_user_id, author_label, body, created_at, kind, report_blob_key, capture_count, page_url, captured_at, release, client_report_id, answers)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?, ?)`
+
+function say(db: DatabaseSync, itemId: string, userId: string, c: Said): void {
+  const agent = c.by === 'agent'
+  const at = Date.now() - c.ago
+  db.prepare(COMMENT).run(randomUUID(), itemId, agent ? 'agent' : 'user', userId, agent ? 'Claude Code' : c.by, c.text, at, c.report ? 'report' : 'comment', c.report ? 'https://preview.example.com/play' : null, c.report ? at : null, c.report ? randomUUID() : null, c.answers ? JSON.stringify(c.answers) : null)
+}
+
+/** A comment that arrives while the page is open. */
+export function addSaid(itemId: string, c: Said): void {
+  withDb((db) => say(db, itemId, (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id, c))
+}
+
 /** Writes a request straight to the e2e server's database, because only a running agent could produce most of these states. */
 export function seedRequest(projectId: string, s: Seed): string {
   return withDb((db) => {
@@ -44,19 +58,12 @@ export function seedRequest(projectId: string, s: Seed): string {
     const id = randomUUID()
     const now = Date.now()
     const created = now - (s.ago ?? 60 * MIN)
-    const comment = db.prepare(
-      `INSERT INTO feedback_comments (id, item_id, author_kind, author_user_id, author_label, body, created_at, kind, report_blob_key, capture_count, page_url, captured_at, release, client_report_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?)`,
-    )
     db.prepare(
       `INSERT INTO feedback_items (id, project_id, client_report_id, reporter_id, note, url, captured_at, status, release, blob_key, capture_count, created_at, updated_at, preview_url, preview_status)
        VALUES (?, ?, ?, ?, ?, 'https://bung.example.com/play', ?, ?, 'v1.4', 'none', 0, ?, ?, ?, ?)`,
     ).run(id, projectId, randomUUID(), userId, s.note, created, s.status ?? 'new', created, now - (s.said?.at(-1)?.ago ?? 60 * MIN), s.preview ? 'https://preview.example.com/' : null, s.preview ?? null)
-    comment.run(id, id, 'user', userId, 'Josef', s.note, created, 'report', 'https://bung.example.com/play', created, randomUUID())
-    for (const c of s.said ?? []) {
-      const agent = c.by === 'agent'
-      comment.run(randomUUID(), id, agent ? 'agent' : 'user', userId, agent ? 'Claude Code' : c.by, c.text, now - c.ago, c.report ? 'report' : 'comment', c.report ? 'https://preview.example.com/play' : null, c.report ? now - c.ago : null, c.report ? randomUUID() : null)
-    }
+    db.prepare(COMMENT).run(id, id, 'user', userId, 'Josef', s.note, created, 'report', 'https://bung.example.com/play', created, randomUUID(), null)
+    for (const c of s.said ?? []) say(db, id, userId, c)
     for (const h of s.history ?? []) {
       db.prepare('INSERT INTO status_events (item_id, from_status, to_status, actor_kind, actor_label, no_preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, h.from, h.to, h.kind ?? 'user', h.by, h.noPreview ? 1 : 0, now - h.ago)
     }

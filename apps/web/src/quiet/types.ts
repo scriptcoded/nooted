@@ -33,6 +33,8 @@ export interface Comment {
   body: string
   createdAt: number
   attachments: { id: string; n: number; contentType: string }[]
+  /** The answers an agent suggests with its comment. */
+  answers: string[] | null
   kind?: string
   report?: Report | null
   reportUnavailable?: boolean

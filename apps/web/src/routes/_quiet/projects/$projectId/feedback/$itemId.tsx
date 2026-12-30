@@ -77,6 +77,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
         view={view}
         round={round}
         agentSaid={last?.authorKind === 'agent' ? last.body.replace(/\s*\[img\d+\]/g, '').trim() : null}
+        answers={last?.authorKind === 'agent' && last.answers ? { commentId: last.id, list: last.answers } : null}
         canOpenPreview={openable}
       />
       <Thread projectId={projectId} itemId={itemId} thread={thread} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />

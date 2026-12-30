@@ -15,9 +15,9 @@
 
 ## 3. Request page
 
-- [ ] 3.1 `answers` on the page's comment type, passed to `StatusBox` only from an agent's latest comment; the box shows the question and buttons for `question`, `review`, `start` and `idle`; verify in `request-page.spec.ts` for those four, and that they are absent while working, silent, needing attention, and after a reply
-- [ ] 3.2 Pressing selects or clears; Comment, Ctrl+Enter, Start work and "Send but don't start work" send the answer with the field's text; the hint under the box says what Start work sends; verify every scenario of "An answer is selected, then sent" in `request-page.spec.ts`
-- [ ] 3.3 Group name, selected state, keyboard use, wrapping and sizes; verify in `request-page.spec.ts` and `sizes.spec.ts` with four 60-character answers at 390 px on touch, and look at the pictures from `SHOTS=<dir>` in light and dark
+- [x] 3.1 `answers` on the page's comment type, passed to `StatusBox` only from an agent's latest comment; the box shows the question and buttons for `question`, `review`, `start` and `idle`; verify in `request-page.spec.ts` for those four, and that they are absent while working, silent, needing attention, and after a reply
+- [x] 3.2 Pressing selects or clears; Comment, Ctrl+Enter, Start work and "Send but don't start work" send the answer with the field's text; the hint under the box says what Start work sends; verify every scenario of "An answer is selected, then sent" in `request-page.spec.ts`
+- [x] 3.3 Group name, selected state, keyboard use, wrapping and sizes; verify in `request-page.spec.ts` and `sizes.spec.ts` with four 60-character answers at 390 px on touch, and look at the pictures from `SHOTS=<dir>` in light and dark
 
 ## 4. Together
 

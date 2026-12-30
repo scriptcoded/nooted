@@ -10,7 +10,7 @@ export function StatusMenu({ projectId, itemId, status }: { projectId: string; i
   return (
     <>
       <Menu.Root>
-        <Menu.Trigger disabled={busy} data-testid="status-select" className="relative flex items-center gap-1 rounded-mark after:absolute after:-inset-x-2 after:-inset-y-2.5 hover:text-foreground">
+        <Menu.Trigger disabled={busy} data-testid="status-select" className="relative flex items-center gap-1 rounded-mark after:absolute after:-inset-x-2 after:-inset-y-[11px] hover:text-foreground">
           <span className="sr-only">Status: </span>
           {label}
           <Icon name="chevron" size={14} />

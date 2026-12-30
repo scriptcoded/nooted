@@ -1,90 +1,15 @@
-import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { NOOTED_URL, STORAGE_STATE } from './env.ts'
-import { readProject } from './helpers.ts'
+import { discussion, MIN, PILE, round1, round2, seedRequest, started, withDb, type Seed } from './request-seeds.ts'
 
-// The request page in every situation. Requests are written straight to the e2e server's database, because only a
-// running agent could produce most of these states. SHOTS=<dir> also saves a picture of each.
+// The request page in every situation. SHOTS=<dir> also saves a picture of each.
 
 test.describe.configure({ mode: 'serial' })
 
-const MIN = 60_000
 let projectId = ''
 let context: BrowserContext
-let userId = ''
-
-type Said = { by: 'Josef' | 'Malcolm' | 'agent'; text: string; ago: number; report?: boolean }
-interface Seed {
-  note: string
-  status?: string
-  said?: Said[]
-  history?: { from: string; to: string; by: string; kind?: 'user' | 'agent'; ago: number; noPreview?: boolean }[]
-  activity?: { state: string; detail?: string; ago?: number; seenAgo?: number }
-  preview?: 'ready' | 'connecting' | 'unreachable'
-  ago?: number
-}
-
-function withDb<T>(fn: (db: DatabaseSync) => T): T {
-  const db = new DatabaseSync(join(readProject().dataDir, 'nooted.db'))
-  try {
-    db.exec('PRAGMA busy_timeout = 5000')
-    return fn(db)
-  } finally {
-    db.close()
-  }
-}
-
-function setActivity(db: DatabaseSync, id: string, a: NonNullable<Seed['activity']>): void {
-  const now = Date.now()
-  db.prepare('INSERT OR REPLACE INTO agent_activity (item_id, state, detail, since, heartbeat_at) VALUES (?, ?, ?, ?, ?)').run(
-    id,
-    a.state,
-    a.detail ?? null,
-    now - (a.ago ?? 0),
-    // In the future, so that it doesn't become stale while the test looks at it.
-    a.seenAgo === undefined ? now + 10 * MIN : now - a.seenAgo,
-  )
-}
-
-function seed(s: Seed): string {
-  return withDb((db) => {
-    const id = randomUUID()
-    const now = Date.now()
-    const created = now - (s.ago ?? 60 * MIN)
-    const comment = db.prepare(
-      `INSERT INTO feedback_comments (id, item_id, author_kind, author_user_id, author_label, body, created_at, kind, report_blob_key, capture_count, page_url, captured_at, release, client_report_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?)`,
-    )
-    db.prepare(
-      `INSERT INTO feedback_items (id, project_id, client_report_id, reporter_id, note, url, captured_at, status, release, blob_key, capture_count, created_at, updated_at, preview_url, preview_status)
-       VALUES (?, ?, ?, ?, ?, 'https://bung.example.com/play', ?, ?, 'v1.4', 'none', 0, ?, ?, ?, ?)`,
-    ).run(id, projectId, randomUUID(), userId, s.note, created, s.status ?? 'new', created, now - (s.said?.at(-1)?.ago ?? 60 * MIN), s.preview ? 'https://preview.example.com/' : null, s.preview ?? null)
-    comment.run(id, id, 'user', userId, 'Josef', s.note, created, 'report', 'https://bung.example.com/play', created, randomUUID())
-    for (const c of s.said ?? []) {
-      const agent = c.by === 'agent'
-      comment.run(randomUUID(), id, agent ? 'agent' : 'user', userId, agent ? 'Claude Code' : c.by, c.text, now - c.ago, c.report ? 'report' : 'comment', c.report ? 'https://preview.example.com/play' : null, c.report ? now - c.ago : null, c.report ? randomUUID() : null)
-    }
-    for (const h of s.history ?? []) {
-      db.prepare('INSERT INTO status_events (item_id, from_status, to_status, actor_kind, actor_label, no_preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, h.from, h.to, h.kind ?? 'user', h.by, h.noPreview ? 1 : 0, now - h.ago)
-    }
-    if (s.activity) setActivity(db, id, s.activity)
-    return id
-  })
-}
-
-const PILE = 'Make the discard pile easier to see on small phones. I keep snapping the wrong card because the top one is half hidden.'
-const started = { from: 'new', to: 'in_progress', by: 'Malcolm', ago: 50 * MIN }
-const discussion: Said[] = [
-  { by: 'agent', text: 'On narrow screens the deck lies on top of the discard pile. Should I move the deck aside, or keep the overlap and put the discard pile in front?', ago: 55 * MIN },
-  { by: 'Malcolm', text: 'Move the deck. And make the top card bigger if there’s room.', ago: 51 * MIN },
-]
-const round1: Said[] = [{ by: 'agent', text: 'Moved the deck, made the top card larger. Round 1 is on the preview.', ago: 40 * MIN }]
-const round2: Said[] = [
-  { by: 'Josef', text: 'Much better! But now the card count covers the corner of the card', ago: 30 * MIN, report: true },
-  { by: 'agent', text: 'The count now sits below the pile, so nothing covers the card. I checked it at 320, 360 and 390 px wide.', ago: 20 * MIN },
-]
+const seed = (s: Seed) => seedRequest(projectId, s)
 
 const url = (id: string) => `${NOOTED_URL}/projects/${projectId}/feedback/${id}`
 const title = (page: Page) => page.getByTestId('status-title')
@@ -117,7 +42,6 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext({ storageState: STORAGE_STATE, baseURL: NOOTED_URL, viewport: { width: 1280, height: 900 } })
   const created = await context.request.post(`${NOOTED_URL}/api/projects`, { data: { name: 'bung' } })
   projectId = ((await created.json()) as { id: string }).id
-  userId = withDb((db) => (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id)
   seed({ note: 'Play a sound when it’s your turn', said: [{ by: 'agent', text: 'Which sound?', ago: 120 * MIN }], activity: { state: 'waiting' } })
   seed({ note: 'Show who snapped first', status: 'in_progress', history: [started], activity: { state: 'implementing' }, said: [{ by: 'Malcolm', text: 'Go', ago: 4 * MIN }] })
   seed({ note: 'Put an ace on standby', status: 'done', said: [{ by: 'agent', text: 'Released', ago: 1500 * MIN }] })
@@ -306,7 +230,6 @@ test('on a phone the list is behind a button that says how many need you, and no
   await page.goto(url(id))
   await expect(title(page)).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
-  for (const b of await page.getByTestId('status-box').getByRole('button').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44)
   await page.close()
 })
 

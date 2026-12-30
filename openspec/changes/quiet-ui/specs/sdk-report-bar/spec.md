@@ -38,3 +38,10 @@ Recording SHALL show the elapsed time, and never a countdown.
 #### Scenario: Recording
 - **WHEN** a recording has run for 13 seconds
 - **THEN** the bar says "Recording 0:13" with Cancel and Stop
+
+### Requirement: Bar sizes follow the pointer
+With a mouse the bar SHALL be 420 by 49 px, or 50 by 352 px on a side. With a coarse pointer it SHALL be 56 px high with buttons of at least 44 px, except the one action inside the bar (40 px). Docking and dragging SHALL use the bar's real size.
+
+#### Scenario: Corners
+- **WHEN** the user drags the bar towards any corner
+- **THEN** it reaches that corner without a gap

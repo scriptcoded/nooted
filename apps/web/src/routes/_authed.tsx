@@ -1,7 +1,7 @@
-import { createFileRoute, Outlet, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Outlet, useMatchRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { AppBar, Box, Button, Chip, Container, Divider, ListItemIcon, Menu, MenuItem, Toolbar, Typography } from '@mui/material'
+import { AppBar, Box, Button, Chip, Divider, ListItemIcon, Menu, MenuItem, Toolbar, Typography } from '@mui/material'
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined'
 import LogoutIcon from '@mui/icons-material/Logout'
@@ -23,6 +23,8 @@ function AuthedLayout() {
   const me = useQuery(meQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  // The request table has too many columns for the width of the other pages.
+  const isTable = Boolean(useMatchRoute()({ to: '/projects/$projectId' }))
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
 
   return (
@@ -72,9 +74,20 @@ function AuthedLayout() {
           )}
         </Toolbar>
       </AppBar>
-      <Container sx={{ py: 3 }}>
+      <Box
+        component="main"
+        sx={{
+          boxSizing: 'border-box',
+          maxWidth: isTable ? 1200 : 760,
+          mx: 'auto',
+          px: 'clamp(16px, 4vw, 40px)',
+          pt: '44px',
+          pb: 9,
+          '@media (max-width: 760px)': { pt: 2 },
+        }}
+      >
         <Outlet />
-      </Container>
+      </Box>
     </>
   )
 }

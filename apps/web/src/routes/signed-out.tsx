@@ -29,7 +29,7 @@ function SignedOutPage() {
       <Typography variant="h5" component="div" sx={{ fontWeight: 700, letterSpacing: '-0.02em', mb: 3 }}>
         nooted
       </Typography>
-      <Paper variant="outlined" sx={{ width: '100%', maxWidth: 440, p: { xs: 3, sm: 4 }, borderRadius: 3 }}>
+      <Paper variant="outlined" sx={{ width: '100%', maxWidth: 440, p: '22px', borderRadius: 3 }}>
         <Typography variant="h6" component="h1" gutterBottom>
           You're signed out
         </Typography>

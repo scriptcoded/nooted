@@ -205,7 +205,7 @@ export function CapturePlayer({ capture, events, failed, large, zoomed = true, o
     >
       <div ref={host} className={cx('pointer-events-none absolute inset-0', !layout && 'invisible')} />
       {hasError && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground" data-testid="capture-placeholder">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-small text-muted-foreground" data-testid="capture-placeholder">
           <AlertSign size={large ? 24 : 18} />
           This capture couldn’t be loaded
         </div>
@@ -230,7 +230,7 @@ export function CapturePlayer({ capture, events, failed, large, zoomed = true, o
         </div>
       )}
       {!large && capture.demo && layout && (
-        <span data-testid="capture-duration" className="absolute right-2 bottom-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[13px] font-medium text-white tabular-nums">
+        <span data-testid="capture-duration" className="absolute right-2 bottom-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-small font-medium text-white tabular-nums">
           <Icon name="play" size={12} />
           {formatClock(capture.durationMs)}
         </span>

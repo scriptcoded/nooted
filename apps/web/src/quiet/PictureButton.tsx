@@ -14,12 +14,12 @@ export function PictureButton({ projectId, itemId, picture, onOpen }: { projectI
       data-testid="capture-open"
       data-picture={pictureKey(picture)}
       aria-label={picture.kind === 'capture' ? `Open ${authorLabel}’s capture ${picture.capture.n} in large view` : `Open image ${picture.attachment.n} from ${authorLabel} in large view`}
-      className="relative h-[180px] w-[220px] shrink-0 cursor-zoom-in overflow-hidden rounded-option border border-solid border-border hover:border-muted-foreground max-[420px]:w-full"
+      className="relative h-36 w-44 shrink-0 cursor-zoom-in overflow-hidden rounded-option border border-solid border-border hover:border-muted-foreground max-[420px]:w-full"
     >
       {picture.kind === 'capture' ? (
         <>
           <Thumb projectId={projectId} itemId={itemId} picture={picture} />
-          <span aria-hidden="true" className="absolute top-2 left-2 rounded-full bg-black/70 px-2 py-0.5 text-[13px] font-medium text-white">
+          <span aria-hidden="true" className="absolute top-2 left-2 rounded-full bg-black/70 px-2 py-0.5 text-small font-medium text-white">
             {picture.capture.n}
           </span>
         </>

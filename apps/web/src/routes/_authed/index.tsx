@@ -64,7 +64,7 @@ function ProjectsPage() {
             </TableHead>
             <TableBody>
               {projects.data.map((project) => (
-                <TableRow key={project.id} hover>
+                <TableRow key={project.id} hover sx={{ height: 56 }}>
                   <TableCell>
                     <Link to="/projects/$projectId" params={{ projectId: project.id }}>
                       {project.name}

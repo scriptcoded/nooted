@@ -14,25 +14,33 @@ import { formatClock } from './capture-info.ts'
 import { Drawer } from './Drawer.tsx'
 import { GripIcon, Icon, StateIcon } from './icons.tsx'
 import { hasDraft, look, lookName } from './look.ts'
-import { dragTo, isNarrow, isSide, loadPlace, nudge, savePlace, shown, SIDE_LENGTH, type Kind, type Place, type View } from './place.ts'
+import { dragTo, isNarrow, isSide, loadPlace, nudge, savePlace, shown, type Kind, type Place, type View } from './place.ts'
 import { useAppState } from './state-hook.ts'
 
 const DRAG_THRESHOLD = 5
 const GLIDE_MS = 180
 
-const readView = (): View => ({ w: document.documentElement.clientWidth || window.innerWidth, h: window.innerHeight })
+/** The page's size, and the bar's lengths from its styles, which depend on the pointer. */
+function readView(host: Element): View {
+  const styles = getComputedStyle(host)
+  const length = (name: string) => parseFloat(styles.getPropertyValue(`--nt-bar-${name}`)) || 0
+  return { w: document.documentElement.clientWidth || window.innerWidth, h: window.innerHeight, bar: length('width'), side: length('side'), mode: length('mode') }
+}
 
-/** The size of the page, and whether it is online; follows both. */
-function useSurroundings(): { view: View; online: boolean } {
+/** The size of the page, the kind of pointer, and whether it is online; follows them all. */
+function useSurroundings(host: Element): { view: View; online: boolean } {
   const [, changed] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
     const events = ['resize', 'online', 'offline']
     for (const name of events) window.addEventListener(name, changed)
+    const touch = matchMedia('(pointer: coarse)')
+    touch.addEventListener('change', changed)
     return () => {
+      touch.removeEventListener('change', changed)
       for (const name of events) window.removeEventListener(name, changed)
     }
   }, [])
-  return { view: readView(), online: navigator.onLine !== false }
+  return { view: readView(host), online: navigator.onLine !== false }
 }
 
 /** Nothing in particular has focus, or it is on something of ours that just went away. */
@@ -42,9 +50,9 @@ function focusIsLost(dock: HTMLElement): boolean {
   return !active || active === document.body || (active === root.host && !root.activeElement)
 }
 
-export function Dock({ shakeThreshold }: { shakeThreshold: () => number | undefined }) {
+export function Dock({ host, shakeThreshold }: { host: Element; shakeThreshold: () => number | undefined }) {
   const state = useAppState()
-  const { view, online } = useSurroundings()
+  const { view, online } = useSurroundings(host)
   const [place, setPlace] = useState<Place>(loadPlace)
   const [lifted, setLifted] = useState(false)
   const [size, setSize] = useState(0)
@@ -57,14 +65,15 @@ export function Dock({ shakeThreshold }: { shakeThreshold: () => number | undefi
 
   const kind: Kind = state.captureMode ? 'mode' : state.hidden ? 'tab' : 'bar'
   const open = kind === 'bar' && state.open
-  const at = shown(place, view, kind, kind === 'tab' ? size || undefined : undefined)
+  const measured = kind === 'bar' ? undefined : size || undefined
+  const at = shown(place, view, kind, measured)
   const side = isSide(at.edge)
   const narrow = isNarrow(view)
   const seen = look({ ...state, online })
   const name = lookName({ ...state, online })
 
   // The open drawer on a side is moved up when it would reach below the page; its bar stays where it was.
-  const low = open && side ? Math.min(at.low, Math.max(0, view.h - Math.max(SIDE_LENGTH, size))) : at.low
+  const low = open && side ? Math.min(at.low, Math.max(0, view.h - Math.max(view.side, size))) : at.low
   useLayoutEffect(() => {
     const el = dock.current
     if (!el) return
@@ -106,7 +115,6 @@ export function Dock({ shakeThreshold }: { shakeThreshold: () => number | undefi
     if (!el || open || kind === 'mode' || !focusIsLost(el)) return
     const previous = returnTo.current
     returnTo.current = null
-    const host = (el.getRootNode() as ShadowRoot).host
     if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body && previous !== host) previous.focus()
     else anchor.current?.focus()
   }, [open, kind])
@@ -132,7 +140,7 @@ export function Dock({ shakeThreshold }: { shakeThreshold: () => number | undefi
       const dy = e.clientY - clientY
       if (!moved.current && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
       moved.current = true
-      latest = dragTo(drag, dx, dy, view, kind, kind === 'tab' ? size : undefined)
+      latest = dragTo(drag, dx, dy, view, kind, measured)
       setLifted(true)
       setPlace(latest)
     }
@@ -152,7 +160,7 @@ export function Dock({ shakeThreshold }: { shakeThreshold: () => number | undefi
   }
 
   const onGripKey = (event: KeyboardEvent) => {
-    const next = nudge(at, event.key, view, kind)
+    const next = nudge(at, event.key, view, kind, measured)
     if (!next) return
     event.preventDefault()
     setPlace(next)

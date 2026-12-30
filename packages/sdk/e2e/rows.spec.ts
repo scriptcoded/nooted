@@ -20,13 +20,13 @@ async function addRecording(page: Page): Promise<void> {
 }
 
 test.describe('capture rows', () => {
-  test('a point thumbnail frames the selected element inside the 80x52 tile', async ({ page }) => {
+  test('a point thumbnail frames the selected element inside the 64x42 tile', async ({ page }) => {
     await setup(page)
     await captureAfter(page, 'x ', '#fx-counter')
     await expect(tile(page, 1).locator('iframe')).toBeVisible()
     const t = (await tile(page, 1).boundingBox())!
-    expect(t.width).toBe(80)
-    expect(t.height).toBe(52)
+    expect(t.width).toBe(64)
+    expect(t.height).toBe(42)
     const el = (await page.frameLocator('#nooted-host [data-nooted-card="1"] iframe').locator('#fx-counter').boundingBox())!
     expect(el.x).toBeGreaterThanOrEqual(t.x - 0.5)
     expect(el.y).toBeGreaterThanOrEqual(t.y - 0.5)

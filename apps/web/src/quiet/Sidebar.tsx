@@ -45,7 +45,7 @@ export function Sidebar({ projectId, itemId }: { projectId: string; itemId: stri
   const content = <SidebarContent projectId={projectId} projectName={project.data?.name} itemId={itemId} list={list} onNavigate={() => setOpen(false)} />
   return (
     <>
-      <aside aria-label="Request list" className="sticky top-0 h-dvh w-[272px] shrink-0 overflow-y-auto bg-sidebar max-[760px]:hidden">
+      <aside aria-label="Request list" className="sticky top-0 h-dvh w-64 shrink-0 overflow-y-auto bg-sidebar max-[760px]:hidden">
         {content}
       </aside>
       <div className="flex items-center justify-between px-4 py-2 min-[761px]:hidden">
@@ -53,7 +53,7 @@ export function Sidebar({ projectId, itemId }: { projectId: string; itemId: stri
           <Dialog.Trigger
             data-testid="open-request-list"
             aria-label={`Open the request list.${list.needsYou ? ` ${list.needsYou} need${list.needsYou === 1 ? 's' : ''} you` : ''}`}
-            className="relative flex min-h-11 min-w-11 items-center gap-2.5"
+            className="relative flex min-h-control min-w-control items-center gap-2.5"
           >
             <Icon name="menu" />
             <Brand />
@@ -75,7 +75,7 @@ export function Sidebar({ projectId, itemId }: { projectId: string; itemId: stri
 
 const Brand = () => <span className="text-lg font-semibold tracking-[-0.02em]">nooted</span>
 
-const ROW = 'flex min-h-10 items-center gap-2.5 rounded-row px-2.5 hover:bg-accent pointer-coarse:min-h-11'
+const ROW = 'flex min-h-row items-center gap-2.5 rounded-row px-2 hover:bg-accent'
 
 function SidebarContent({
   projectId,
@@ -110,7 +110,7 @@ function SidebarContent({
           {r.title}
         </span>
         {r.view.icon === 'alert' && <span className="sr-only">, {r.view.title}</span>}
-        <span className="shrink-0 text-[13px] text-muted-foreground">{shortAge(r.updatedAt, now)}</span>
+        <span className="shrink-0 text-tiny text-muted-foreground">{shortAge(r.updatedAt, now)}</span>
       </Link>
     </li>
   )
@@ -140,14 +140,14 @@ function SidebarContent({
   }
 
   return (
-    <div className="flex min-h-full flex-col gap-[22px] px-2.5 py-3.5 text-[15px]">
-      <div className="flex min-h-10 items-center justify-between gap-2 px-2.5">
-        <Link to="/" className="flex min-h-11 items-center">
+    <div className="flex min-h-full flex-col gap-3.5 px-2 py-2.5 text-side">
+      <div className="flex min-h-control items-center justify-between gap-2 px-2">
+        <Link to="/" className="flex min-h-control items-center">
           <Brand />
         </Link>
         <ProjectSwitcher projectId={projectId} name={projectName} />
       </div>
-      <nav aria-label="Requests" className="flex flex-col gap-5">
+      <nav aria-label="Requests" className="flex flex-col gap-3.5">
         <label className={cx(ROW, 'cursor-text')}>
           <Icon name="search" />
           <input
@@ -156,7 +156,7 @@ function SidebarContent({
             placeholder="Search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="min-w-0 flex-1 outline-none max-[760px]:text-base [&::-webkit-search-cancel-button]:hidden"
+            className="min-w-0 flex-1 outline-none [&::-webkit-search-cancel-button]:hidden"
           />
         </label>
         {list.error && !rows && <ErrorLine>The list couldn’t be loaded. {list.error.message}</ErrorLine>}
@@ -178,7 +178,7 @@ function SidebarContent({
 function Group({ name, children }: { name: string; children: ReactNode }) {
   return (
     <section aria-label={name} className="flex flex-col gap-0.5" data-testid="request-group">
-      <h2 className="px-2.5 pb-1 text-sm text-muted-foreground">{name}</h2>
+      <h2 className="px-2 pb-0.5 text-small text-muted-foreground">{name}</h2>
       <ul className="flex flex-col gap-0.5">{children}</ul>
     </section>
   )
@@ -190,7 +190,7 @@ function ProjectSwitcher({ projectId, name }: { projectId: string; name: string 
   if (!name) return null
   return (
     <Menu.Root>
-      <Menu.Trigger aria-label={`Project: ${name}. Change project`} className="flex min-h-11 min-w-0 items-center gap-1.5 px-1 text-muted-foreground">
+      <Menu.Trigger aria-label={`Project: ${name}. Change project`} className="flex min-h-control min-w-0 items-center gap-1.5 px-1 text-muted-foreground">
         <span className="truncate">{name}</span>
         <Icon name="chevron" size={14} />
       </Menu.Trigger>
@@ -219,8 +219,8 @@ function UserMenu({ name }: { name: string }) {
   const queryClient = useQueryClient()
   return (
     <Menu.Root>
-      <Menu.Trigger aria-label={`Account: ${name}`} data-testid="user-menu-button" className={cx(ROW, 'min-h-11 text-left')}>
-        <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-[13px] font-semibold text-sidebar">
+      <Menu.Trigger aria-label={`Account: ${name}`} data-testid="user-menu-button" className={cx(ROW, 'text-left')}>
+        <span aria-hidden="true" className="flex size-[22px] shrink-0 items-center justify-center rounded-full bg-foreground text-tiny font-semibold text-sidebar">
           {[...name][0]?.toUpperCase()}
         </span>
         <span className="min-w-0 truncate">{name}</span>

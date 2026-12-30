@@ -1,4 +1,4 @@
-// A capture's replay: a paused last frame, as an 80x52 thumbnail or as the large view that also plays demos.
+// A capture's replay: a paused last frame, as a thumbnail (its size is in the styles) or as the large view that also plays demos.
 // The replayer renders at the capture's viewport size; a Layout (scale + offset) places it in the box, and
 // the same layout places the mark rectangles (rect minus scroll: the replay shows the viewport at capture.scroll).
 import type { Capture } from '@nooted/shared'
@@ -22,8 +22,6 @@ export interface CapturePreviewProps {
   onFail?: () => void
 }
 
-const THUMB_W = 80
-const THUMB_H = 52
 const WATCH_MS = 1500
 const POLL_MS = 100
 // Context kept around the selection when the large view zooms to it.
@@ -82,7 +80,8 @@ export function CapturePreview({ capture, api, large, onStyleViolation, onFail }
         const frameEl = frame.current
         if (!wrapper || !frameEl) return
         let next: Layout
-        let boxW = THUMB_W
+        const boxW = frameEl.clientWidth
+        if (boxW <= 0) return
         const rects = capture.marks.map((m) => ({
           x: m.rect.x - capture.scroll.x,
           y: m.rect.y - capture.scroll.y,
@@ -90,8 +89,6 @@ export function CapturePreview({ capture, api, large, onStyleViolation, onFail }
           height: m.rect.height,
         }))
         if (large) {
-          boxW = frameEl.clientWidth
-          if (boxW <= 0) return
           // Leave room for the header and the controls: the picture is at most ~70 vh.
           const maxHeight = Math.max(160, Math.min(window.innerHeight * 0.7, window.innerHeight - 260))
           if (zoomedRef.current) {
@@ -106,7 +103,8 @@ export function CapturePreview({ capture, api, large, onStyleViolation, onFail }
           }
         } else {
           // Selections: framed. Whole page and recordings: fill the tile, anchored to the top.
-          next = rects.length > 0 && !capture.demo ? frameLayout(rects, width, height, THUMB_W, THUMB_H) : coverTopLayout(width, height, THUMB_W, THUMB_H)
+          const boxH = frameEl.clientHeight
+          next = rects.length > 0 && !capture.demo ? frameLayout(rects, width, height, boxW, boxH) : coverTopLayout(width, height, boxW, boxH)
         }
         wrapper.style.width = `${width}px`
         wrapper.style.height = `${height}px`

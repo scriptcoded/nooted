@@ -22,3 +22,10 @@
 - [x] 3.4 Screenshot and Record modes in the bar; elapsed time only
 - [x] 3.5 Draft and captures survive a reload
 - [x] 3.6 Update the report window's browser tests, add tests for dragging, keys, hiding and drafts
+
+## 4. Compact sizes (`ui-4-compact`)
+
+- [x] 4.1 Sizes in the shared tokens, by pointer; the request page and sidebar use them
+- [x] 4.2 The Material UI screens use the same sizes through the theme
+- [x] 4.3 The bar's own sizes; docking reads them from its styles
+- [x] 4.4 `e2e/sizes.spec.ts` measures both with a mouse and with touch

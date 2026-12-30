@@ -23,7 +23,7 @@ function RequestPage() {
   return (
     <div className="flex min-h-dvh max-[760px]:flex-col">
       <Sidebar projectId={projectId} itemId={itemId} />
-      <main className="mx-auto box-border flex w-full max-w-[820px] min-w-0 flex-1 flex-col gap-6 px-[clamp(16px,4vw,40px)] pt-[clamp(20px,5vw,64px)] pb-[72px]">
+      <main className="mx-auto box-border flex w-full max-w-[760px] min-w-0 flex-1 flex-col gap-[18px] px-[clamp(16px,4vw,40px)] pt-11 max-[760px]:pt-4 pb-[72px]">
         {/* The key gives every request its own unsent text and opened parts. */}
         <Request key={itemId} projectId={projectId} itemId={itemId} />
       </main>
@@ -60,9 +60,9 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
 
   return (
     <>
-      <header className="flex flex-col gap-2.5">
-        <h1 className="text-[clamp(24px,3vw,30px)] leading-[1.2] font-medium tracking-[-0.022em] text-balance wrap-anywhere">{requestTitle(data.note)}</h1>
-        <div className="flex flex-wrap gap-x-5 gap-y-0.5 text-[15px] text-muted-foreground" data-testid="facts">
+      <header className="flex flex-col gap-1.5">
+        <h1 className="text-title leading-[1.2] font-medium tracking-[-0.022em] text-balance wrap-anywhere">{requestTitle(data.note)}</h1>
+        <div className="flex flex-wrap gap-x-5 gap-y-0.5 text-second text-muted-foreground" data-testid="facts">
           <span>From {data.reporter.name || data.reporter.email}</span>
           <StatusMenu projectId={projectId} itemId={itemId} status={data.status} />
           {facts.map((f) => (
@@ -70,7 +70,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
           ))}
         </div>
       </header>
-      {item.isError && <p role="status" className="text-[15px] text-muted-foreground">nooted isn’t answering, so this may be out of date.</p>}
+      {item.isError && <p role="status" className="text-second text-muted-foreground">nooted isn’t answering, so this may be out of date.</p>}
       <StatusBox
         projectId={projectId}
         itemId={itemId}
@@ -101,8 +101,8 @@ interface DetailsData {
 function Details({ data, original }: { data: DetailsData; original: Comment | undefined }) {
   const device = original?.report?.device
   return (
-    <details data-testid="feedback-meta" className="group mt-[22px] border-t border-solid border-border text-[15px]">
-      <summary className="flex min-h-14 items-center justify-between gap-3">
+    <details data-testid="feedback-meta" className="group mt-[22px] border-t border-solid border-border text-second">
+      <summary className="flex min-h-12 items-center justify-between gap-3">
         Report details
         <Icon name="chevron" className="-rotate-90 group-open:rotate-0" />
       </summary>
@@ -130,7 +130,7 @@ function Details({ data, original }: { data: DetailsData; original: Comment | un
         {data.release && (
           <>
             <dt>Release</dt>
-            <dd className="font-mono text-sm">{data.release}</dd>
+            <dd className="font-mono text-small">{data.release}</dd>
           </>
         )}
         {data.previewUrl && (
@@ -156,10 +156,10 @@ function Out({ href, children }: { href: string; children: ReactNode }) {
 
 function Message({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div role="alert" className="flex items-start gap-3">
-      <AlertSign className="mt-1" />
+    <div role="alert" className="flex items-start gap-2.5">
+      <AlertSign className="mt-0.5" />
       <div className="min-w-0 wrap-anywhere">
-        <h1 className="text-lg font-semibold">{title}</h1>
+        <h1 className="text-status font-semibold">{title}</h1>
         <div className="text-muted-foreground">{children}</div>
       </div>
     </div>
@@ -168,10 +168,10 @@ function Message({ title, children }: { title: string; children: ReactNode }) {
 
 function Loading() {
   return (
-    <div role="status" aria-label="Loading the request" data-testid="detail-skeleton" className="flex flex-col gap-6 motion-safe:animate-pulse">
-      <div className="h-9 w-3/4 rounded-row bg-card" />
-      <div className="h-[196px] rounded-box bg-card" />
-      <div className="h-[180px] rounded-option bg-card" />
+    <div role="status" aria-label="Loading the request" data-testid="detail-skeleton" className="flex flex-col gap-[18px] motion-safe:animate-pulse">
+      <div className="h-7 w-3/4 rounded-row bg-card" />
+      <div className="h-40 rounded-box bg-card" />
+      <div className="h-36 rounded-option bg-card" />
     </div>
   )
 }

@@ -28,3 +28,18 @@ The thread SHALL be split into rounds, newest first, with the original request l
 #### Scenario: Request from before status changes were recorded
 - **WHEN** no start is recorded
 - **THEN** the comments are shown as one conversation without round numbers
+
+### Requirement: Sizes follow the pointer
+Rows, buttons, fields and text SHALL be compact with a mouse and large with a coarse pointer. The width of the window SHALL NOT change them. The sizes SHALL be defined once, in the shared tokens.
+
+#### Scenario: Mouse
+- **WHEN** the console is used with a mouse, in a window of any width
+- **THEN** sidebar rows are 32 px high, buttons and fields 36 px
+
+#### Scenario: Touch
+- **WHEN** the console is used on a touch screen
+- **THEN** rows, buttons and fields are at least 44 px high, and text fields use at least 16 px text
+
+#### Scenario: Comment field
+- **WHEN** the comment field is empty
+- **THEN** it is one line high, grows with the text up to 8 lines, and shrinks back when cleared

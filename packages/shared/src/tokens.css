@@ -1,4 +1,6 @@
-/* Colours and corners shared by the console and the report bar (:host is its shadow root).
+/* Colours, corners and sizes. Colours and corners are shared by the console and the report bar (:host is its
+   shadow root); the sizes under :root are the console's, the bar has its own in its styles.
+   Sizes follow the pointer, never the width: a narrow window on a computer stays compact, a tablet doesn't.
    --nt-turn only means "your turn", --nt-alert only means that something is wrong. */
 :root,
 :host {
@@ -15,14 +17,49 @@
   --nt-alert: #c2331b;
   --nt-alert-ink: #ffffff;
 
-  --nt-r-box: 26px;
+  --nt-r-box: 20px;
   --nt-r-main: 24px;
   --nt-r-button: 22px;
   --nt-r-bar: 20px;
   --nt-r-menu: 18px;
-  --nt-r-option: 16px;
-  --nt-r-row: 10px;
+  --nt-r-option: 12px;
+  --nt-r-field: 10px;
+  --nt-r-row: 8px;
   --nt-r-mark: 6px;
+}
+
+:root {
+  --nt-row: 32px; /* sidebar rows */
+  --nt-control: 36px; /* buttons, fields, icon buttons */
+  --nt-text-body: 15px;
+  --nt-text-side: 14px;
+  --nt-text-second: 14px; /* names, facts */
+  --nt-text-small: 13px; /* hints, group names */
+  --nt-text-tiny: 12px; /* ages */
+  --nt-text-status: 16px;
+  --nt-text-round: 17px;
+  --nt-text-title: 24px;
+  --nt-box-pad: 12px;
+}
+
+@media (pointer: coarse) {
+  :root,
+  :host {
+    --nt-r-box: 22px;
+  }
+  :root {
+    --nt-row: 44px;
+    --nt-control: 44px;
+    --nt-text-body: 16px; /* below 16, iPhones zoom in on a tapped field */
+    --nt-text-side: 16px;
+    --nt-text-second: 15px;
+    --nt-text-small: 14px;
+    --nt-text-tiny: 13px;
+    --nt-text-status: 17px;
+    --nt-text-round: 18px;
+    --nt-text-title: 22px;
+    --nt-box-pad: 14px;
+  }
 }
 
 @media (prefers-color-scheme: dark) {

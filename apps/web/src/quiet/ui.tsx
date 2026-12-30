@@ -40,30 +40,30 @@ export function AlertSign({ size = 20, className }: { size?: number; className?:
 export function StatusSign({ icon }: { icon: StatusIcon }) {
   switch (icon) {
     case 'turn':
-      return <span aria-hidden="true" className="mt-[9px] size-2.5 shrink-0 rounded-full bg-turn" />
+      return <span aria-hidden="true" className="mt-[7px] size-2.5 shrink-0 rounded-full bg-turn" />
     case 'alert':
-      return <AlertSign className="mt-1" />
+      return <AlertSign className="mt-0.5" />
     case 'spinner':
       return (
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="mt-[5px] shrink-0 motion-safe:animate-spin">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="mt-[3px] shrink-0 motion-safe:animate-spin">
           <circle cx="9" cy="9" r="7" className="stroke-border" />
           <path d="M9 2A7 7 0 0 1 16 9" />
         </svg>
       )
     case 'check':
-      return <Icon name="check" className="mt-[5px]" />
+      return <Icon name="check" className="mt-[3px]" />
     case 'wait':
-      return <Icon name="wait" className="mt-[5px]" />
+      return <Icon name="wait" className="mt-[3px]" />
     default:
       return null
   }
 }
 
-const BUTTON = 'min-h-11 rounded-button font-medium whitespace-nowrap'
+const BUTTON = 'min-h-control rounded-button font-medium whitespace-nowrap'
 const VARIANTS = {
-  main: 'px-[18px] bg-primary text-primary-foreground hover:opacity-90',
-  outline: 'px-[18px] border border-solid border-muted-foreground hover:bg-accent',
-  quiet: 'px-3.5 hover:bg-accent',
+  main: 'px-[15px] bg-primary text-primary-foreground hover:opacity-90',
+  outline: 'px-[15px] border border-solid border-muted-foreground hover:bg-accent',
+  quiet: 'px-3 hover:bg-accent',
 }
 
 /**
@@ -84,7 +84,7 @@ export function Button({
       onClick={blocked ? (e) => e.preventDefault() : onClick}
       className={cx(
         BUTTON,
-        blocked ? cx('cursor-not-allowed text-muted-foreground', variant === 'quiet' ? 'px-3.5' : 'border border-dashed border-border px-[18px]') : VARIANTS[variant],
+        blocked ? cx('cursor-not-allowed text-muted-foreground', variant === 'quiet' ? 'px-3' : 'border border-dashed border-border px-[15px]') : VARIANTS[variant],
         className,
       )}
     />
@@ -92,7 +92,7 @@ export function Button({
 }
 
 export const menuPopup = 'nt z-10 box-border rounded-menu border border-solid border-border bg-card p-1.5 shadow-[0_12px_32px_rgb(0_0_0/0.28)] outline-none'
-export const menuItem = 'flex min-h-11 w-full cursor-pointer select-none items-center gap-2.5 rounded-xl px-3.5 py-2.5 outline-none data-highlighted:bg-accent data-disabled:cursor-not-allowed data-disabled:text-muted-foreground'
+export const menuItem = 'flex min-h-control w-full cursor-pointer select-none items-center gap-2.5 rounded-option px-3 py-1.5 outline-none data-highlighted:bg-accent data-disabled:cursor-not-allowed data-disabled:text-muted-foreground'
 
 /** A main button with one more choice behind a caret. */
 export function SplitButton({
@@ -114,12 +114,12 @@ export function SplitButton({
         {...props}
         disabled={disabled}
         onClick={onClick}
-        className={cx(BUTTON, VARIANTS.main, 'rounded-r-mark disabled:opacity-60 max-[760px]:flex-1')}
+        className={cx(BUTTON, VARIANTS.main, 'rounded-r-mark pr-[13px] disabled:opacity-60 max-[760px]:flex-1')}
       >
         {children}
       </button>
       <Menu.Root>
-        <Menu.Trigger aria-label={moreLabel} disabled={disabled} className="flex min-h-11 w-11 items-center justify-center rounded-button rounded-l-mark bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-60">
+        <Menu.Trigger aria-label={moreLabel} disabled={disabled} className="flex min-h-control w-control shrink-0 items-center justify-center rounded-button rounded-l-mark bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-60">
           <Icon name="chevron" />
         </Menu.Trigger>
         <Menu.Portal>
@@ -127,7 +127,7 @@ export function SplitButton({
             <Menu.Popup className={cx(menuPopup, 'w-[290px] max-w-[calc(100vw-16px)]')}>
               <Menu.Item disabled={item.disabled} onClick={item.onSelect} data-testid={item.testId} className={cx(menuItem, 'block')}>
                 <span className="block font-medium">{item.label}</span>
-                <span className="block text-sm text-muted-foreground">{item.note}</span>
+                <span className="block text-small text-muted-foreground">{item.note}</span>
               </Menu.Item>
             </Menu.Popup>
           </Menu.Positioner>
@@ -139,8 +139,8 @@ export function SplitButton({
 
 export function ErrorLine({ children }: { children: ReactNode }) {
   return (
-    <p role="alert" className="flex items-start gap-2.5 px-1 text-[15px]">
-      <AlertSign size={16} className="mt-1" />
+    <p role="alert" className="flex items-start gap-2.5 px-1 text-second">
+      <AlertSign size={16} className="mt-0.5" />
       <span className="min-w-0 wrap-anywhere">{children}</span>
     </p>
   )

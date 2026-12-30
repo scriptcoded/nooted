@@ -32,8 +32,8 @@ export const Route = createFileRoute('/_authed/projects/$projectId/settings')({
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Paper sx={{ p: 2, mb: 3 }}>
-      <Typography variant="h6" sx={{ mb: 2 }}>
+    <Paper sx={{ p: 2, mb: '22px' }}>
+      <Typography variant="h6" sx={{ mb: 1.5 }}>
         {title}
       </Typography>
       {children}
@@ -57,7 +57,7 @@ function CodeBlock({ name, code, onCopy }: { name: string; code: string; onCopy:
         aria-label={`Copy ${name.toLowerCase()}`}
         size="small"
         onClick={() => onCopy(code, name)}
-        sx={{ position: 'absolute', top: 8, right: 8 }}
+        sx={{ position: 'absolute', top: 'calc((43px - var(--nt-control)) / 2)', right: 4 }}
       >
         <ContentCopyIcon fontSize="small" />
       </IconButton>
@@ -157,7 +157,7 @@ function SettingsPage() {
   return (
     <>
       <Section title="Project">
-        <Stack spacing={2}>
+        <Stack spacing={1.5}>
           <NameField key={project.name} value={project.name} canManage={canManage} mutation={rename} />
           <TextField
             label="Public key"
@@ -299,7 +299,7 @@ function AddField({
         mutation.mutate(value, { onSuccess: () => setValue('') })
       }}
     >
-      <Stack direction="row" spacing={1} sx={{ mt: 2, alignItems: 'flex-start' }}>
+      <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: 'flex-start' }}>
         <TextField
           size="small"
           fullWidth

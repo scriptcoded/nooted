@@ -17,7 +17,7 @@ test('hostile page CSS does not hide or break the bar', async ({ page }) => {
   const button = fab(page)
   await expect(button).toBeVisible()
   const box = await button.boundingBox()
-  expect(box!.height).toBe(48)
+  expect(box!.height).toBe(40)
   await button.click()
   await expect(page.getByRole('dialog', { name: 'Request a change' })).toBeVisible()
   await button.click()

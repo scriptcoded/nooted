@@ -60,7 +60,7 @@ export function mount(shakeThreshold: () => number | undefined): void {
     shadow.append(root)
     host = el
     document.body.append(el)
-    render(<App shakeThreshold={shakeThreshold} />, root)
+    render(<App host={el} shakeThreshold={shakeThreshold} />, root)
 
     // Re-attach if the page removes the host (body contents replaced, or body itself swapped).
     const watch = () => {

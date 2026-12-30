@@ -29,6 +29,17 @@
   --radius-option: var(--nt-r-option);
   --radius-row: var(--nt-r-row);
   --radius-mark: var(--nt-r-mark);
+  --spacing-row: var(--nt-row);
+  --spacing-control: var(--nt-control);
+  --spacing-box: var(--nt-box-pad);
+  --text-body: var(--nt-text-body);
+  --text-side: var(--nt-text-side);
+  --text-second: var(--nt-text-second);
+  --text-small: var(--nt-text-small);
+  --text-tiny: var(--nt-text-tiny);
+  --text-status: var(--nt-text-status);
+  --text-round: var(--nt-text-round);
+  --text-title: var(--nt-text-title);
 }
 
 @layer base {
@@ -36,8 +47,8 @@
     color-scheme: light dark;
     color: var(--nt-text);
     font-family: 'Inter Variable', system-ui, sans-serif;
-    font-size: 16px;
-    line-height: 1.55;
+    font-size: var(--nt-text-body);
+    line-height: 1.5;
     -webkit-text-size-adjust: 100%;
   }
   .nt,

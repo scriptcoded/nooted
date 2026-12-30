@@ -24,11 +24,11 @@ export function PictureDialog({ projectId, itemId, picture, onClose }: { project
     <Dialog.Root open={picture !== null} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-10 bg-black/60" />
-        <Dialog.Popup className="nt fixed inset-x-0 top-1/2 z-10 mx-auto flex max-h-[calc(100dvh-24px)] w-[min(1080px,calc(100vw-24px))] -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-box border border-solid border-border bg-background p-[18px] outline-none">
+        <Dialog.Popup className="nt fixed inset-x-0 top-1/2 z-10 mx-auto flex max-h-[calc(100dvh-24px)] w-[min(1080px,calc(100vw-24px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-box border border-solid border-border bg-background p-3.5 outline-none">
           {picture && (
             <>
               <div className="flex items-center gap-3">
-                <Dialog.Title className="min-w-0 flex-1 truncate pl-1 text-lg font-semibold">
+                <Dialog.Title className="min-w-0 flex-1 truncate pl-1 text-status font-semibold">
                   {picture.kind === 'capture' ? (
                     <>
                       [{picture.capture.n}] {captureTitle(picture.capture)}
@@ -37,7 +37,7 @@ export function PictureDialog({ projectId, itemId, picture, onClose }: { project
                     `Image ${picture.attachment.n} from ${picture.comment.authorLabel}`
                   )}
                 </Dialog.Title>
-                <Dialog.Close aria-label="Close" className="flex size-11 shrink-0 items-center justify-center rounded-full hover:bg-accent">
+                <Dialog.Close aria-label="Close" className="flex size-control shrink-0 items-center justify-center rounded-full hover:bg-accent">
                   <Icon name="close" />
                 </Dialog.Close>
               </div>
@@ -63,7 +63,7 @@ function LargeCapture({ projectId, itemId, commentId, capture }: { projectId: st
     <>
       <CapturePlayer ref={handle} large capture={capture} events={events.data} failed={events.isError} zoomed={zoomed} onPlayingChange={setPlaying} />
       <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-1">
-        <span className="min-w-0 text-[15px] text-muted-foreground wrap-anywhere" title={capture.url}>
+        <span className="min-w-0 text-second text-muted-foreground wrap-anywhere" title={capture.url}>
           {pagePath(capture.url)}, {when(new Date(capture.capturedAt).getTime())}
         </span>
         {capture.demo && (
@@ -102,15 +102,15 @@ function Element({ mark }: { mark: Mark }) {
       <div className="min-w-0 flex-1">
         <span className="font-medium wrap-anywhere">{markName(mark)}</span>
         {mark.role && <span className="text-muted-foreground">, {mark.role}</span>}
-        {excerpt && <p className="line-clamp-2 text-[15px] text-muted-foreground wrap-anywhere">{excerpt}</p>}
+        {excerpt && <p className="line-clamp-2 text-second text-muted-foreground wrap-anywhere">{excerpt}</p>}
         {mark.selector && (
-          <code data-testid="capture-selector" className="block font-mono text-sm text-muted-foreground wrap-anywhere">
+          <code data-testid="capture-selector" className="block font-mono text-small text-muted-foreground wrap-anywhere">
             {mark.selector}
           </code>
         )}
       </div>
       {mark.selector && (
-        <button type="button" onClick={copy} className="flex min-h-11 shrink-0 items-center gap-2 rounded-button px-3 text-[15px] hover:bg-accent">
+        <button type="button" onClick={copy} className="flex min-h-control shrink-0 items-center gap-2 rounded-button px-3 text-second hover:bg-accent">
           <Icon name={copied ? 'check' : 'copy'} size={16} />
           Copy selector
         </button>

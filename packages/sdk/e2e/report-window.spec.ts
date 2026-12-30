@@ -193,9 +193,9 @@ test.describe('note form', () => {
     await expect(note(page)).toHaveAttribute('placeholder', 'Describe it, or show it')
     await expect(host(page).locator('.tool')).toHaveText(['Screenshot', 'Record'])
     for (const control of [host(page).locator('.tool').first(), host(page).locator('.tool').last(), mic(page)]) {
-      expect((await control.boundingBox())!.height).toBe(44)
+      expect((await control.boundingBox())!.height).toBe(36)
     }
-    expect((await send(page).boundingBox())!.height).toBe(48)
+    expect((await send(page).boundingBox())!.height).toBe(38)
   })
 
   test.beforeEach(async ({ page }) => {

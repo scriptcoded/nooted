@@ -42,7 +42,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
   const { run, busy, error } = useRequestActions(projectId, itemId, () => change(''))
   const preview = useOpenPreview(projectId, itemId)
 
-  // Grows with the text, up to the height set in the class.
+  // One line, growing with the text up to the height set in the class (8 lines).
   useEffect(() => {
     const el = field.current
     if (!el) return
@@ -60,11 +60,11 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
   const [writing, setWriting] = useState(false)
   if (finished && !writing && !draft) {
     return (
-      <div data-testid="status-box" data-kind={view.kind} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 rounded-box border border-border py-3.5 pr-3.5 pl-[22px]">
+      <div data-testid="status-box" data-kind={view.kind} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 rounded-box border border-border p-3 pl-4">
         <div className="flex flex-[1_1_260px] items-start gap-3">
           <StatusSign icon={view.icon} />
           <div>
-            <strong role="status" data-testid="status-title" className="block text-lg font-semibold">
+            <strong role="status" data-testid="status-title" className="block text-status font-semibold">
               {view.title}
             </strong>
             <p className="text-muted-foreground">{view.text}</p>
@@ -79,7 +79,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
   const says = (view.kind === 'question' || view.kind === 'review') && agentSaid
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2">
       <form
         data-testid="status-box"
         data-kind={view.kind}
@@ -87,13 +87,13 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
           e.preventDefault()
           comment()
         }}
-        className="flex flex-col gap-3.5 rounded-box border border-solid border-border bg-card p-[18px] focus-within:border-muted-foreground"
+        className="flex flex-col gap-2.5 rounded-box border border-solid border-border bg-card p-box focus-within:border-muted-foreground"
       >
-        <div className="flex items-start gap-3 px-1">
+        <div className="flex items-start gap-2.5 px-1 pt-0.5">
           <StatusSign icon={view.icon} />
           <div className="min-w-0 flex-1">
             {/* Only the title is announced: the text below counts seconds. */}
-            <strong role="status" data-testid="status-title" className="block text-lg font-semibold">
+            <strong role="status" data-testid="status-title" className="block text-status font-semibold">
               {view.title}
             </strong>
             {says ? (
@@ -106,7 +106,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
         <textarea
           ref={field}
           autoFocus={finished && writing}
-          rows={2}
+          rows={1}
           value={draft}
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
@@ -120,12 +120,12 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
           aria-invalid={tooLong || undefined}
           data-testid="comment-input"
           placeholder={view.placeholder}
-          className="max-h-[40vh] w-full resize-none p-1 outline-none!"
+          className="max-h-[calc(12em+8px)] w-full resize-none p-1 outline-none!"
         />
         {tooLong && <ErrorLine>{`This is ${text.length - MAX_COMMENT_LENGTH} characters too long.`}</ErrorLine>}
         {(error ?? preview.error) && <ErrorLine>{error ?? preview.error}</ErrorLine>}
         {preview.blockedUrl && (
-          <p className="px-1 text-[15px]">
+          <p className="px-1 text-second">
             Your browser blocked the new tab.{' '}
             <a href={preview.blockedUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
               Open the preview here
@@ -136,7 +136,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
           {start ? (
             <span />
           ) : (
-            <Button type="submit" variant="quiet" blocked={!text || tooLong || busy} className="-ml-2.5" data-testid="comment-submit">
+            <Button type="submit" variant="quiet" blocked={!text || tooLong || busy} className="-ml-2" data-testid="comment-submit">
               Comment
             </Button>
           )}
@@ -187,7 +187,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
         </div>
       </form>
       {view.hint && (
-        <p id="status-hint" className="px-[22px] text-sm text-muted-foreground">
+        <p id="status-hint" className="px-4 text-small text-muted-foreground">
           {start && text ? 'Start work sends this answer, and the agent begins.' : view.hint}
         </p>
       )}

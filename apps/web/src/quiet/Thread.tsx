@@ -27,7 +27,7 @@ export function Thread({ projectId, itemId, thread, details }: { projectId: stri
   return (
     <div className="mt-3 flex flex-col" data-testid="thread">
       {newest && (
-        <section aria-labelledby={`round-${newest.n}`} data-testid="round" className="pb-8">
+        <section aria-labelledby={`round-${newest.n}`} data-testid="round" className="pb-6">
           <Heading id={`round-${newest.n}`} big time={roundTime(newest)}>
             Round {newest.n}
           </Heading>
@@ -53,11 +53,11 @@ const roundTime = (r: Round<Comment>) => (r.answeredAt === null ? `Started ${whe
 
 function Heading({ id, big, time, children }: { id: string; big?: boolean; time: string; children: ReactNode }) {
   return (
-    <div className="mb-[18px] flex items-baseline gap-3">
-      <h2 id={id} className={big ? 'text-xl font-semibold tracking-[-0.015em]' : 'text-[17px] font-medium'}>
+    <div className="mb-3 flex items-baseline gap-3">
+      <h2 id={id} className={big ? 'text-round font-semibold tracking-[-0.015em]' : 'text-status font-medium'}>
         {children}
       </h2>
-      <span className="text-sm text-muted-foreground">{time}</span>
+      <span className="text-small text-muted-foreground">{time}</span>
     </div>
   )
 }
@@ -69,14 +69,14 @@ function OlderRound({ ctx, round }: { ctx: Context; round: Round<Comment> }) {
   const summary = last?.kind === 'comment' ? requestTitle(last.comment.body.replace(/\[img\d+\]/g, '')) : 'No answer from the agent'
   return (
     <details data-testid="older-round" className="group border-t border-solid border-border" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="flex min-h-16 items-center gap-3">
-        <h2 className="shrink-0 text-[17px] font-medium">Round {round.n}</h2>
+      <summary className="flex min-h-12 items-center gap-3">
+        <h2 className="shrink-0 text-status font-medium">Round {round.n}</h2>
         <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>
         <Icon name="chevron" className="-rotate-90 group-open:rotate-0" />
       </summary>
       {open && (
         <div className="pt-1 pb-7">
-          <p className="mb-3.5 text-sm text-muted-foreground">{roundTime(round)}</p>
+          <p className="mb-3 text-small text-muted-foreground">{roundTime(round)}</p>
           <Entries ctx={ctx} entries={round.entries} round={round.n} />
         </div>
       )}
@@ -90,12 +90,12 @@ function Entries({ ctx, entries, round }: { ctx: Context; entries: Entry[]; roun
   const pictures = newestFirst.flatMap((e) => (e.kind === 'comment' ? picturesOf(e.comment) : []))
   return (
     <div className="flex flex-wrap gap-x-8 gap-y-5">
-      <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[18px]">
+      <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-3">
         {newestFirst.map((e, i) =>
           e.kind === 'comment' ? (
             <CommentArticle key={e.comment.id} ctx={ctx} comment={e.comment} />
           ) : (
-            <p key={`event-${e.at}-${i}`} data-testid="status-event" className="text-[15px] text-muted-foreground">
+            <p key={`event-${e.at}-${i}`} data-testid="status-event" className="text-second text-muted-foreground">
               {eventText(e.event, round)}
             </p>
           ),
@@ -140,7 +140,7 @@ function CommentArticle({ ctx, comment }: { ctx: Context; comment: Comment }) {
   const report = comment.kind === 'report'
   return (
     <article data-testid="comment" data-author-kind={comment.authorKind}>
-      <div className="flex items-center gap-2 text-[15px] text-muted-foreground">
+      <div className="flex items-center gap-2 text-second text-muted-foreground">
         {agent && <AgentMark />}
         <span className="min-w-0 wrap-anywhere">
           {agent ? (
@@ -156,8 +156,8 @@ function CommentArticle({ ctx, comment }: { ctx: Context; comment: Comment }) {
       <p data-testid={original ? 'feedback-note' : report ? 'report-note' : undefined} className="mt-0.5 whitespace-pre-wrap wrap-anywhere">
         {report ? <ReportText ctx={ctx} comment={comment} /> : <CommentText ctx={ctx} comment={comment} />}
       </p>
-      {comment.reportUnavailable && <p className="mt-1 text-[15px] text-muted-foreground">The captures of this report can’t be loaded.</p>}
-      {comment.report?.legacy && <p className="mt-1 text-[15px] text-muted-foreground">This report was sent by an older version and has no viewable captures.</p>}
+      {comment.reportUnavailable && <p className="mt-1 text-second text-muted-foreground">The captures of this report can’t be loaded.</p>}
+      {comment.report?.legacy && <p className="mt-1 text-second text-muted-foreground">This report was sent by an older version and has no viewable captures.</p>}
     </article>
   )
 }
@@ -183,7 +183,7 @@ function CommentText({ ctx, comment }: { ctx: Context; comment: Comment }) {
 
 function Ref({ label, name, onClick }: { label: string; name: string; onClick: () => void }) {
   return (
-    <button type="button" data-testid="note-ref" aria-label={name} onClick={onClick} className="-my-2 rounded-mark px-0.5 py-2 font-semibold hover:bg-accent">
+    <button type="button" data-testid="note-ref" aria-label={name} onClick={onClick} className="-my-2 rounded-mark px-0.5 py-2 pointer-coarse:-my-2.5 pointer-coarse:py-2.5 font-semibold hover:bg-accent">
       [{label}]
     </button>
   )

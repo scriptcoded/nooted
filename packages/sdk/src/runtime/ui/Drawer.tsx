@@ -138,7 +138,7 @@ function Form() {
         <textarea
           id="nooted-note"
           ref={textarea}
-          rows={3}
+          rows={2}
           maxLength={MAX_NOTE}
           value={note}
           placeholder={previewMode ? 'Say what, or show it' : 'Describe it, or show it'}

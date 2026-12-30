@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -49,8 +50,9 @@ describe('shutdown', () => {
   it('lets an in-flight request finish, refuses new connections, then exits 0', async () => {
     const { server, port } = await listen((_req, res) => setTimeout(() => res.end('done'), 200))
     const { shutdown, exits, exited } = harness(server, [])
+    const received = once(server, 'request')
     const inFlight = fetch(`http://127.0.0.1:${port}/`).then((r) => r.text())
-    await tick(50)
+    await received
     shutdown('SIGTERM')
     await tick(20)
     await assert.rejects(fetch(`http://127.0.0.1:${port}/`))
@@ -63,8 +65,9 @@ describe('shutdown', () => {
   it('cuts off a request that outlasts the deadline and exits 1', async () => {
     const { server, port } = await listen(() => {})
     const { shutdown, exits, exited } = harness(server, [], 100)
+    const received = once(server, 'request')
     const stuck = fetch(`http://127.0.0.1:${port}/`).catch(() => 'cut')
-    await tick(30)
+    await received
     shutdown('SIGTERM')
     await exited
     assert.deepEqual(exits, [1])
@@ -74,8 +77,9 @@ describe('shutdown', () => {
   it('exits 1 at once on a second signal', async () => {
     const { server, port } = await listen(() => {})
     const { shutdown, exits } = harness(server, [])
+    const received = once(server, 'request')
     const stuck = fetch(`http://127.0.0.1:${port}/`).catch(() => 'cut')
-    await tick(30)
+    await received
     shutdown('SIGTERM')
     assert.deepEqual(exits, [])
     shutdown('SIGINT')

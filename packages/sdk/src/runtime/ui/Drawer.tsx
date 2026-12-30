@@ -133,7 +133,13 @@ function Form() {
         void send()
       }}
     >
-      <div class="box">
+      <div
+        class="box"
+        onClick={(event) => {
+          // The whole box is the field, except its buttons. The label does this by itself.
+          if (!(event.target as Element).closest('button, textarea, label')) textarea.current?.focus()
+        }}
+      >
         <label for="nooted-note">{previewMode ? 'Something still off?' : 'What should change?'}</label>
         <textarea
           id="nooted-note"

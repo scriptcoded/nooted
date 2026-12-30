@@ -87,7 +87,13 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
           e.preventDefault()
           comment()
         }}
-        className="flex flex-col gap-2.5 rounded-box border border-solid border-border bg-card p-box focus-within:border-muted-foreground"
+        onClick={(e) => {
+          // The whole box is the field, except its buttons and links, a menu opened from it, and text being selected.
+          const target = e.target as HTMLElement
+          if (!e.currentTarget.contains(target) || target.closest('button, a, textarea') || getSelection()?.isCollapsed === false) return
+          field.current?.focus()
+        }}
+        className="flex cursor-text flex-col gap-2.5 rounded-box border border-solid border-border bg-card p-box focus-within:border-muted-foreground"
       >
         <div className="flex items-start gap-2.5 px-1 pt-0.5">
           <StatusSign icon={view.icon} />

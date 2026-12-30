@@ -196,6 +196,13 @@ test.describe('note form', () => {
       expect((await control.boundingBox())!.height).toBe(36)
     }
     expect((await send(page).boundingBox())!.height).toBe(38)
+
+    // A click anywhere in the box focuses the note: here between the tools and the microphone.
+    await note(page).blur()
+    const box = (await host(page).locator('.box').boundingBox())!
+    const micAt = (await mic(page).boundingBox())!
+    await page.mouse.click(micAt.x - 30, box.y + box.height - 15)
+    await expect(note(page)).toBeFocused()
   })
 
   test.beforeEach(async ({ page }) => {

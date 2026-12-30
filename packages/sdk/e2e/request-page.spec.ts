@@ -131,6 +131,28 @@ test('review: rounds newest first, the preview opens, approving is recorded', as
   await page.close()
 })
 
+test('a click anywhere in the box focuses the field, but not on its buttons or while selecting text', async () => {
+  const id = seed({ note: PILE, status: 'in_progress', history: [started], said: [...discussion, ...round1], activity: { state: 'needs_attention', detail: 'The preview did not start' }, preview: 'unreachable' })
+  const page = await open(id)
+  const field = page.getByTestId('comment-input')
+  const box = page.getByTestId('status-box')
+  const { width, height } = (await box.boundingBox())!
+  // The title, the padding, and the space between the buttons.
+  for (const position of [{ x: 80, y: 25 }, { x: width - 5, y: height / 2 }, { x: width / 2, y: height - 25 }]) {
+    await field.blur()
+    await box.click({ position })
+    await expect(field).toBeFocused()
+  }
+  await field.blur()
+  await title(page).dblclick()
+  expect(await page.evaluate(() => getSelection()!.toString())).not.toBe('')
+  await field.blur()
+  await page.getByRole('button', { name: 'More choices' }).click()
+  await expect(page.getByTestId('approve-regardless')).toBeVisible()
+  await expect(field).not.toBeFocused()
+  await page.close()
+})
+
 test('a withdrawn approval is explained in the thread', async () => {
   const id = seed({
     note: PILE,

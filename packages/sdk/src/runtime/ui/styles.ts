@@ -82,9 +82,9 @@ p, ul { margin: 0; padding: 0; list-style: none; }
 .body:focus { outline: none; }
 .dock.top .body { padding: 4px 14px 14px; }
 form { display: flex; flex-direction: column; gap: 12px; margin: 0; }
-.box { border: 1px solid var(--line); border-radius: var(--nt-r-bar); padding: 10px 6px 4px 12px; display: flex; flex-direction: column; gap: 6px; }
+.box { border: 1px solid var(--line); border-radius: var(--nt-r-bar); padding: 10px 6px 4px 12px; display: flex; flex-direction: column; gap: 6px; cursor: text; }
 .box:focus-within { border-color: var(--muted); }
-.box label { font-weight: 600; }
+.box label { font-weight: 600; cursor: text; }
 textarea { all: unset; box-sizing: border-box; display: block; width: 100%; min-height: calc(2 * 1.45em); max-height: 40vh; field-sizing: content; padding-right: 6px; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; cursor: text; color: var(--nt-text); }
 textarea::placeholder { color: var(--muted); opacity: 1; }
 .tools { display: flex; gap: 2px; margin-left: -8px; }

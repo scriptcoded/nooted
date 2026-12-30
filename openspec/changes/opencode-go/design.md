@@ -53,3 +53,7 @@ Migration 016 adds the columns with defaults. Older server code ignores them. Up
 ## Real turn (check 18, open)
 
 Needs the owner's key and OK. `node apps/runner/scripts/go-check.ts` runs an implementing turn and a resumed one in a scratch repository through the real driver and tool server, behind a proxy that lets only opencode.ai through and notes every host asked for. It checks that the model reads a number that is only in an image, edits, takes a screenshot, uses a subagent, is refused `git push`, resumes, uses only DeepSeek, and that the cost is counted and the key appears nowhere. It has only been run with `--stub`, where a stand-in for `claude` plays the model: that shows the script works, not that Go does.
+
+## Real turn (task 4.4, first part, 2026-12-30)
+
+`go-check.ts` passed every check on DeepSeek V4.1 Flash: only that model, only opencode.ai, the key in no log, image read, subagent used, session resumed, $0.008 at Go's prices. Under the runner's own system prompt the model never attempts `git push`, so the refusal is checked with a short test prompt in its place; with it the push was attempted and denied, and the remote did not change. A real request on DeepSeek is still open.

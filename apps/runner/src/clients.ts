@@ -4,7 +4,8 @@ import { createNootedClient } from './nooted-client.ts'
 import type { NootedClient, NootedClientOptions } from './nooted-client.ts'
 import { normalizeOrigin } from './origin.ts'
 
-export type OriginStatus = { state: 'ok' | 'needs_login'; detail?: string }
+/** `untrusted`: tracked requests can outlive their origin's entry in the config; nothing may be sent there. */
+export type OriginStatus = { state: 'ok' | 'needs_login' | 'untrusted'; detail?: string }
 
 export type ClientRegistryOptions = {
   authDir: string
@@ -70,6 +71,7 @@ export function createClientRegistry(opts: ClientRegistryOptions): ClientRegistr
     },
     status(origin) {
       const n = normalizeOrigin(origin)
+      if (!trusted.includes(n)) return { state: 'untrusted' }
       const detail = needs.get(n)
       return detail === undefined ? { state: 'ok' } : { state: 'needs_login', ...(detail ? { detail } : {}) }
     },

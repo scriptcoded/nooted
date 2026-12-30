@@ -21,6 +21,8 @@ import { createPreviewRunner, createSlotAllocator, isolationEnv } from './procs.
 import { createReleaser } from './release.ts'
 import { createBrowserManager, createScreenshotService } from './screenshot.ts'
 import { createSpawner } from './spawn.ts'
+import type { Spawner } from './spawn.ts'
+import { clonePath, createCloneManager, createRepoLock } from './clones.ts'
 import { createStateStore, requestKey } from './state.ts'
 import { createToolServer } from './tools.ts'
 import { createTunnelManager } from './tunnel.ts'
@@ -60,11 +62,17 @@ type HarnessOptions = {
   heartbeatMs?: number
   /** The stub claude sleeps this long in every turn (so heartbeats happen while it runs). */
   turnSleepMs?: number
+  /** The config lists only the repo's `file://` address; `.nooted/` is pushed after the runner has started. */
+  byAddress?: boolean
 }
 
 type Harness = {
   root: string
+  /** The checkout the runner watches; with `byAddress` it is a teammate's, and the runner's is `clone`. */
   repo: string
+  clone: string
+  /** Runs once, just before the runner's next push. */
+  beforePush?: () => void
   remote: string
   port: number
   world: FakeWorld
@@ -140,7 +148,7 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       mkdirSync(join(repo, f, '..'), { recursive: true })
       writeFileSync(join(repo, f), c)
     }
-    git(repo, 'add', '-A')
+    git(repo, 'add', ...(opts.byAddress ? ['index.html', 'serve.js'] : ['-A']))
     git(repo, 'commit', '-qm', 'initial')
     git(repo, 'push', '-q', 'origin', 'main')
     git(repo, 'remote', 'set-head', 'origin', 'main')
@@ -188,7 +196,20 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const nootedFor = (origin: string) => guardedClient(clients, origin)
 
     // The same wiring as createRuntime, with the stub binaries injected.
-    const spawner = createSpawner({ killGraceMs: 500 })
+    const realSpawner = createSpawner({ killGraceMs: 500 })
+    const clonedAt = clonePath(join(root, 'state', 'repos'), `file://${remote}`)
+    let h: Harness | undefined
+    const spawner: Spawner = {
+      start: realSpawner.start,
+      run(cmd, args, o) {
+        if (cmd === 'git' && args[0] === 'push' && !args.includes('--dry-run') && o.cwd === clonedAt) {
+          const hook = h?.beforePush
+          if (h) delete h.beforePush
+          hook?.()
+        }
+        return realSpawner.run(cmd, args, o)
+      },
+    }
     const realLogger = createLogger(join(root, 'logs'), createRedactor(() => []))
     const warnings: string[] = []
     const logger: typeof realLogger = {
@@ -203,7 +224,21 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
     const port = await freePortRange(2)
     const slots = createSlotAllocator({ portBase: port, portCount: 2 })
     const preview = createPreviewRunner({ spawner, log: logger })
-    const realWorktrees = createWorktreeManager({ spawner })
+    const lock = createRepoLock()
+    const address = `file://${remote}`
+    const clones = createCloneManager({
+      reposDir: join(root, 'state', 'repos'),
+      addresses: opts.byAddress ? [address] : [],
+      spawner,
+      lock,
+      log: logger,
+      updateIntervalMs: 0,
+    })
+    cleanups.push(async () => {
+      clones.stop()
+      await clones.idle()
+    })
+    const realWorktrees = createWorktreeManager({ spawner, clones })
     let worktrees: WorktreeManager = realWorktrees
     if (opts.wtShim) {
       // Without `wt`: plain `git worktree` for create/remove (release is not reached in that walk).
@@ -243,12 +278,15 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       },
     }
     const projects = createProjectRegistry({
-      config: { origins: [fake.origin], repos: [repo], projects: [], maxCostLimitUsd: 20 },
+      config: { origins: [fake.origin], repos: [opts.byAddress ? address : repo], projects: [], maxCostLimitUsd: 20 },
       spawner,
+      clones,
     })
     const release = createReleaser({
       spawner,
       worktrees: realWorktrees,
+      lock,
+      clones,
       readStatus: async (request) => {
         const s = await nootedFor(request.origin).getStatus(request.itemId, { projectId: request.projectId })
         return { status: s.status, approved: s.approved }
@@ -259,7 +297,7 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       },
       manifest: loadManifest,
       isolationEnv: (request) =>
-        isolationEnv({ slot: request.slot!, port: slots.portFor(request.slot!), itemId: request.itemId, manifestEnv: loadManifest(repo)?.env }),
+        isolationEnv({ slot: request.slot!, port: slots.portFor(request.slot!), itemId: request.itemId, manifestEnv: loadManifest(request.settings!.repo)?.env }),
       previewRunner: preview,
       log: (request) => logger.forRequest(request.itemId, 'release', request.origin),
       pushRetryDelayMs: 0,
@@ -273,6 +311,8 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       originStatus: (origin) => clients.status(origin),
       projects,
       worktrees,
+      lock,
+      clones,
       git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
       loadManifest,
       loadGuidance,
@@ -300,9 +340,26 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       state.save()
     })
 
+    const step = async (times = 1) => {
+      for (let i = 0; i < times; i++) {
+        await orchestrator.tick()
+        await orchestrator.idle()
+        await clones.idle()
+      }
+    }
     // The first poll records the start time; items must be created after it.
-    await orchestrator.tick()
-    await orchestrator.idle()
+    await clones.ensureAll()
+    await step()
+    if (opts.byAddress) {
+      assert.ok(existsSync(join(clonedAt, 'index.html')), 'cloned')
+      assert.deepEqual(Object.keys(state.state.projects), [], 'no project before .nooted/ exists')
+      git(repo, 'add', '-A')
+      git(repo, 'commit', '-qm', 'runner settings')
+      git(repo, 'push', '-q', 'origin', 'main')
+      // One tick fetches, the next one reads what it brought.
+      await step(2)
+      assert.equal(Object.keys(state.state.projects).length, 1, 'picked up without a restart')
+    }
     const item = world.addItem(ITEM, { projectId: PROJECT, status: 'new' })
 
     const readLines = (file: string) => {
@@ -312,8 +369,9 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
         return []
       }
     }
-    const h: Harness = {
+    h = {
       root,
+      clone: clonedAt,
       repo,
       remote,
       port,
@@ -330,16 +388,11 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
       remoteMain: () => git(remote, 'rev-parse', 'refs/heads/main'),
       slotsInUse: () => slots.inUse(),
       agentComments: () => item.comments.filter((c) => c.authorKind === 'agent').map((c) => c.body),
-      async step(times = 1) {
-        for (let i = 0; i < times; i++) {
-          await orchestrator.tick()
-          await orchestrator.idle()
-        }
-      },
+      step,
       tracked: () => orchestrator.status().find((r) => r.itemId === ITEM),
       async close() {
         for (const c of cleanups.reverse()) await Promise.resolve(c()).catch(() => {})
-        const pid = h.tunnelPid()
+        const pid = this.tunnelPid()
         if (pid !== null && alive(pid)) process.kill(pid, 'SIGKILL')
         rmSync(root, { recursive: true, force: true })
         for (const k of ENV_KEYS) {
@@ -444,6 +497,57 @@ describe('end to end', () => {
       await until('tunnel process gone', () => !alive(pid))
       assert.deepEqual(h.slotsInUse(), [], 'slot is free')
       assert.deepEqual(h.failures(), [])
+    })
+  })
+
+  it('from an address only: clones, picks up pushed settings, takes on a teammate\'s push and releases', { skip: needWt }, async () => {
+    await withHarness({ byAddress: true }, async (h) => {
+      writeFileSync(join(h.repo, 'mate.txt'), 'mate\n')
+      git(h.repo, 'add', '-A')
+      git(h.repo, 'commit', '-qm', 'teammate')
+      git(h.repo, 'push', '-q', 'origin', 'main')
+      const before = h.remoteMain()
+      await walkToReview(h)
+      const wtPath = h.tracked()!.worktreePath!
+      assert.equal(h.tracked()!.settings!.repo, h.clone)
+      assert.ok(existsSync(join(wtPath, 'mate.txt')), 'the worktree starts from the teammate\'s commit')
+
+      h.world.approve(ITEM)
+      await h.step()
+      assert.equal(h.item.status, 'done', h.item.comments.at(-1)!.body)
+      assert.equal(git(h.remote, 'rev-parse', 'main~1'), before)
+      assert.match(git(h.remote, 'show', 'main:index.html'), /New heading/)
+      await until('worktree directory gone', () => !existsSync(wtPath))
+    })
+  })
+
+  it('a teammate pushing between merge and push loses nothing, and other requests carry on', { skip: needWt }, async () => {
+    await withHarness({ byAddress: true }, async (h) => {
+      await walkToReview(h)
+      let theirs = ''
+      h.beforePush = () => {
+        writeFileSync(join(h.repo, 'mate.txt'), 'mate\n')
+        git(h.repo, 'add', '-A')
+        git(h.repo, 'commit', '-qm', 'teammate')
+        git(h.repo, 'push', '-q', 'origin', 'main')
+        theirs = h.remoteMain()
+      }
+      h.world.approve(ITEM)
+      await h.step()
+
+      assert.equal(h.tracked()!.phase, 'needs_attention')
+      assert.equal(h.remoteMain(), theirs, 'the teammate\'s commit is intact')
+      assert.equal(git(h.clone, 'rev-parse', 'main'), theirs, 'the clone is back on the remote')
+      const comment = h.item.comments.at(-1)!.body
+      const ref = /refs\/nooted\/saved\/[\w-]+/.exec(comment)?.[0]
+      assert.ok(ref, comment)
+      assert.match(git(h.clone, 'show', `${ref}:index.html`), /New heading/)
+
+      h.world.addItem('req00002', { projectId: PROJECT, status: 'new' })
+      await h.step()
+      const next = h.orchestrator.status().find((r) => r.itemId === 'req00002')!
+      assert.equal(next.phase, 'discussion')
+      assert.ok(existsSync(join(next.worktreePath!, 'mate.txt')))
     })
   })
 

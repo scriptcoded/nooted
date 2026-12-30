@@ -4,6 +4,8 @@ import { createAgentDriver } from './agent.ts'
 import type { AbortableAgentDriver, TurnInput } from './agent.ts'
 import { adoptLegacyAuth, authSecrets } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
+import { createCloneManager, createRepoLock, isGitAddress } from './clones.ts'
+import type { CloneManager, RepoLock } from './clones.ts'
 import { defaultPaths, legacyOriginOf, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
 import * as gitOps from './git.ts'
@@ -38,6 +40,8 @@ export type Runtime = {
   orchestrator: Orchestrator
   /** Kills every in-flight `claude` turn (they resolve as failed turns). Call AFTER orchestrator.shutdown() has started. */
   abortAgents(): void
+  /** Clones the repos listed by address that are missing, saying so per clone. Aborting `signal` kills the work. */
+  cloneRepos(say: (line: string) => void, signal: AbortSignal): Promise<void>
   /** Closes the tool server, browser and Nooted clients and flushes state. */
   close(): Promise<void>
 }
@@ -76,7 +80,21 @@ export function resolveDirs(config: Config, env: NodeJS.ProcessEnv = process.env
   }
 }
 
-/** The pieces shared by `run` and `init`: spawner, logging with redaction, agent driver, worktrees, slots, preview runner. */
+/** The manager of the runner's own clones for the addresses in `repos`. Creating it clones nothing. */
+export function createClones(
+  config: Config,
+  deps: { spawner: Spawner; lock: RepoLock; log: Pick<Logger, 'info' | 'warn'>; env?: NodeJS.ProcessEnv },
+): CloneManager {
+  return createCloneManager({
+    reposDir: join(resolveDirs(config, deps.env).stateDir, 'repos'),
+    addresses: config.repos.filter(isGitAddress),
+    spawner: deps.spawner,
+    lock: deps.lock,
+    log: deps.log,
+  })
+}
+
+/** The pieces shared by `run` and `init`: spawner, logging with redaction, agent driver, clones, worktrees, slots, preview runner. */
 export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 'echo'> = {}) {
   const dirs = resolveDirs(config, opts.env)
   const spawner = createSpawner()
@@ -84,15 +102,17 @@ export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 
   const redactor: Redactor = createRedactor(authSecrets(dirs.authDir, [dirs.authFile]))
   const logger: Logger = createLogger(dirs.logDir, redactor, opts.echo ? { echo: opts.echo } : {})
   const agent: AbortableAgentDriver = createAgentDriver({ spawner, log: logger })
-  const worktrees: WorktreeManager = createWorktreeManager({ spawner })
+  const lock = createRepoLock()
+  const clones = createClones(config, { spawner, lock, log: logger, ...(opts.env ? { env: opts.env } : {}) })
+  const worktrees: WorktreeManager = createWorktreeManager({ spawner, clones })
   const slots: SlotAllocator = createSlotAllocator({ portBase: config.portBase, portCount: config.portCount })
   const preview: PreviewRunner = createPreviewRunner({ spawner, log: logger })
-  return { dirs, spawner, logger, agent, worktrees, slots, preview }
+  return { dirs, spawner, logger, agent, lock, clones, worktrees, slots, preview }
 }
 
 /** Builds every real dependency of the orchestrator from the config. No business logic. */
 export async function createRuntime(config: Config, opts: RuntimeOptions): Promise<Runtime> {
-  const { dirs, spawner, logger, agent, worktrees, slots, preview } = createBasics(config, opts)
+  const { dirs, spawner, logger, agent, lock, clones, worktrees, slots, preview } = createBasics(config, opts)
   const trusted = trustedOrigins(config)
   // An old single auth.json belongs to the old config's `url`: move it to that origin's file (when trusted).
   adoptLegacyAuth({
@@ -127,7 +147,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
       }
     },
   })
-  const projects = createProjectRegistry({ config, spawner, log: { write: (c) => logger.warn(c.trimEnd()) } })
+  const projects = createProjectRegistry({ config, spawner, clones, log: { write: (c) => logger.warn(c.trimEnd()) } })
   // Every call goes through the registry's guard, so a login problem marks only that origin.
   const nootedFor = (origin: string) => guardedClient(clients, origin)
   const tunnels = createTunnelManager({ spawner, log: logger })
@@ -162,6 +182,8 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
   const release = createReleaser({
     spawner,
     worktrees,
+    lock,
+    clones,
     // Authoritative fresh read. The scan starts at 0: TrackedRequest.updatedAt is the runner's own
     // clock, not the item's activity time, so it cannot be used as a lower bound.
     readStatus: async (request) => {
@@ -194,6 +216,8 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     originStatus: (origin) => clients.status(origin),
     projects,
     worktrees,
+    lock,
+    clones,
     git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
     loadManifest,
     loadGuidance,
@@ -253,8 +277,17 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
   return {
     orchestrator,
     abortAgents: () => agent.abortAll(),
+    async cloneRepos(say, signal) {
+      const stop = () => clones.stop()
+      if (signal.aborted) stop()
+      else signal.addEventListener('abort', stop, { once: true })
+      await clones.ensureAll(say)
+    },
     async close() {
       agent.abortAll()
+      // Bounded: a git call that stop() does not reach must not hold up the exit.
+      clones.stop()
+      await Promise.race([clones.idle(), new Promise((r) => setTimeout(r, 5000).unref())])
       await tools.close().catch(() => {})
       await browser.close().catch(() => {})
       await clients.close().catch(() => {})

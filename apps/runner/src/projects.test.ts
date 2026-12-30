@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { clonePath, createCloneManager, createRepoLock } from './clones.ts'
 import type { ProjectConfig } from './config.ts'
 import { createProjectRegistry, resolveProject } from './projects.ts'
 import type { RepoSettings } from './repo-config.ts'
@@ -160,5 +161,48 @@ describe('project registry', () => {
     const bad = await reg.resolveForRepo(repo)
     assert.equal(bad.ok, false)
     assert.equal(reg.projectFor(A, 'p1'), undefined)
+  })
+})
+
+describe('project registry: repos listed by address', () => {
+  const mkClones = (addresses: string[]) => {
+    const reposDir = join(realpathSync(mkdtempSync(join(tmpdir(), 'runner-projects-'))), 'repos')
+    roots.push(join(reposDir, '..'))
+    const clones = createCloneManager({ reposDir, addresses, spawner, lock: createRepoLock(), env: gitEnv, log: { info() {}, warn() {} } })
+    return { reposDir, clones }
+  }
+  const remoteOf = (repo: string) => `file://${g(repo, 'remote', 'get-url', 'origin')}`
+
+  it('resolves to the clone, and reports a missing or failed clone as a skip naming the address', async () => {
+    const address = remoteOf(mkRepo(yml('p1')))
+    const missing = 'file:///nonexistent/gone.git'
+    const { reposDir, clones } = mkClones([address, missing])
+    const reg = createProjectRegistry({ config: cfg({ repos: [address, missing] }), spawner, clones })
+    const before = await reg.resolveAll()
+    assert.deepEqual(before.projects, [])
+    assert.deepEqual(before.skipped.map((s) => s.reason), [`repo ${address}: not cloned yet`, `repo ${missing}: not cloned yet`])
+    assert.ok(!existsSync(reposDir), 'resolving never clones')
+    await clones.ensureAll()
+    const { projects, skipped } = await reg.resolveAll()
+    assert.deepEqual(projects.map((p) => p.repo), [clonePath(reposDir, address)])
+    assert.equal(skipped[0]!.repo, clonePath(reposDir, missing))
+    assert.match(skipped[0]!.reason, /^repo file:\/\/\/nonexistent\/gone\.git: .*(does not appear|not be found|does not exist)/s)
+
+    // Removed from the config: a tracked request still resolves its clone by path.
+    const removed = createProjectRegistry({ config: cfg({ repos: [] }), spawner })
+    const r = await removed.resolveForRepo(clonePath(reposDir, address), 'p1')
+    assert.ok(r.ok)
+  })
+
+  it('skips a second repo for the same project, naming both', async () => {
+    const own = mkRepo(yml('p1'))
+    const address = remoteOf(own)
+    const { reposDir, clones } = mkClones([address])
+    await clones.ensureAll()
+    const reg = createProjectRegistry({ config: cfg({ repos: [own, address] }), spawner, clones })
+    const { projects, skipped } = await reg.resolveAll()
+    assert.deepEqual(projects.map((p) => p.repo), [own])
+    assert.deepEqual(skipped, [{ repo: clonePath(reposDir, address), reason: `repo ${address}: project p1 on ${A} is already handled in ${own}` }])
+    assert.equal(reg.projectFor(A, 'p1')?.repo, own)
   })
 })

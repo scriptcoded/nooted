@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline/promises'
 import { basename, delimiter, join } from 'node:path'
 import * as gitOps from './git.ts'
 import { adoptLegacyAuth, authFileFor, login as defaultLogin, NeedsLoginError } from './auth.ts'
+import { createRepoLock, isGitAddress, parseGitAddress, repoName } from './clones.ts'
 import { defaultPaths, legacyOriginOf, loadConfig, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
 import { defaultDoctorDeps, runDoctor } from './doctor.ts'
@@ -12,7 +13,7 @@ import { runInit } from './init.ts'
 import { NoUsableOriginError } from './orchestrator.ts'
 import { normalizeOrigin, sameOrigin } from './origin.ts'
 import { createProjectRegistry } from './projects.ts'
-import { createBasics, createRuntime, enqueueAdoption, resolveDirs } from './runtime.ts'
+import { createBasics, createClones, createRuntime, enqueueAdoption, resolveDirs } from './runtime.ts'
 import type { Runtime, RuntimeOptions } from './runtime.ts'
 import { createSpawner } from './spawn.ts'
 import { createStateStore, requestKey } from './state.ts'
@@ -70,7 +71,10 @@ export type CliDeps = {
   stderr(text: string): void
   env: NodeJS.ProcessEnv
   hasBinary(name: string): boolean
-  createRuntime(config: Config, opts: RuntimeOptions): Promise<Pick<Runtime, 'orchestrator' | 'abortAgents' | 'close'>>
+  createRuntime(
+    config: Config,
+    opts: RuntimeOptions,
+  ): Promise<Pick<Runtime, 'orchestrator' | 'abortAgents' | 'close'> & Partial<Pick<Runtime, 'cloneRepos'>>>
   login: typeof defaultLogin
   /** Reads one pasted line for `login` (the redirect URL fallback). Default: a line from stdin. */
   readRedirect?: (signal: AbortSignal) => Promise<string>
@@ -104,8 +108,23 @@ async function readRedirectFromStdin(signal: AbortSignal): Promise<string> {
 /** A resolved project as the CLI needs it. */
 export type CliProject = { origin: string; projectId: string; name?: string; repo: string; model?: string }
 
-async function defaultListProjects(config: Config): Promise<CliProject[]> {
-  const registry = createProjectRegistry({ config, spawner: createSpawner(), log: { write: () => {} } })
+/** For reading only: nothing outside `run` clones. */
+function readOnlyClones(config: Config, env: NodeJS.ProcessEnv) {
+  return createClones(config, { spawner: createSpawner(), lock: createRepoLock(), log: { info() {}, warn() {} }, env })
+}
+
+/** One line per repo listed by address that has no clone, so its projects are not known. */
+function notCloned(config: Config, env: NodeJS.ProcessEnv): string {
+  const clones = readOnlyClones(config, env)
+  return clones
+    .entries()
+    .filter((e) => clones.problem(e.path) !== null)
+    .map((e) => `${e.address}: not cloned yet (\`nooted-runner run\` clones it)\n`)
+    .join('')
+}
+
+async function defaultListProjects(config: Config, env: NodeJS.ProcessEnv): Promise<CliProject[]> {
+  const registry = createProjectRegistry({ config, spawner: createSpawner(), clones: readOnlyClones(config, env), log: { write: () => {} } })
   const { projects } = await registry.resolveAll()
   return projects.map((p) => ({ origin: p.origin, projectId: p.projectId, ...(p.name ? { name: p.name } : {}), repo: p.repo, ...(p.model ? { model: p.model } : {}) }))
 }
@@ -160,6 +179,15 @@ function parseArgs(argv: string[]): Parsed {
   out.command = rest[0] ?? ''
   out.positionals = rest.slice(1)
   return out
+}
+
+/** The normalized form of an address; undefined for one that does not parse. */
+function parseKey(address: string): string | undefined {
+  try {
+    return parseGitAddress(address).key
+  } catch {
+    return undefined
+  }
 }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -229,7 +257,7 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
   }
   const configPath = args.config ?? defaultPaths(deps.env).configFile
   const needNoArgs = (): boolean => args.positionals.length === 0
-  const listProjects = (config: Config) => (deps.listProjects ?? defaultListProjects)(config)
+  const listProjects = (config: Config) => (deps.listProjects ? deps.listProjects(config) : defaultListProjects(config, deps.env))
 
   try {
     switch (args.command) {
@@ -256,7 +284,7 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
                 return m[0]?.origin
               })())
           if (!found) {
-            deps.stderr(`Unknown project ${target}: pass an origin URL or a known project id or name.\n`)
+            deps.stderr(`Unknown project ${target}: pass an origin URL or a known project id or name.\n${notCloned(config, deps.env)}`)
             return 1
           }
           origin = normalizeOrigin(found)
@@ -296,20 +324,6 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
           deps.stderr(missing.join('\n') + '\n')
           return 1
         }
-        let resolved: CliProject[] | null = null
-        try {
-          resolved = await listProjects(config)
-        } catch {
-          // The banner is informational; the runner reports resolution problems itself.
-        }
-        const dirs = resolveDirs(config, deps.env)
-        const origins = new Set(resolved?.map((p) => p.origin))
-        const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
-        deps.stdout(
-          `nooted-runner ${args.dryRun ? '(dry run) ' : ''}started: ${resolved ? `${plural(resolved.length, 'project')} on ${plural(origins.size, 'origin')}` : 'projects not resolved yet'}, polling every ${config.pollIntervalMs / 1000}s.\n` +
-            `  Logs: ${dirs.logDir} (runner.log; per-request agent/preview logs in subfolders)\n` +
-            `  Events are echoed below. Ctrl-C to stop.\n`,
-        )
         const runtime = await deps.createRuntime(config, {
           dryRun: args.dryRun,
           configPath,
@@ -326,7 +340,25 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
         })
         let code = 0
         try {
-          await runtime.orchestrator.run(abort.signal)
+          // Clones first, so the banner counts their projects. A failed clone is reported and retried while running.
+          await runtime.cloneRepos?.((line) => deps.stdout(`${line}\n`), abort.signal)
+          if (!abort.signal.aborted) {
+            let resolved: CliProject[] | null = null
+            try {
+              resolved = await listProjects(config)
+            } catch {
+              // The banner is informational; the runner reports resolution problems itself.
+            }
+            const dirs = resolveDirs(config, deps.env)
+            const origins = new Set(resolved?.map((p) => p.origin))
+            const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+            deps.stdout(
+              `nooted-runner ${args.dryRun ? '(dry run) ' : ''}started: ${resolved ? `${plural(resolved.length, 'project')} on ${plural(origins.size, 'origin')}` : 'projects not resolved yet'}, polling every ${config.pollIntervalMs / 1000}s.\n` +
+                `  Logs: ${dirs.logDir} (runner.log; per-request agent/preview logs in subfolders)\n` +
+                `  Events are echoed below. Ctrl-C to stop.\n`,
+            )
+            await runtime.orchestrator.run(abort.signal)
+          }
         } catch (e) {
           code = 1
           deps.stderr(e instanceof NeedsLoginError ? 'Run `nooted-runner login`\n' : e instanceof NoUsableOriginError ? `${e.message}\n` : `${errMsg(e)}\n`)
@@ -435,7 +467,7 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
         if (args.project) {
           const m = matchProjects(all, args.project)
           if (m.length === 0) {
-            deps.stderr(`Project ${args.project} is not a configured project (known: ${all.map((p) => p.name ?? p.projectId).join(', ') || 'none'}).\n`)
+            deps.stderr(`Project ${args.project} is not a configured project (known: ${all.map((p) => p.name ?? p.projectId).join(', ') || 'none'}).\n${notCloned(config, deps.env)}`)
             return 1
           }
           if (new Set(m.map((p) => p.origin)).size > 1) throw ambiguous(args.project, m)
@@ -443,7 +475,11 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
         } else if (all.length === 1) {
           chosen = all[0]!
         } else {
-          return usage(all.length === 0 ? 'No projects resolve from the config; check the runner config and repo settings.' : 'Several projects are configured: pass --project <id>')
+          return usage(
+            all.length === 0
+              ? `No projects resolve from the config; check the runner config and repo settings.\n${notCloned(config, deps.env)}`.trimEnd()
+              : 'Several projects are configured: pass --project <id>',
+          )
         }
         const dirs = resolveDirs(config, deps.env)
         const store = createStateStore(dirs.stateFile, Date.now, { ...(legacyOriginOf(config) ? { legacyOrigin: legacyOriginOf(config)! } : {}) })
@@ -465,10 +501,21 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
         const resolved = matchProjects((await listProjects(config)).filter((p) => !wantOrigin || p.origin === wantOrigin), key)
         if (new Set(resolved.map((p) => p.origin)).size > 1) throw ambiguous(key, resolved)
         const entry = config.projects.find((p) => p.id === key) ?? config.projects.find((p) => p.name === key)
-        const repoPath = resolved[0]?.repo ?? entry?.repo ?? config.repos.find((r) => r === key || basename(r) === key)
+        const repoPath = resolved[0]?.repo ?? entry?.repo ?? config.repos.find((r) => !isGitAddress(r) && (r === key || basename(r) === key))
+        // What init writes is for a person to review and commit, which a clone of the runner's own cannot offer.
+        const clones = readOnlyClones(config, deps.env)
+        const sameRepo = (a: string) => a === key || repoName(a) === key || (isGitAddress(key) && parseKey(key) === parseKey(a))
+        const byAddress = clones.entries().find((e) => (repoPath ? e.path === repoPath : sameRepo(e.address)))
+        if (byAddress || (repoPath && clones.isManaged(repoPath))) {
+          deps.stderr(
+            `${byAddress?.address ?? repoPath} is a clone of the runner's own, so \`init\` writes nothing there. ` +
+              'Run it on a checkout of your own, listed by path in `repos`, or commit the files in `.nooted/` by hand.\n',
+          )
+          return 1
+        }
         if (!repoPath) {
           const known = [...config.projects.map((p) => p.name ?? p.id), ...config.repos]
-          deps.stderr(`Project ${key} is not in the config (known: ${known.join(', ') || 'none'}).\n`)
+          deps.stderr(`Project ${key} is not in the config (known: ${known.join(', ') || 'none'}).\n${notCloned(config, deps.env)}`)
           return 1
         }
         const model = resolved[0]?.model ?? entry?.model

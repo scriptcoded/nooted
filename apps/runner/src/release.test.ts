@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createCloneManager, createRepoLock, type RepoLock } from './clones.ts'
 import { matchesProtected, type PushResult } from './git.ts'
 import { createPreviewRunner } from './procs.ts'
 import { createReleaser, type ReleaseDeps } from './release.ts'
@@ -41,11 +42,13 @@ function commitFile(cwd: string, file: string, content: string, msg = file) {
   g(cwd, 'commit', '-qm', msg)
 }
 
-function setup(opts: { files?: Record<string, string>; manifest?: { test?: string } | null; push?: ReleaseDeps['push']; protectedPaths?: string[] } = {}) {
+function setup(opts: { files?: Record<string, string>; manifest?: { test?: string } | null; push?: ReleaseDeps['push']; protectedPaths?: string[]; managed?: boolean; lock?: RepoLock } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'runner-rel-')))
   roots.push(root)
   const remote = join(root, 'remote.git')
-  const repo = join(root, 'repo')
+  // A clone of the runner's own is any checkout directly under its repos folder.
+  const reposDir = join(root, 'repos')
+  const repo = opts.managed ? join(reposDir, 'shop') : join(root, 'repo')
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { env: gitEnv })
   execFileSync('git', ['clone', '-q', remote, repo], { env: gitEnv, stdio: 'ignore' })
   commitFile(repo, 'a.txt', 'a\n', 'init')
@@ -78,9 +81,13 @@ function setup(opts: { files?: Record<string, string>; manifest?: { test?: strin
     worktreePath: wt,
     reviewedSha,
   } as TrackedRequest
+  const lock = opts.lock ?? createRepoLock()
+  const clones = createCloneManager({ reposDir, addresses: [], spawner, lock, env: gitEnv, log: { info() {}, warn() {} } })
   const release = createReleaser({
     spawner,
-    worktrees: createWorktreeManager({ spawner }),
+    lock,
+    clones,
+    worktrees: createWorktreeManager({ spawner, clones }),
     readStatus: async () => ({ status: state.status, approved: state.approved }),
     isAgentTurnRunning: () => state.turn,
     manifest: () => (opts.manifest === undefined ? null : opts.manifest === null ? null : ({ start: 'true', ready: { path: '/', timeoutSeconds: 1 }, ...opts.manifest })),
@@ -307,5 +314,84 @@ describe('release with wt', { skip: needWt }, () => {
     assert.equal(s.calls.filter((c) => c.cmd === 'wt' && c.args[0] === 'merge').length, mergesBefore)
     assert.equal(s.remoteMain(), (resumed as { commit: string }).commit)
     noForce(s.calls)
+  })
+})
+
+describe('release in a clone of the runner\'s own', { skip: needWt }, () => {
+  const rejected = async (): Promise<PushResult> => ({ ok: false, rejected: true, message: '! [rejected] main -> main (fetch first)' })
+
+  it('rejected push: keeps the merged commit, sets the clone back to the remote and names both', async () => {
+    const { push } = await import('./git.ts')
+    let merged = ''
+    const s = setup({
+      managed: true,
+      push: async (sp, o) => {
+        merged = g(s.repo, 'rev-parse', 'main')
+        advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+        return push(sp, o)
+      },
+    })
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'needs_attention')
+    const ref = /refs\/nooted\/saved\/abc-\d+/.exec(out.message)?.[0]
+    assert.ok(ref, out.message)
+    assert.match(out.message, /rejected the push.*nothing was forced/)
+    assert.match(out.message, /other requests are unaffected/)
+    assert.ok(out.message.includes(merged.slice(0, 8)))
+    assert.equal(g(s.repo, 'rev-parse', ref), merged)
+    assert.equal(g(s.repo, 'rev-parse', 'main'), s.remoteMain())
+    assert.equal(g(s.remote, 'ls-tree', '--name-only', 'main').includes('feature.txt'), false)
+    noForce(s.calls.filter((c) => c.args[0] !== 'checkout'))
+  })
+
+  it('says so when the clone cannot be set back', async () => {
+    const s = setup({
+      managed: true,
+      push: async () => {
+        // A stale lock file makes the reset fail.
+        writeFileSync(join(s.repo, '.git', 'index.lock'), '')
+        return rejected()
+      },
+    })
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'needs_attention')
+    assert.match(out.message, /rejected the push.*setting the runner's clone back failed.*cannot start/)
+  })
+
+  it('a network failure keeps the commit and stays push_pending', async () => {
+    const s = setup({ managed: true, push: async () => ({ ok: false, rejected: false, message: 'network down' }) })
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'push_pending')
+    assert.notEqual(g(s.repo, 'rev-parse', 'main'), s.remoteMain())
+    assert.equal(g(s.repo, 'for-each-ref', 'refs/nooted'), '')
+  })
+
+  it('a checkout listed by path keeps its merged commit after a rejected push', async () => {
+    const s = setup({ push: rejected })
+    const out = await s.release(s.request, { dryRun: false })
+    assert.match(out.message, /merged locally but not pushed/)
+    assert.notEqual(g(s.repo, 'rev-parse', 'main'), s.remoteMain())
+    assert.equal(g(s.repo, 'for-each-ref', 'refs/nooted'), '')
+  })
+
+  it('holds the lock to prepare and to merge and push, not while tests run', async () => {
+    const lock = createRepoLock()
+    const seen: string[] = []
+    let hold = 0
+    const s = setup({
+      managed: true,
+      manifest: { test: 'sleep 0.3' },
+      lock: { ...lock, run: (repo, fn) => (seen.push(`hold ${++hold}`), lock.run(repo, fn)) },
+      push: async (sp, o) => {
+        seen.push(`push busy=${lock.busy(o.repo)}`)
+        const { push } = await import('./git.ts')
+        return push(sp, o)
+      },
+    })
+    const done = s.release(s.request, { dryRun: false })
+    for (let i = 0; i < 200 && !s.calls.some((c) => c.cmd === 'sh'); i++) await new Promise((r) => setTimeout(r, 5))
+    assert.equal(lock.busy(s.repo), false)
+    assert.equal((await done).kind, 'released')
+    assert.deepEqual(seen, ['hold 1', 'hold 2', 'push busy=true'])
   })
 })

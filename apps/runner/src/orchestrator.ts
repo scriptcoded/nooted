@@ -5,6 +5,7 @@ import type { SaveWorkOptions, SaveWorkResult } from './git.ts'
 import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, type AttentionCause } from './activity.ts'
 import { NeedsLoginError } from './auth.ts'
 import type { OriginStatus } from './clients.ts'
+import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
 import type { AgentActivityState, ChangeEntry, NootedClient } from './nooted-client.ts'
@@ -74,6 +75,10 @@ export type OrchestratorDeps = {
   /** Resolved projects (global entries and repo-local settings under the trust rules). */
   projects: Pick<ProjectRegistry, 'resolveAll' | 'resolveForRepo' | 'projectFor'>
   worktrees: Pick<WorktreeManager, 'prepareRepo' | 'uniqueBranch' | 'create' | 'remove'>
+  /** The lock shared with release and the clone manager. */
+  lock?: RepoLock
+  /** The runner's own clones, kept up to date from tick(). */
+  clones?: Pick<CloneManager, 'refreshDue'>
   git: {
     snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }>
     /** Safety net before a dismissed or done request's worktree and branch are deleted. */
@@ -146,6 +151,7 @@ const ended = (status: string) => status === 'done' || status === 'dismissed'
 
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const { config, state, logger } = deps
+  const lock = deps.lock ?? createRepoLock()
   const now = deps.now ?? Date.now
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const newSessionId = deps.newSessionId ?? randomUUID
@@ -216,6 +222,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const nc = (r: TrackedRequest) => deps.nootedFor(r.origin)
   const rlog = (r: TrackedRequest, name: string) => logger.forRequest(r.itemId, name, r.origin)
   const usable = (origin: string) => deps.originStatus(origin).state === 'ok'
+  /** No longer in `origins`: its requests are set aside, with nothing running, until the config lists it again. */
+  const untrusted = (origin: string) => deps.originStatus(origin).state === 'untrusted'
   /** Requests whose repo settings stopped resolving: warned once each. */
   const settingsWarned = new Set<string>()
   /** Origins we already logged as skipped (cleared when usable again). */
@@ -1019,19 +1027,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     const p = settingsOf(resolved.project)
     patch(id, { settings: p })
-    const prep = await deps.worktrees.prepareRepo({ repo: p.repo, remote: p.remote })
-    if (!prep.ok) return fail(prep.reason)
-    let created: { path: string }
-    let branch: string
-    try {
-      branch = await deps.worktrees.uniqueBranch({ repo: p.repo, branch: branchFor(req.itemId) })
-      created = await deps.worktrees.create({ repo: p.repo, branch })
-    } catch (e) {
-      return fail(`creating the worktree failed: ${errMsg(e)}`)
-    }
+    // One hold of the lock, so no update or release moves the default branch between the check and the worktree.
+    const made = await lock.run(p.repo, async () => {
+      const prep = await deps.worktrees.prepareRepo({ repo: p.repo, remote: p.remote })
+      if (!prep.ok) return { ok: false as const, reason: prep.reason }
+      try {
+        const branch = await deps.worktrees.uniqueBranch({ repo: p.repo, branch: branchFor(req.itemId) })
+        const { path } = await deps.worktrees.create({ repo: p.repo, branch })
+        return { ok: true as const, branch, path }
+      } catch (e) {
+        return { ok: false as const, reason: `creating the worktree failed: ${errMsg(e)}` }
+      }
+    })
+    if (!made.ok) return fail(made.reason)
+    const { branch, path } = made
     patch(id, {
       branch,
-      worktreePath: created.path,
+      worktreePath: path,
       lastError: null,
       ...(req.sessionStarted ? { sessionId: newSessionId(), sessionStarted: false } : {}),
     })
@@ -1044,7 +1056,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   function startQueue(): void {
     const all = state.list().filter((r) => r.phase !== 'done')
-    let active = all.filter((r) => r.worktreePath !== null || starting.has(keyOf(r))).length
+    let active = all.filter((r) => !untrusted(r.origin) && (r.worktreePath !== null || starting.has(keyOf(r)))).length
     const queued = all
       .filter((r) => r.phase === 'triage' && r.worktreePath === null && !running.has(keyOf(r)))
       .sort((a, b) => a.createdAt - b.createdAt || (keyOf(a) < keyOf(b) ? -1 : 1))
@@ -1166,6 +1178,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     for (const r of state.list()) {
       if (r.phase === 'done' || !r.worktreePath) continue
       const id = keyOf(r)
+      if (untrusted(r.origin)) {
+        if (r.slot !== null) deps.slots.reserve(r.slot) // still its own when it comes back
+        continue
+      }
       if (!pathExists(r.worktreePath)) {
         if (r.slot !== null) deps.slots.release(r.slot)
         patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false })
@@ -1196,10 +1212,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- origins -----------------------------------------------------------------------------------
 
-  /** Every origin in play: those of the resolved projects and of tracked, unfinished requests. */
+  /** Every trusted origin in play: those of the resolved projects and of tracked, unfinished requests. */
   function originsInPlay(): string[] {
     const all = new Set(activeOrigins)
-    for (const r of state.list()) if (r.phase !== 'done') all.add(r.origin)
+    for (const r of state.list()) if (r.phase !== 'done' && !untrusted(r.origin)) all.add(r.origin)
     return [...all]
   }
 
@@ -1222,6 +1238,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
   }
 
+  /** Says once per origin which requests are set aside because the config no longer lists it. */
+  function noteUntrusted(): void {
+    const counts = new Map<string, number>()
+    for (const r of state.list()) if (r.phase !== 'done' && untrusted(r.origin)) counts.set(r.origin, (counts.get(r.origin) ?? 0) + 1)
+    for (const [origin, n] of counts) {
+      if (skippedOrigins.has(origin)) continue
+      skippedOrigins.add(origin)
+      logger.warn(`setting aside ${n} request${n === 1 ? '' : 's'} on ${origin}, which is not in \`origins\`; add it to the runner config and restart to continue`)
+    }
+  }
+
   /** In-flight requests whose repo settings stopped resolving keep running on their snapshot; say so once. */
   function noteUnresolved(resolved: { projects: ResolvedProject[]; skipped: { repo: string; reason: string }[] }): void {
     const ok = new Set(resolved.projects.map((p) => projectKey(p.origin, p.projectId)))
@@ -1237,6 +1264,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   async function tick(): Promise<void> {
     if (stopping) return
+    // Not awaited: a slow remote must not delay polling. What it brings is read on a later tick.
+    deps.clones?.refreshDue()
     let resolved: Awaited<ReturnType<typeof deps.projects.resolveAll>>
     try {
       resolved = await deps.projects.resolveAll()
@@ -1246,6 +1275,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     activeOrigins = [...new Set(resolved.projects.map((p) => p.origin))]
     noteUnresolved(resolved)
+    noteUntrusted()
     await probeOrigins()
     if (!recovered) {
       recovered = true

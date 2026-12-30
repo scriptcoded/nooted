@@ -1,3 +1,4 @@
+import { isGitAddress, type CloneManager } from './clones.ts'
 import { trustedOrigins, type Config, type ProjectConfig } from './config.ts'
 import { listRemotes } from './git.ts'
 import type { LogSink } from './log.ts'
@@ -79,22 +80,44 @@ export type ProjectRegistry = ReturnType<typeof createProjectRegistry>
  * Resolves every watched repo (`config.repos` plus `projects[].repo`, deduped). Settings are read with
  * loadRepoSettings, which never fetches: the caller fetches when it prepares a repo. A bad file or a git
  * failure skips only that repo. The cache holds the latest resolution per repo (a repo that now fails is
- * dropped from it, so its project stops). Each distinct skip reason is logged once.
+ * dropped from it, so its project stops). Each distinct skip reason is logged once. A git address in `repos`
+ * is watched in the runner's clone of it, so every `repo` here is a path; messages name the address.
  */
 export function createProjectRegistry(deps: {
   config: Pick<Config, 'url' | 'origins' | 'repos' | 'projects' | 'maxCostLimitUsd'>
   spawner: Spawner
   log?: LogSink
+  /** Needed when `repos` lists git addresses. Only read here: resolving never clones. */
+  clones?: Pick<CloneManager, 'entries' | 'problem'>
 }) {
-  const { config, spawner } = deps
+  const { config, spawner, clones } = deps
   const trusted = trustedOrigins(config)
   const legacyOrigin = config.url
   const logged = new Set<string>()
   let cache = new Map<string, ResolvedProject[]>()
 
-  const repoList = () => [...new Set([...config.repos, ...config.projects.map((p) => p.repo)])]
+  /** Clone path -> the address it was cloned from. */
+  const addresses = new Map((clones?.entries() ?? []).map((e) => [e.path, e.address]))
+  const pathOf = (repo: string) => {
+    if (!isGitAddress(repo)) return repo
+    const entry = clones?.entries().find((e) => e.address === repo)
+    if (!entry) throw new Error(`no clone is set up for ${repo}`)
+    return entry.path
+  }
+  const watched = config.repos.map(pathOf)
+  const nameOf = (repo: string) => addresses.get(repo) ?? repo
+  const repoList = () => [...new Set([...watched, ...config.projects.map((p) => p.repo)])]
 
   async function resolveRepo(repo: string): Promise<ResolveResult[]> {
+    const address = addresses.get(repo)
+    if (address === undefined) return readRepo(repo)
+    const problem = clones!.problem(repo)
+    if (problem !== null) return [{ ok: false, skip: { repo, reason: `repo ${address}: ${problem}` } }]
+    const results = await readRepo(repo)
+    return results.map((r) => (r.ok ? r : { ok: false, skip: { repo, reason: r.skip.reason.replaceAll(repo, address) } }))
+  }
+
+  async function readRepo(repo: string): Promise<ResolveResult[]> {
     const entries = config.projects.filter((p) => p.repo === repo)
     const fail = (reason: string): ResolveResult[] => [{ ok: false, skip: { repo, reason } }]
     try {
@@ -136,8 +159,18 @@ export function createProjectRegistry(deps: {
       const next = new Map<string, ResolvedProject[]>()
       const projects: ResolvedProject[] = []
       const skipped: ProjectSkip[] = []
+      /** Project -> the first repo that leads to it; a second one would handle every request twice. */
+      const taken = new Map<string, string>()
       for (const repo of repoList()) {
-        const results = await resolveRepo(repo)
+        const results = (await resolveRepo(repo)).map((r): ResolveResult => {
+          if (!r.ok) return r
+          const key = `${r.project.origin}\0${r.project.projectId}`
+          const first = taken.get(key)
+          if (first === undefined) taken.set(key, repo)
+          if (first === undefined || first === repo) return r
+          const reason = `repo ${nameOf(repo)}: project ${r.project.projectId} on ${r.project.origin} is already handled in ${nameOf(first)}`
+          return { ok: false, skip: { repo, reason } }
+        })
         note(results)
         for (const r of results) {
           if (r.ok) {

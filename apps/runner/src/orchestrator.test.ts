@@ -8,6 +8,7 @@ import { NeedsLoginError } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
 import { parseManifest, type PreviewManifest } from './manifest.ts'
 import type { ChangeEntry, NootedClient } from './nooted-client.ts'
+import { createRepoLock } from './clones.ts'
 import { createOrchestrator, NoUsableOriginError, type Orchestrator, type OrchestratorConfig } from './orchestrator.ts'
 import { sameOrigin } from './origin.ts'
 import { createSlotAllocator } from './procs.ts'
@@ -41,6 +42,8 @@ type Opts = {
   second?: boolean
   /** Settings of the default project (p1 on ORIGIN). */
   project?: Partial<ResolvedProject>
+  /** Extra orchestrator dependencies (lock, clones). */
+  deps?: Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones'>
 }
 
 function harness(o: Opts = {}) {
@@ -374,6 +377,7 @@ function harness(o: Opts = {}) {
       return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
     })(),
     pathExists: () => o.worktreeExists !== false,
+    ...o.deps,
   })
 
   const h = {
@@ -449,6 +453,34 @@ async function toReview(h: ReturnType<typeof harness>, id = 'r1') {
   await h.settle()
   assert.equal(h.phase(id), 'review')
 }
+
+describe('clones of the runner\'s own', () => {
+  it('asks for updates on every tick, and prepares and creates a worktree under one hold of the lock', async () => {
+    const lock = createRepoLock()
+    let ticks = 0
+    const holds: string[] = []
+    const h = harness({
+      deps: {
+        clones: { refreshDue: () => void ticks++ },
+        lock: {
+          ...lock,
+          run: (repo, fn) =>
+            lock.run(repo, async () => {
+              const before = [h.worktrees.prepared.length, h.worktrees.created.length]
+              const out = await fn()
+              holds.push(`${repo} prepared ${h.worktrees.prepared.length - before[0]!} created ${h.worktrees.created.length - before[1]!}`)
+              return out
+            }),
+        },
+      },
+    })
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.equal(ticks, 2)
+    assert.deepEqual(holds, ['/repo prepared 1 created 1'])
+  })
+})
 
 describe('tracking and triage', () => {
   it('tracks a new request, creates the worktree and runs a read-only triage turn', async () => {
@@ -1329,6 +1361,30 @@ describe('origin failure isolation', () => {
     await h.settle()
     assert.equal(h.registry.status(ORIGIN).state, 'ok')
     assert.ok(h.req('a2'), 'polling resumed after the origin worked again')
+  })
+
+  it('a request on an origin that is no longer trusted is set aside: said once, nothing sent, no place taken', async () => {
+    const seed = harness()
+    await seed.boot()
+    seed.add('a1')
+    await seed.settle()
+    const gone = 'https://gone.test'
+    const old = { ...seed.req('a1')!, origin: gone, itemId: 'old1', phase: 'review' as const, slot: 0 }
+
+    const h = harness({ config: { maxActive: 1 } })
+    h.state.put(old)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    await h.settle()
+    assert.equal(h.phase('r1'), 'discussion', 'the only place is free for the other project')
+    const about = h.logs.filter((l) => l.includes(gone))
+    assert.equal(about.length, 1, about.join('\n'))
+    assert.match(about[0]!, /setting aside 1 request .*not in `origins`/)
+    assert.deepEqual(h.logs.filter((l) => l.startsWith('ERROR')), [])
+    const { updatedAt: _a, ...before } = old
+    const { updatedAt: _b, ...after } = h.state.get(h.makeKey('old1', gone))!
+    assert.deepEqual(after, before, 'it is kept as it was')
   })
 
   it('run() does not throw when only one origin needs login, and exits with a clear error when none is usable', async () => {

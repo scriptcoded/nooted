@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import { createCloneManager, createRepoLock } from './clones.ts'
 import { createSpawner } from './spawn.ts'
 import { branchFor, createWorktreeManager } from './worktree.ts'
 
@@ -115,6 +116,23 @@ describe('worktree manager (real wt)', { skip }, () => {
     advanceRemote(root, remote, 'r3.txt', '3')
     const diverged = await m.prepareRepo({ repo, remote: 'origin' })
     assert.match(!diverged.ok ? diverged.reason : '', /diverged/)
+  })
+
+  it('prepareRepo fast-forwards a clone of the runner\'s own instead of refusing, but never drops local commits', async () => {
+    const { root, remote, repo } = setup()
+    const clones = createCloneManager({ reposDir: root, addresses: [], spawner: createSpawner(), lock: createRepoLock(), env: gitEnv, log: { info() {}, warn() {} } })
+    const m = createWorktreeManager({ spawner: createSpawner(), clones })
+    advanceRemote(root, remote, 'r1.txt', '1')
+    assert.deepEqual(await m.prepareRepo({ repo, remote: 'origin' }), { ok: true, defaultBranch: 'main' })
+    assert.ok(existsSync(join(repo, 'r1.txt')))
+    writeFileSync(join(repo, 'l.txt'), 'l')
+    g(repo, 'add', '-A')
+    g(repo, 'commit', '-qm', 'local')
+    const ahead = await m.prepareRepo({ repo, remote: 'origin' })
+    assert.match(!ahead.ok ? ahead.reason : '', /1 commit ahead of origin\/main/)
+    rmSync(remote, { recursive: true })
+    const gone = await m.prepareRepo({ repo, remote: 'origin' })
+    assert.match(!gone.ok ? gone.reason : '', /git fetch failed/)
   })
 
   it('prepareRepo falls back when the remote HEAD is not recorded', async () => {

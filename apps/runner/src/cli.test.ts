@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +8,8 @@ import { NeedsLoginError, authFileFor } from './auth.ts'
 import { NoUsableOriginError } from './orchestrator.ts'
 import { originSlug } from './origin.ts'
 import { compactEcho, main, preflight, REQUIRED_BINARIES, type CliDeps, type CliProject } from './cli.ts'
-import { defaultPaths } from './config.ts'
+import { defaultPaths, loadConfig } from './config.ts'
+import { createRuntime } from './runtime.ts'
 import { createStateStore, requestKey, type TrackedRequest } from './state.ts'
 
 const ORIGIN = 'https://nooted.test'
@@ -602,5 +604,114 @@ describe('doctor', () => {
     const f = fakes(setup().env)
     await main(['--help'], f.deps)
     assert.match(f.out, /doctor \[item-id\]/)
+  })
+})
+
+describe('repos listed by address', () => {
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+  const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim()
+
+  /** A config naming one address: a bare repo with committed runner settings, or one that does not exist. */
+  function byAddress(exists = true) {
+    const dir = mkdtempSync(join(tmpdir(), 'cli-addr-'))
+    const remote = join(dir, 'shop.git')
+    if (exists) {
+      g(dir, 'init', '-q', '--bare', '-b', 'main', remote)
+      g(dir, 'clone', '-q', remote, 'mate')
+      const mate = join(dir, 'mate')
+      mkdirSync(join(mate, '.nooted'))
+      writeFileSync(join(mate, '.nooted', 'runner.yml'), `url: ${ORIGIN}\nproject: p1\n`)
+      g(mate, 'add', '-A')
+      g(mate, 'commit', '-qm', 'init')
+      g(mate, 'push', '-q', 'origin', 'main')
+    }
+    const address = `file://${remote}`
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg'), XDG_STATE_HOME: join(dir, 'state') }
+    const configFile = join(dir, 'config.json')
+    writeFileSync(configFile, JSON.stringify({ repos: [address], origins: [ORIGIN], pollIntervalMs: 20 }))
+    const reposDir = join(defaultPaths(env).stateDir, 'repos')
+    return { dir, address, env, configFile, reposDir }
+  }
+
+  /** The fakes with the real project registry. */
+  const realProjects = (env: NodeJS.ProcessEnv) => {
+    const f = fakes(env)
+    delete f.deps.listProjects
+    return f
+  }
+
+  it('run clones before the banner, and Ctrl-C during a clone exits without polling', async () => {
+    const s = setup()
+    const f = fakes(s.env)
+    const inner = f.deps.createRuntime
+    f.deps.createRuntime = async (c, o) => ({ ...(await inner(c, o)), cloneRepos: async (say) => say('Cloning x…') })
+    assert.equal(await main(['run', '--config', s.configFile], f.deps), 0)
+    assert.ok(f.out.indexOf('Cloning x…') < f.out.indexOf('nooted-runner started'))
+
+    const stuck = fakes(s.env, async (_s, calls) => void calls.push('run'))
+    const base = stuck.deps.createRuntime
+    let cloning = false
+    stuck.deps.createRuntime = async (c, o) => ({
+      ...(await base(c, o)),
+      cloneRepos: (_say, signal) => {
+        cloning = true
+        return new Promise<void>((r) => signal.addEventListener('abort', () => r()))
+      },
+    })
+    const done = main(['run', '--config', s.configFile], stuck.deps)
+    for (let i = 0; i < 100 && !cloning; i++) await new Promise((r) => setTimeout(r, 10))
+    stuck.fire()
+    assert.equal(await done, 0)
+    assert.ok(!stuck.calls.includes('run'))
+    assert.ok(stuck.calls.includes('close'))
+  })
+
+  it('run keeps running when every clone fails', async () => {
+    const s = byAddress(false)
+    const f = realProjects(s.env)
+    f.deps.createRuntime = createRuntime
+    let exited = false
+    const done = main(['run', '--config', s.configFile], f.deps).finally(() => (exited = true))
+    try {
+      for (let i = 0; i < 300 && !f.out.includes('started'); i++) await new Promise((r) => setTimeout(r, 10))
+      await new Promise((r) => setTimeout(r, 200))
+      assert.equal(exited, false, f.err)
+      assert.match(f.out, /WARN .*could not clone/)
+      assert.match(f.out, /started: 0 projects/)
+    } finally {
+      f.fire()
+    }
+    assert.equal(await done, 0)
+  })
+
+  it('adopt and login never clone, and say the repo is not cloned yet', async () => {
+    const s = byAddress()
+    const f = realProjects(s.env)
+    assert.equal(await main(['adopt', 'x', '--config', s.configFile], f.deps), 2)
+    assert.equal(await main(['login', 'p1', '--config', s.configFile], f.deps), 1)
+    assert.equal(f.err.split(`${s.address}: not cloned yet`).length, 3)
+    assert.ok(!existsSync(s.reposDir))
+  })
+
+  it('init refuses a repo listed by address, by address, name or project id, and writes nothing', async () => {
+    const s = byAddress()
+    const f = realProjects(s.env)
+    let inits = 0
+    f.deps.runInit = async () => (inits++, 0)
+    const init = async (key: string) => {
+      f.err = ''
+      assert.equal(await main(['init', key, '--config', s.configFile], f.deps), 1)
+      return f.err
+    }
+    const refusal = /init` writes nothing there.*checkout of your own, listed by path.*by hand/s
+    assert.match(await init(s.address), refusal)
+    assert.match(await init('shop'), refusal)
+    assert.match(await init('p1'), /not in the config.*not cloned yet/s)
+    assert.ok(!existsSync(s.reposDir))
+    const runtime = await createRuntime(loadConfig(s.configFile), { dryRun: true, env: s.env })
+    await runtime.cloneRepos(() => {}, new AbortController().signal)
+    await runtime.close()
+    assert.match(await init('p1'), refusal)
+    assert.equal(inits, 0)
   })
 })

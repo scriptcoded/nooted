@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import * as gitOps from './git.ts'
 import type { LogSink } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
@@ -14,6 +15,10 @@ export const DEFAULT_PUSH_RETRY_DELAY_MS = 2000
 export type ReleaseDeps = {
   spawner: Spawner
   worktrees: WorktreeManager
+  /** The lock shared with everything else that moves a repo's default branch. */
+  lock?: RepoLock
+  /** The runner's own clones, which are set back to the remote after a rejected push. */
+  clones?: Pick<CloneManager, 'isManaged' | 'recoverRejected'>
   /** A FRESH read from Nooted (never cached state). */
   readStatus(request: TrackedRequest): Promise<{ status: string; approved: boolean }>
   isAgentTurnRunning(request: TrackedRequest): boolean
@@ -40,10 +45,13 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
  * release via `worktrees.prepareRepo` (final fetch; local default must equal the remote default, else
  * needs_attention rather than guess). For `resumePush` the local default is legitimately ahead of the
  * remote, so it is read from the recorded `<remote>/HEAD` instead (never re-merges).
+ *
+ * The repo's lock is held for prepareRepo, and again for merge + push (+ recovery), not while tests run.
  */
 export function createReleaser(deps: ReleaseDeps): ReleaseFn {
   const { spawner, worktrees } = deps
   const push = deps.push ?? gitOps.push
+  const lock = deps.lock ?? createRepoLock()
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
 
   const git = (cwd: string, args: string[]) =>
@@ -60,7 +68,24 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
     return null
   }
 
-  async function pushStep(repo: string, project: Pick<RequestSettings, 'remote'>, branch: string, log: LogSink): Promise<ReleaseOutcome> {
+  /** In a clone of the runner's own nobody else can reconcile the branch, so it is set back here. */
+  async function rejectedInClone(repo: string, id: string, branch: string, detail: string): Promise<ReleaseOutcome> {
+    const intro = `The remote rejected the push to ${branch}, and nothing was forced.`
+    try {
+      const { ref, sha } = await deps.clones!.recoverRejected({ path: repo, id })
+      return {
+        kind: 'needs_attention',
+        message: `${intro} The merged change is kept as commit ${short(sha)} under ${ref} in ${repo}. The runner's clone is back on the remote's ${branch}, so other requests are unaffected. ${detail}`,
+      }
+    } catch (err) {
+      return {
+        kind: 'needs_attention',
+        message: `${intro} The merged change is still on ${branch} in ${repo}: setting the runner's clone back failed (${(err as Error).message}), so other requests for this repository cannot start until that is fixed. ${detail}`,
+      }
+    }
+  }
+
+  async function pushStep(repo: string, project: Pick<RequestSettings, 'remote'>, branch: string, id: string, log: LogSink): Promise<ReleaseOutcome> {
     const localTip = async () => (await git(repo, ['rev-parse', `refs/heads/${branch}`])).stdout.trim()
     const once = () => push(spawner, { repo, remote: project.remote, branch })
     let res = await once()
@@ -74,6 +99,7 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
       return { kind: 'released', commit, message: `Merged and pushed ${branch} to ${project.remote} at ${short(commit)}.` }
     }
     if (res.rejected) {
+      if (deps.clones?.isManaged(repo)) return rejectedInClone(repo, id, branch, tail(res.message, 5))
       return {
         kind: 'needs_attention',
         message: `The remote rejected the push; the default branch (${branch}) moved. The change is merged locally but not pushed, and nothing was forced. ${tail(res.message, 5)}`,
@@ -96,7 +122,7 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
       if (resumePush) {
         const def = await resumeDefaultBranch(repo, project.remote)
         if (!def) return { kind: 'needs_attention', message: 'Could not determine the default branch to retry the push.' }
-        return await pushStep(repo, project, def, log)
+        return await lock.run(repo, () => pushStep(repo, project, def, request.itemId, log))
       }
 
       const gate = (message: string): ReleaseOutcome => ({ kind: 'gate_failed', message })
@@ -115,7 +141,7 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
       }
       if (!(await gitOps.isClean(spawner, wtPath))) return gate('The worktree has uncommitted changes that were never reviewed, so nothing was merged.')
 
-      const prep = await worktrees.prepareRepo({ repo, remote: project.remote })
+      const prep = await lock.run(repo, () => worktrees.prepareRepo({ repo, remote: project.remote }))
       if (!prep.ok) return { kind: 'needs_attention', message: `Cannot release: ${prep.reason}.` }
       const defaultBranch = prep.defaultBranch
 
@@ -146,26 +172,28 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
       }
 
       onStage?.('releasing')
-      const merge = await worktrees.merge({ worktreePath: wtPath, defaultBranch, dryRun })
-      if (!merge.ok) {
-        if (merge.kind === 'conflict') {
+      return await lock.run(repo, async (): Promise<ReleaseOutcome> => {
+        const merge = await worktrees.merge({ worktreePath: wtPath, defaultBranch, dryRun })
+        if (!merge.ok) {
+          if (merge.kind === 'conflict') {
+            return {
+              kind: 'needs_attention',
+              message: `The change conflicts with ${defaultBranch} (${merge.conflictedPaths.join(', ') || 'unknown files'}). Nothing was pushed.`,
+            }
+          }
+          return { kind: 'needs_attention', message: `The merge failed: ${merge.message}. Nothing was pushed.` }
+        }
+
+        if (dryRun) {
+          const count = Number((await git(wtPath, ['rev-list', '--count', `${defaultBranch}..HEAD`])).stdout.trim()) || 0
           return {
-            kind: 'needs_attention',
-            message: `The change conflicts with ${defaultBranch} (${merge.conflictedPaths.join(', ') || 'unknown files'}). Nothing was pushed.`,
+            kind: 'dry_run',
+            message: `Dry run: would squash-merge ${request.branch ?? 'the branch'} (${plural(count, 'commit')}, tip ${short(tip)}) into ${defaultBranch} and push to ${project.remote}. Files: ${paths.join(', ') || '(none)'}. Nothing was merged.`,
           }
         }
-        return { kind: 'needs_attention', message: `The merge failed: ${merge.message}. Nothing was pushed.` }
-      }
 
-      if (dryRun) {
-        const count = Number((await git(wtPath, ['rev-list', '--count', `${defaultBranch}..HEAD`])).stdout.trim()) || 0
-        return {
-          kind: 'dry_run',
-          message: `Dry run: would squash-merge ${request.branch ?? 'the branch'} (${plural(count, 'commit')}, tip ${short(tip)}) into ${defaultBranch} and push to ${project.remote}. Files: ${paths.join(', ') || '(none)'}. Nothing was merged.`,
-        }
-      }
-
-      return await pushStep(repo, project, defaultBranch, log)
+        return await pushStep(repo, project, defaultBranch, request.itemId, log)
+      })
     } catch (err) {
       return { kind: 'needs_attention', message: `Release failed unexpectedly: ${(err as Error).message}` }
     }

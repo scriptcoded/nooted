@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -74,6 +74,61 @@ describe('loadConfig', () => {
   it('rejects relative and non-git repos entries naming the repo', () => {
     assert.throws(() => loadConfig(write({ repos: ['rel/x'] })), /absolute.*rel\/x/)
     assert.throws(() => loadConfig(write({ repos: [notGit] })), (e: Error) => e.message.includes(notGit) && /git/.test(e.message))
+  })
+
+  it('accepts git addresses beside paths and keeps the first of equal ones', () => {
+    const addresses = ['https://GitHub.com/acme/shop.git', 'ssh://git@host:22/a/b', 'git@github.com:acme/other.git', 'file:///srv/r.git']
+    const again = ['https://github.com/acme/shop/', 'git@GitHub.com:acme/other', 'file:///srv/r']
+    assert.deepEqual(loadConfig(write({ repos: [repo, ...addresses, ...again] })).repos, [repo, ...addresses])
+  })
+
+  it('loads the README example config (its own paths swapped for a real repo)', () => {
+    const readme = readFileSync(join(import.meta.dirname, '../../../README.md'), 'utf8')
+    const section = readme.slice(readme.indexOf('## Agent runner'))
+    const example = /### Configuration[\s\S]*?```json\n([\s\S]*?)```/.exec(section)![1]!
+    const c = loadConfig(write(JSON.parse(example.replaceAll(/\/home\/me\/code\/\w+/g, repo))))
+    assert.ok(c.repos.includes('https://github.com/acme/shop.git'))
+    assert.ok(c.repos.includes(repo))
+  })
+
+  it('rejects secrets in an address without repeating them', () => {
+    for (const address of [
+      'https://s3cret@github.com/a/b',
+      'https://user:s3cret@github.com/a/b',
+      'https://user:s3c/ret@github.com/a/b',
+      'ssh://git:s3cret@host/a',
+      'user:s3cret@host:a/b',
+      'user:s3cret@host/a',
+      'http://user:s3cret@host/a',
+      'https://user:s3cret@host/a b',
+    ]) {
+      assert.throws(
+        () => loadConfig(write({ repos: [address] })),
+        (e: Error) => /repo address/.test(e.message) && !/s3c/.test(e.message),
+        address,
+      )
+    }
+    assert.throws(
+      () => loadConfig(write({ url: 'http://x.io', projects: [{ id: 'p', repo: 'https://user:s3cret@host/a' }] })),
+      (e: Error) => /absolute/.test(e.message) && !e.message.includes('s3cret'),
+    )
+  })
+
+  it('rejects other transports, a leading dash and control characters', () => {
+    for (const address of [
+      'http://host/a',
+      'git://host/a',
+      'ext::sh -c id',
+      'foo::bar',
+      '-oProxyCommand=id@host:a',
+      '--upload-pack=id',
+      'https://host/a\nb',
+      'git@host:a\u0000',
+      'ssh://-oProxyCommand=id/a',
+      'https://host',
+    ]) {
+      assert.throws(() => loadConfig(write({ repos: [address] })), /repo address/, JSON.stringify(address))
+    }
   })
 
   it('allows a repo in both repos and projects (projects entry is the global override)', () => {

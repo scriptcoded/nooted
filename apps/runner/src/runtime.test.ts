@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -128,5 +128,23 @@ describe('runtime', () => {
     const a = enqueueAdoption(dir, { itemId: 'abc', projectId: 'p1', origin: 'https://a.test' })
     const b = enqueueAdoption(dir, { itemId: 'abc', projectId: 'p1', origin: 'https://b.test' })
     assert.notEqual(a, b)
+  })
+
+  it('clones repos listed by address into the state folder, on request only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const remote = join(dir, 'shop.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote])
+    const address = `file://${remote}`
+    const configFile = join(dir, 'config.json')
+    writeFileSync(configFile, JSON.stringify({ repos: [address], stateDir: join(dir, 'state') }))
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
+    const config = loadConfig(configFile)
+    const runtime = await createRuntime(config, { dryRun: true, env })
+    assert.equal(existsSync(join(dir, 'state', 'repos')), false)
+    const said: string[] = []
+    await runtime.cloneRepos((l) => said.push(l), new AbortController().signal)
+    assert.deepEqual(said, [`Cloning ${address}…`])
+    assert.equal(readdirSync(join(dir, 'state', 'repos')).length, 1)
+    await runtime.close()
   })
 })

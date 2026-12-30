@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
+import { isGitAddress, parseGitAddress, redactEntry } from './clones.ts'
 import { normalizeOrigin } from './origin.ts'
 
 const MINUTE = 60_000
@@ -51,7 +52,7 @@ const projectSchema = z.strictObject({
 const configSchema = z.strictObject({
   /** Old-style: the Nooted origin of the `projects[]` entries (no trailing slash). Also an implicit trusted origin. */
   url: z.url().transform((u) => u.replace(/\/+$/, '')).optional(),
-  /** Absolute paths of git repos to watch; their settings come from `.nooted/runner.yml`. */
+  /** Git repos to watch (absolute paths or git addresses); their settings come from `.nooted/runner.yml`. */
   repos: z.array(z.string().min(1)).default([]),
   /** Trusted Nooted origins (normalized, deduped). */
   origins: z
@@ -113,16 +114,30 @@ export function loadConfig(path: string = defaultPaths().configFile): Config {
   const bad = (m: string) => new Error(`Invalid config ${path}: ${m}`)
   if (config.repos.length === 0 && config.projects.length === 0) throw bad('list at least one repo in `repos` or one entry in `projects`')
   if (config.projects.length > 0 && !config.url) throw bad('`url` is required when `projects` is non-empty')
-  for (const r of config.repos) {
+  const addresses = new Set<string>()
+  config.repos = config.repos.filter((r) => {
+    if (isGitAddress(r)) {
+      let key: string
+      try {
+        key = parseGitAddress(r).key
+      } catch (err) {
+        throw bad((err as Error).message)
+      }
+      // The same repo written twice is one clone: keep the first spelling.
+      if (addresses.has(key)) return false
+      addresses.add(key)
+      return true
+    }
     if (!isAbsolute(r)) throw bad(`repo must be an absolute path, got ${r}`)
     if (!existsSync(join(r, '.git'))) throw bad(`${r} is not a git repository (no .git)`)
-  }
+    return true
+  })
   const seen = new Set<string>()
   for (const p of config.projects) {
     const label = `project "${p.name ?? p.id}" (${p.id})`
     if (seen.has(p.id)) throw new Error(`Invalid config ${path}: duplicate project id ${p.id}`)
     seen.add(p.id)
-    if (!isAbsolute(p.repo)) throw new Error(`Invalid config ${path}: ${label}: repo must be an absolute path, got ${p.repo}`)
+    if (!isAbsolute(p.repo)) throw new Error(`Invalid config ${path}: ${label}: repo must be an absolute path, got ${isGitAddress(p.repo) ? redactEntry(p.repo) : p.repo}`)
     if (!existsSync(join(p.repo, '.git'))) {
       throw new Error(`Invalid config ${path}: ${label}: ${p.repo} is not a git repository (no .git)`)
     }

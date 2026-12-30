@@ -1,3 +1,4 @@
+import type { CloneManager } from './clones.ts'
 import type { LogSink } from './log.ts'
 import type { Spawner } from './spawn.ts'
 
@@ -53,7 +54,39 @@ export function branchFor(itemId: string): string {
   return `nooted/${short || 'item'}`
 }
 
-export function createWorktreeManager(deps: { spawner: Spawner; log?: LogSink }) {
+/**
+ * The remote's default branch: `refs/remotes/<remote>/HEAD`, asking the remote when that was never recorded,
+ * else main/master. The returned branch may not exist yet (an empty remote); null when nothing names one.
+ */
+export async function resolveDefaultBranch(
+  spawner: Spawner,
+  { repo, remote, env, timeoutMs }: { repo: string; remote: string; env: NodeJS.ProcessEnv; timeoutMs?: number },
+): Promise<string | null> {
+  const git = (args: string[]) => spawner.run('git', args, { cwd: repo, env, timeoutMs })
+  const prefix = `refs/remotes/${remote}/`
+  const read = async () => {
+    const r = await git(['symbolic-ref', `${prefix}HEAD`])
+    const out = r.stdout.trim()
+    return r.code === 0 && out.startsWith(prefix) ? out.slice(prefix.length) : null
+  }
+  const first = await read()
+  if (first) return first
+  // The remote HEAD may never have been recorded locally (e.g. `git init` + `remote add`).
+  await git(['remote', 'set-head', remote, '--auto'])
+  const second = await read()
+  if (second) return second
+  for (const name of ['main', 'master']) {
+    if ((await git(['rev-parse', '--verify', '--quiet', `${prefix}${name}`])).code === 0) return name
+  }
+  return null
+}
+
+export function createWorktreeManager(deps: {
+  spawner: Spawner
+  log?: LogSink
+  /** The runner's own clones, which may be fast-forwarded here; every other checkout is only inspected. */
+  clones?: Pick<CloneManager, 'isManaged' | 'updateLocked'>
+}) {
   const { spawner } = deps
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   const say = (m: string) => deps.log?.write(m.endsWith('\n') ? m : m + '\n')
@@ -68,24 +101,6 @@ export function createWorktreeManager(deps: { spawner: Spawner; log?: LogSink })
     return r.code === 0 && r.out ? r.out : null
   }
 
-  async function resolveDefaultBranch(repo: string, remote: string): Promise<string | null> {
-    const prefix = `refs/remotes/${remote}/`
-    const read = async () => {
-      const r = await git(repo, ['symbolic-ref', `${prefix}HEAD`])
-      return r.code === 0 && r.out.startsWith(prefix) ? r.out.slice(prefix.length) : null
-    }
-    const first = await read()
-    if (first) return first
-    // The remote HEAD may never have been recorded locally (e.g. `git init` + `remote add`).
-    await git(repo, ['remote', 'set-head', remote, '--auto'])
-    const second = await read()
-    if (second) return second
-    for (const name of ['main', 'master']) {
-      if (await revParse(repo, `${prefix}${name}`)) return name
-    }
-    return null
-  }
-
   return {
     /** Name of the first free `branch`, `branch-2`, `branch-3`, ... in `repo`. */
     async uniqueBranch({ repo, branch }: { repo: string; branch: string }): Promise<string> {
@@ -96,13 +111,21 @@ export function createWorktreeManager(deps: { spawner: Spawner; log?: LogSink })
       }
     },
 
-    /** Fetches and checks the local default branch equals `<remote>/<default>`. */
+    /**
+     * Fetches and checks the local default branch equals `<remote>/<default>`. A clone of the runner's own is
+     * first fast-forwarded; for it the caller holds the repo's lock.
+     */
     async prepareRepo({ repo, remote }: { repo: string; remote: string }): Promise<PrepareResult> {
-      const fetch = await git(repo, ['fetch', remote])
-      if (fetch.code !== 0) {
-        return { ok: false, reason: `git fetch ${remote} failed: ${fetch.stderr.trim() || `exit ${fetch.code}`}` }
+      if (deps.clones?.isManaged(repo)) {
+        const updated = await deps.clones.updateLocked(repo)
+        if (!updated.ok) return updated
+      } else {
+        const fetch = await git(repo, ['fetch', remote])
+        if (fetch.code !== 0) {
+          return { ok: false, reason: `git fetch ${remote} failed: ${fetch.stderr.trim() || `exit ${fetch.code}`}` }
+        }
       }
-      const def = await resolveDefaultBranch(repo, remote)
+      const def = await resolveDefaultBranch(spawner, { repo, remote, env })
       if (!def) return { ok: false, reason: `could not determine the default branch of ${remote}` }
       const remoteRef = `${remote}/${def}`
       const remoteTip = await revParse(repo, `refs/remotes/${remote}/${def}`)

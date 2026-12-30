@@ -21,7 +21,7 @@
 
 ## 4. Together
 
-- [ ] 4.1 Run `pnpm typecheck`, all unit tests and the SDK's browser tests; all pass
+- [x] 4.1 Run `pnpm typecheck`, all unit tests and the SDK's browser tests; all pass
 - [ ] 4.2 With the user's server and runner restarted by the user, one real request where the agent asks a question with answers and a sent answer gets a reply from the agent
 
 ## Workflow follow-up

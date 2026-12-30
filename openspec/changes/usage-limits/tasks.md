@@ -2,9 +2,9 @@
 
 ## 1. Shared
 
-- [ ] 1.1 `usage.ts`: marks, hold and start time from readings, settings and `now`, including windows past their reset and the combination of reasons; verify in `usage.test.ts` with every row of the table in `design.md`, usage exactly at a mark, a setting of 0 and no readings
-- [ ] 1.2 `held` in the activity states and labels, and the reason type; verify in `activity.test.ts`
-- [ ] 1.3 The held branch of `requestStatus`, the "Waiting" group and the time wording; verify in `request-status.test.ts` with a fixed `TZ`: today, tomorrow, a weekday, 7 days ahead, past, stale, New, round 1, round 2 and "Starting now", and that no held text contains "%", "pace" or "mark"
+- [x] 1.1 `usage.ts`: marks, hold and start time from readings, settings and `now`, including windows past their reset and the combination of reasons; verify in `usage.test.ts` with every row of the table in `design.md`, usage exactly at a mark, a setting of 0 and no readings
+- [x] 1.2 `held` in the activity states and labels, and the reason type; verify in `activity.test.ts`
+- [x] 1.3 The held branch of `requestStatus`, the "Waiting" group and the time wording; verify in `request-status.test.ts` with a fixed `TZ`: today, tomorrow, a weekday, 7 days ahead, past, stale, New, round 1, round 2 and "Starting now", and that no held text contains "%", "pace" or "mark"
 
 ## 2. Server
 

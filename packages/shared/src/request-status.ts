@@ -1,18 +1,31 @@
 import { isActivityState, isWorkingState } from './activity.ts'
 import { formatLastSeen } from './activity-format.ts'
+import type { HoldReason } from './usage.ts'
 
 /** How a project's merged changes reach production. Comes from the project, never assumed. */
 export type ReleaseModel = 'github_release' | 'push_to_main'
 
 export interface RequestStatusInput {
   status: string
-  activity: { state: string; detail?: string | null; since?: number; heartbeatAt?: number; stale: boolean } | null
+  activity: {
+    state: string
+    detail?: string | null
+    since?: number
+    heartbeatAt?: number
+    stale: boolean
+    /** While `held`: the limit, when the step is expected to start, and whether an admin let it run anyway. */
+    holdReason?: string | null
+    holdUntil?: number | null
+    runAnyway?: boolean
+  } | null
   previewUrl?: string | null
   previewStatus?: 'connecting' | 'ready' | 'unreachable' | null
   /** The current round, or null when it isn't known. */
   round?: number | null
   /** An approved change was merged; false when somebody just marked the request Done, or when it isn't known. */
   merged?: boolean
+  /** The last approval ended without a release and nobody has written since, so there is nothing to approve again. */
+  releaseFailed?: boolean
   /** Left out when nothing reports deployments. */
   deployment?: { release: ReleaseModel; devLive: boolean; productionLive: boolean }
   now: number
@@ -25,6 +38,7 @@ export type RequestKind =
   | 'review'
   | 'attention'
   | 'offline'
+  | 'held'
   | 'idle'
   | 'approved'
   | 'done'
@@ -36,7 +50,7 @@ export type StatusIcon = 'turn' | 'spinner' | 'alert' | 'wait' | 'check' | null
 /** `retry` and `ask_restart` are sent as a comment, which is what makes the agent work again. */
 export type RequestAction = 'start' | 'open_preview' | 'retry' | 'ask_restart'
 
-export type RequestGroup = 'needs_you' | 'agent' | 'in_progress' | 'dev_only' | 'production' | 'done'
+export type RequestGroup = 'needs_you' | 'waiting' | 'agent' | 'in_progress' | 'dev_only' | 'production' | 'done'
 
 export interface RequestStatusView {
   kind: RequestKind
@@ -55,6 +69,7 @@ export interface RequestStatusView {
 
 export const GROUP_LABELS: Record<RequestGroup, string> = {
   needs_you: 'Needs you',
+  waiting: 'Waiting',
   agent: 'Agent working',
   in_progress: 'In progress',
   dev_only: 'On dev only',
@@ -76,6 +91,30 @@ const WORKING_TITLES: Record<string, string> = {
   starting_preview: 'The preview is starting',
   testing: 'The tests are running',
   releasing: 'The change is being merged',
+}
+
+const HELD_REASONS: Record<HoldReason, string> = {
+  weekly: 'The agent has a weekly limit, and a lot of it is already used, so new work is being spread out.',
+  five_hour: 'The agent has a limit that resets every few hours, and a lot of it is already used.',
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+/**
+ * 'around 16:10', 'tomorrow, around 12:00' or 'Wednesday, around 23:00', in the viewer's time zone. The weekly time
+ * moves with what else uses the plan, so it is given to the nearest hour.
+ */
+export function formatHoldTime(until: number, reason: string | null | undefined, now: number): string {
+  const d = new Date(reason === 'weekly' ? until + 30 * 60_000 : until)
+  if (reason === 'weekly') d.setMinutes(0, 0, 0)
+  const time = `around ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0)
+  // Rounded: a day with a clock change is not 24 hours long.
+  const days = Math.round((midnight(d.getTime()) - midnight(now)) / (24 * 3600_000))
+  if (days <= 0) return time
+  if (days === 1) return `tomorrow, ${time}`
+  // A week ahead has today's name.
+  return `${days >= 7 ? 'next ' : ''}${WEEKDAYS[d.getDay()]}, ${time}`
 }
 
 const APPROVE_HINT = 'Approve runs the tests, merges the change and marks this Done.'
@@ -122,6 +161,27 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
       main: 'retry',
       approve: status === 'in_progress' ? 'regardless' : null,
       group: 'needs_you',
+    }
+  }
+
+  if (activity?.state === 'held' && status !== 'approved') {
+    const what = isNew ? 'The agent replies' : round ? `Round ${round} starts` : 'The agent continues'
+    const until = activity.holdUntil
+    const passed = until == null || until <= now
+    const reason = HELD_REASONS[activity.holdReason as HoldReason] ?? ''
+    // An earlier round can be approved while a later one waits.
+    const approve = status === 'in_progress' && (round ?? 0) > 1 && !!input.previewUrl && !input.releaseFailed
+    return {
+      ...base,
+      kind: 'held',
+      icon: 'wait',
+      title: activity.runAnyway ? 'Starting now' : passed ? 'Waiting, starting soon' : `Waiting until ${formatHoldTime(until, activity.holdReason, now)}`,
+      text: activity.runAnyway ? `${what} now.` : [`${what} by itself ${passed ? 'soon' : 'then'}.`, reason, 'You can still comment.'].filter(Boolean).join(' '),
+      hint: isNew ? 'Only Start work lets the agent change anything.' : approve ? APPROVE_HINT : '',
+      placeholder: 'Add something for the agent',
+      main: isNew ? 'start' : input.previewUrl && input.previewStatus !== 'connecting' ? 'open_preview' : null,
+      approve: approve ? 'offered' : null,
+      group: 'waiting',
     }
   }
 

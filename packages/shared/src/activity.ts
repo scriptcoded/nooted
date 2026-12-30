@@ -1,4 +1,4 @@
-export const ACTIVITY_STATES = ['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention'] as const
+export const ACTIVITY_STATES = ['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention', 'held'] as const
 
 export type ActivityState = (typeof ACTIVITY_STATES)[number]
 
@@ -24,6 +24,7 @@ export const ACTIVITY_LABELS: Record<ActivityState, string> = {
   releasing: 'Releasing',
   waiting: 'Waiting for you',
   needs_attention: 'Needs attention',
+  held: 'Waiting',
 }
 
 /** Longest detail line, in characters. */

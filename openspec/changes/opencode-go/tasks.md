@@ -23,5 +23,5 @@
 
 - [x] 4.1 `apps/runner/scripts/go-check.ts`, tried against a stub only
 - [x] 4.2 README and `docs/runner-container.md`; verify by reading them against the specs
-- [ ] 4.3 `pnpm typecheck`, all unit tests and the browser tests
+- [x] 4.3 `pnpm typecheck`, all unit tests and the browser tests
 - [ ] 4.4 With the owner's key and OK: `go-check.ts` against OpenCode (check 18), then the same small request on DeepSeek

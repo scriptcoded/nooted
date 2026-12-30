@@ -873,11 +873,11 @@ describe('/mcp', () => {
       await c.close()
     })
 
-    it('takes suggested answers, and the digest lists them', async () => {
+    it('takes the answers an older runner sends as options, and the digest lists them', async () => {
       const s = await setup()
       const id = await s.upload('p1', [pointCapture], 'Mine [1]')
       const { c } = await s.connectClient(ALL)
-      const rows = () => s.t.db.selectFrom('feedback_comments').select(['body', 'answers']).where('kind', '=', 'comment').execute()
+      const rows = () => s.t.db.selectFrom('feedback_comments').select(['body', 'options']).where('kind', '=', 'comment').execute()
       const invalid = [['one'], ['1', '2', '3', '4', '5'], ['a', ''], ['a', '  '], ['a', 'a'], ['a', ' a '], ['a', 'x'.repeat(61)], ['a', 'two\nlines']]
       for (const answers of invalid) {
         const res = await s.call(c, 'add_comment', { itemId: id, body: 'Which?', answers })
@@ -889,9 +889,36 @@ describe('/mcp', () => {
         const res = await s.call(c, 'add_comment', { itemId: id, body: 'Which?', answers })
         assert.ok(!res.isError, res.text)
       }
-      assert.deepEqual((await rows()).map((r) => JSON.parse(r.answers!)), [['Move the deck', 'Pile in front'], ['a', 'b', 'c', 'x'.repeat(60)]])
+      assert.deepEqual((await rows()).map((r) => JSON.parse(r.options!).map((o: { label: string }) => o.label)), [['Move the deck', 'Pile in front'], ['a', 'b', 'c', 'x'.repeat(60)]])
       const digest = await s.call(c, 'get_feedback', { itemId: id })
       assert.match(digest.text, /- Move the deck\n- Pile in front\n/)
+      await c.close()
+    })
+
+    it('takes the reply fields, refuses bad ones as a whole, and keeps agent and model', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const stored = () => s.t.db.selectFrom('feedback_comments').selectAll().where('kind', '=', 'comment').execute()
+      const options = [{ label: 'Move the deck', note: 'Simplest', recommended: true }, { label: 'Pile in front' }]
+      for (const bad of [
+        { options },
+        { question: 'Which?', options: options.slice(0, 1) },
+        { question: 'Which?', options: [{ label: 'a', recommended: true }, { label: 'b', recommended: true }] },
+        { question: 'one\ntwo' },
+        { title: 'x'.repeat(81) },
+        { summary: 'x'.repeat(161) },
+      ]) {
+        assert.equal((await s.call(c, 'add_comment', { itemId: id, body: 'Why', ...bad })).isError, true, JSON.stringify(bad))
+      }
+      assert.deepEqual(await stored(), [])
+      const res = await s.call(c, 'add_comment', { itemId: id, body: 'Why', title: 'Uncover the pile', summary: 'Moves the deck.', question: 'Which?', options, agent: 'Claude Code', model: 'opus' })
+      assert.ok(!res.isError, res.text)
+      const [row] = await stored()
+      assert.deepEqual([row!.question, row!.summary, row!.agent, row!.model, JSON.parse(row!.options!)], ['Which?', 'Moves the deck.', 'Claude Code', 'opus', options])
+      assert.equal((await s.t.db.selectFrom('feedback_items').select('title').where('id', '=', id).executeTakeFirstOrThrow()).title, 'Uncover the pile')
+      const digest = await s.call(c, 'get_feedback', { itemId: id })
+      assert.match(digest.text, /- Move the deck \(recommended\): Simplest\n- Pile in front\n/)
       await c.close()
     })
 

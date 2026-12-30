@@ -1,4 +1,5 @@
 import type { StatusEvent } from '@nooted/shared/rounds'
+import type { ReplyFields, ReplyOption } from '@nooted/shared/agent-reply'
 import { randomUUID } from 'node:crypto'
 import { sql } from 'kysely'
 import type { Kysely } from 'kysely'
@@ -21,6 +22,8 @@ export type FeedbackListItem = {
   previewUrl: string | null
   approvedBy: string | null
   approvedAt: number | null
+  /** The agent's title for the request, once it has given one. */
+  title: string | null
   reporter: { id: string; name: string; email: string }
 }
 
@@ -53,8 +56,12 @@ export type FeedbackComment = {
   release: string | null
   captureCount: number
   clientReportId: string | null
-  /** The answers an agent suggests to its own comment, in its order. */
-  answers: string[] | null
+  /** An agent's reply fields (see `ReplyFields`), and which agent and model wrote the comment. */
+  question: string | null
+  options: ReplyOption[] | null
+  summary: string | null
+  agent: string | null
+  model: string | null
 }
 
 /**
@@ -101,6 +108,7 @@ const ITEM_COLUMNS = [
   'feedback_items.preview_url',
   'feedback_items.approved_by',
   'feedback_items.approved_at',
+  'feedback_items.title',
   'users.id as reporter_id',
   'users.name as reporter_name',
   'users.email as reporter_email',
@@ -119,6 +127,7 @@ type ItemRow = {
   preview_url: string | null
   approved_by: string | null
   approved_at: number | null
+  title: string | null
   reporter_id: string
   reporter_name: string
   reporter_email: string
@@ -138,6 +147,7 @@ function toListItem(r: ItemRow): FeedbackListItem {
     previewUrl: r.preview_url,
     approvedBy: r.approved_by,
     approvedAt: r.approved_at,
+    title: r.title,
     reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email },
   }
 }
@@ -169,6 +179,17 @@ type CommentRow = {
   release: string | null
   client_report_id: string | null
   answers?: string | null
+  question?: string | null
+  options?: string | null
+  summary?: string | null
+  agent?: string | null
+  model?: string | null
+}
+
+// Comments from before the reply fields have only answers, which read as options without notes.
+const toOptions = (r: CommentRow): ReplyOption[] | null => {
+  if (r.options) return JSON.parse(r.options) as ReplyOption[]
+  return r.answers ? (JSON.parse(r.answers) as string[]).map((label) => ({ label })) : null
 }
 
 const toComment = (r: CommentRow): FeedbackComment => ({
@@ -185,7 +206,11 @@ const toComment = (r: CommentRow): FeedbackComment => ({
   release: r.release,
   captureCount: r.capture_count,
   clientReportId: r.client_report_id,
-  answers: r.answers ? (JSON.parse(r.answers) as string[]) : null,
+  question: r.question ?? null,
+  options: toOptions(r),
+  summary: r.summary ?? null,
+  agent: r.agent ?? null,
+  model: r.model ?? null,
 })
 
 const toReportRecord = (r: CommentRow): ReportCommentRecord | null =>
@@ -317,7 +342,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
      * Adds a comment. Returns null when the item is not in the project. An agent comment withdraws approval
      * in the same transaction; a user comment does not. Agent attachment ids are linked to the comment and must
      * all be unreferenced rows of this item (and of `grantId`, when given), otherwise nothing is written and it throws.
-     * Only an agent comment can suggest answers; the caller checks their limits.
+     * Only an agent comment has reply fields, whose limits the caller checks; a title among them becomes the request's title.
      */
     async addComment(
       projectId: string,
@@ -325,10 +350,10 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
       author: CommentAuthor,
       body: string,
       attachmentIds: string[] = [],
-      answers: string[] | null = null,
+      fields: ReplyFields = {},
     ): Promise<FeedbackComment | null> {
       if (attachmentIds.length > 0 && author.kind !== 'agent') throw new Error('Only agent comments carry attachments')
-      if (answers && author.kind !== 'agent') throw new Error('Only agent comments carry answers')
+      if (author.kind !== 'agent' && Object.values(fields).some((v) => v !== undefined)) throw new Error('Only agent comments carry reply fields')
       return db.transaction().execute(async (trx) => {
         const comment: FeedbackComment = {
           id: randomUUID(),
@@ -344,7 +369,11 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
           release: null,
           captureCount: 0,
           clientReportId: null,
-          answers,
+          question: fields.question ?? null,
+          options: fields.options ?? null,
+          summary: fields.summary ?? null,
+          agent: fields.agent ?? null,
+          model: fields.model ?? null,
         }
         const bumped = await touch(trx, projectId, itemId)
         if (Number(bumped.numUpdatedRows) === 0) return null
@@ -358,9 +387,14 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
             author_label: comment.authorLabel,
             body,
             created_at: comment.createdAt,
-            answers: answers ? JSON.stringify(answers) : null,
+            question: comment.question,
+            options: comment.options ? JSON.stringify(comment.options) : null,
+            summary: comment.summary,
+            agent: comment.agent,
+            model: comment.model,
           })
           .execute()
+        if (fields.title) await trx.updateTable('feedback_items').set({ title: fields.title }).where('id', '=', itemId).execute()
         if (attachmentIds.length > 0) {
           let q = trx
             .updateTable('comment_attachments')

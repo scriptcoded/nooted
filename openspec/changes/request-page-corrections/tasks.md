@@ -2,9 +2,9 @@
 
 ## 1. Server
 
-- [ ] 1.1 Migration `015_reply_fields`; verify in `migrate.test.ts` that old comments survive
-- [ ] 1.2 Field limits in `@nooted/shared/agent-reply`; `addComment` stores the fields for agents only and the title on the request; old `answers` read as options; verify in `agent-reply.test.ts` and `repo.test.ts`
-- [ ] 1.3 `add_comment` takes and checks the fields; the digest lists question and options; comment, detail and list routes return them; README tool table; verify in `mcp.test.ts`, `digest.test.ts` and `routes.test.ts`
+- [x] 1.1 Migration `015_reply_fields`; verify in `migrate.test.ts` that old comments survive
+- [x] 1.2 Field limits in `@nooted/shared/agent-reply`; `addComment` stores the fields for agents only and the title on the request; old `answers` read as options; verify in `agent-reply.test.ts` and `repo.test.ts`
+- [x] 1.3 `add_comment` takes and checks the fields; the digest lists question and options; comment, detail and list routes return them; README tool table; verify in `mcp.test.ts`, `digest.test.ts` and `routes.test.ts`
 
 ## 2. Runner
 

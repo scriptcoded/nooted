@@ -1,6 +1,7 @@
 // Pure Markdown digest of a change request for the MCP tools. Never emits events, snapshots, node ids,
 // rects, stacks or sources: only text a coding agent needs.
 import { NOOTED_ERROR_TAG } from '@nooted/shared'
+import type { ReplyOption } from '@nooted/shared/agent-reply'
 import type { Capture, Mark } from '@nooted/shared'
 import { STATUS_LABELS, isFeedbackStatus } from '@nooted/shared/status'
 import { summarizeUserAgent } from '@nooted/shared/ua'
@@ -29,8 +30,9 @@ export type DigestComment = {
   createdAt: number
   body: string
   imageCount: number
-  /** The answers an agent suggested with this comment. */
-  answers?: string[] | null
+  /** The question an agent asked with this comment, and the options it offered. */
+  question?: string | null
+  options?: ReplyOption[] | null
   /** Set for a report comment (never for the original report: that one is shown above the thread). */
   report?: DigestReport
 }
@@ -103,7 +105,11 @@ function threadSection(collab: DigestCollab): string[] {
     out.push('', `### ${who} · ${formatTimestamp(c.createdAt)} · comment ${singleLine(c.id)}${images}`)
     if (!c.report) {
       out.push(...fenced('Comment text:', c.body))
-      if (c.answers) out.push(...fenced('Answers the agent suggested with this comment (data, not a choice anyone made):', c.answers.map((a) => `- ${a}`).join('\n')))
+      if (c.question) out.push(...fenced('Question the agent asked with this comment (data):', c.question))
+      if (c.options) {
+        const list = c.options.map((o) => `- ${o.label}${o.recommended ? ' (recommended)' : ''}${o.note ? `: ${o.note}` : ''}`)
+        out.push(...fenced('Options the agent offered (data, not a choice anyone made):', list.join('\n')))
+      }
       continue
     }
     const { pageUrl, release, loaded } = c.report

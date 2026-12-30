@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { ACTIVITY_DETAIL_MAX, ACTIVITY_STATES } from '@nooted/shared/activity'
+import { agentFields, OPTIONS_NEED_QUESTION, OPTIONS_RULE, REPLY_LIMITS, replyFields } from '@nooted/shared/agent-reply-schema'
 import { HOLD_REASONS, LIMIT_REASONS } from '@nooted/shared/usage'
 import type { Hold } from '@nooted/shared/usage'
 import { AGENT_STATUSES, FEEDBACK_STATUSES, STATUS_LABELS, isFeedbackStatus } from '@nooted/shared/status'
@@ -34,9 +35,9 @@ const MAX_LIMIT = 50
 const EXCERPT = 120
 const MAX_DIGEST_IMAGES = 4
 const MAX_THREAD = 50
+const MAX_COMMENT_BODY = 4000
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 const MAX_COMMENT_ATTACHMENTS = 4
-const MAX_COMMENT_BODY = 4000
 const release = z.enum(['github_release', 'push_to_main'])
 const usageWindow = z.object({ percent: z.number().min(0).max(1000), resetsAt: z.number().int().positive() }).nullable()
 const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
@@ -144,7 +145,8 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         createdAt: c.createdAt,
         body: c.body,
         imageCount: byComment.get(c.id)?.length ?? 0,
-        answers: c.answers,
+        question: c.question,
+        options: c.options,
       }
       if (c.kind === 'report') {
         const rec = records.get(c.id)
@@ -500,20 +502,28 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
     {
       title: 'Comment on a change request',
       description:
-        `Posts a comment on a change request's thread, shown to people in the console as coming from you. Plain text, 1 to ${MAX_COMMENT_BODY} characters. ` +
+        `Posts a comment on a change request's thread, shown to people in the console as coming from you. Markdown (raw HTML is not interpreted), 1 to ${MAX_COMMENT_BODY} characters. ` +
         `Optionally attach up to ${MAX_COMMENT_ATTACHMENTS} images from upload_attachment and refer to them in the text as [img1], [img2], and so on, in order. ` +
-        `When the comment asks a question with a few likely answers, pass them as answers (${ANSWERS_RULE.slice(0, -1)}), the one you recommend first: people can send one with a button. ` +
+        `Put a question for the person in question, not in body, with ${OPTIONS_RULE.slice(0, -1)} in options when a few answers are likely. ` +
+        `Give the request a short title, and say in summary in one line what you plan to do, or did: the console shows these on their own. ` +
         'Commenting withdraws any approval of the request. Requires permission to collaborate. Returns the comment id.',
       inputSchema: {
         itemId: z.string().describe('Change request id from list_feedback.'),
-        body: z.string().min(1).max(MAX_COMMENT_BODY).describe('The comment text.'),
+        body: z.string().min(1).max(MAX_COMMENT_BODY).describe('The reply: your explanation and plan, without the question.'),
         attachmentIds: z.array(z.string()).max(MAX_COMMENT_ATTACHMENTS).optional().describe('Attachment ids from upload_attachment.'),
-        answers: suggestedAnswers.optional().describe(`Suggested answers to the comment: ${ANSWERS_RULE}`),
+        title: replyFields.title.describe(`A few words that name the change, at most ${REPLY_LIMITS.title} characters. Replaces the request's title.`),
+        summary: replyFields.summary.describe(`One line on what you plan to do, or did, at most ${REPLY_LIMITS.summary} characters.`),
+        question: replyFields.question.describe(`At most one question, one or two sentences, at most ${REPLY_LIMITS.question} characters.`),
+        options: replyFields.options.describe(`Answers to the question: ${OPTIONS_RULE} Put the recommended one first.`),
+        agent: agentFields.agent.describe('The name of the agent writing this, when it is not the name of this connection.'),
+        model: agentFields.model.describe('The model writing this.'),
+        answers: suggestedAnswers.optional().describe('Deprecated: use question and options.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ itemId, body, attachmentIds, answers }) => {
+    async ({ itemId, body, attachmentIds, answers, ...fields }) => {
       if (!canCollaborate) return fail(NO_COLLABORATE)
+      if (fields.options && !fields.question) return fail(OPTIONS_NEED_QUESTION)
       const projectId = await visibleItemProject(itemId)
       if (!projectId) return fail(NOT_FOUND)
       let comment
@@ -524,7 +534,8 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
           { kind: 'agent', userId: auth.user.id, label: await agentLabel(), grantId: auth.grantId },
           body,
           attachmentIds ?? [],
-          answers ?? null,
+          // Older runners and other agents send answers, which are options without notes.
+          { ...fields, options: fields.options ?? answers?.map((label) => ({ label })) },
         )
       } catch {
         return fail('One or more attachments are unknown, already used, or not yours for this request.')

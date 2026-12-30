@@ -8,6 +8,8 @@
     "./seek": "./src/seek.ts",
     "./note": "./src/note.ts",
     "./comment": "./src/comment.ts",
+    "./agent-reply": "./src/agent-reply.ts",
+    "./agent-reply-schema": "./src/agent-reply-schema.ts",
     "./status": "./src/status.ts",
     "./activity": "./src/activity.ts",
     "./usage": "./src/usage.ts",

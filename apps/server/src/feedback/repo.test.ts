@@ -136,14 +136,26 @@ describe('feedback repo collaboration', () => {
     assert.equal((await t.repo.listComments('f1')).length, 1)
   })
 
-  it('keeps an agent’s answers in order, and refuses them from a person', async () => {
+  it('keeps an agent’s reply fields, and refuses them from a person', async () => {
     t.tick(2000)
-    const asked = await t.repo.addComment('p1', 'f1', agent, 'Which?', [], ['Zebra', 'Apple', 'Mango'])
-    assert.deepEqual((await t.repo.getComment('f1', asked!.id))?.answers, ['Zebra', 'Apple', 'Mango'])
-    await assert.rejects(t.repo.addComment('p1', 'f1', user, 'x', [], ['a', 'b']), /Only agent/)
+    const fields = { title: 'Move the deck', question: 'Which?', options: [{ label: 'Zebra', note: 'why', recommended: true }, { label: 'Apple' }], summary: 'Moves it.', agent: 'Claude Code', model: 'opus' }
+    const asked = await t.repo.addComment('p1', 'f1', agent, 'Reply', [], fields)
+    const { title, ...stored } = fields
+    assert.partialDeepStrictEqual(await t.repo.getComment('f1', asked!.id), stored)
+    assert.equal((await t.repo.getForProject('p1', 'f1'))!.title, title)
+    await assert.rejects(t.repo.addComment('p1', 'f1', user, 'x', [], { title: 'Mine' }), /Only agent/)
     t.tick(2001)
     await t.repo.addComment('p1', 'f1', user, 'Apple')
-    assert.deepEqual((await t.repo.listComments('f1')).map((c) => c.answers), [['Zebra', 'Apple', 'Mango'], null])
+    await t.repo.addComment('p1', 'f1', agent, 'Done.')
+    assert.deepEqual((await t.repo.listComments('f1')).map((c) => c.question), ['Which?', null, null])
+    // A comment without a title keeps the request's.
+    assert.equal((await t.repo.getForProject('p1', 'f1'))!.title, title)
+  })
+
+  it('reads the answers of an older comment as options', async () => {
+    const c = await t.repo.addComment('p1', 'f1', agent, 'Which?')
+    await t.db.updateTable('feedback_comments').set({ answers: '["A","B"]' }).where('id', '=', c!.id).execute()
+    assert.deepEqual((await t.repo.getComment('f1', c!.id))!.options, [{ label: 'A' }, { label: 'B' }])
   })
 
   it('markReferenced links only unreferenced attachments of the item', async () => {

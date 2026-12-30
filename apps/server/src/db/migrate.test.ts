@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 14)
+    assert.equal(executed.length, 15)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 14)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 15)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -337,7 +337,7 @@ describe('migrations', () => {
 
     // Items are untouched.
     // 009 adds a column, which is null on every existing row.
-    const itemsAfter = (await db.selectFrom('feedback_items').selectAll().orderBy('id').execute()).map(({ preview_status, ...rest }) => (assert.equal(preview_status, null), rest))
+    const itemsAfter = (await db.selectFrom('feedback_items').selectAll().orderBy('id').execute()).map(({ preview_status, title, ...rest }) => (assert.equal(preview_status, null), assert.equal(title, null), rest))
     assert.deepEqual(itemsAfter, itemsBefore.map((r) => ({ ...r })))
 
     // Running the backfill again adds nothing.
@@ -420,6 +420,22 @@ describe('migrations', () => {
     assert.deepEqual([row.dev_live, row.production_live], [0, 0])
     await db.deleteFrom('feedback_items').where('id', '=', 'f1').execute()
     assert.deepEqual(await db.selectFrom('deployments').selectAll().execute(), [])
+  })
+
+  it('015 keeps existing comments and answers, with the reply fields empty', async () => {
+    const db = createKysely<DB>(openDatabase(':memory:'))
+    await migrateToLatest(db)
+    await db.insertInto('projects').values({ id: 'p1', name: 'p', public_key: 'pk', retention_days: 90, created_at: 1 }).execute()
+    await db.insertInto('users').values({ id: 'u1', issuer: 'i', subject: 's', email: 'a@b.c', email_verified: 1, name: 'A', created_at: 1 } as never).execute()
+    await db
+      .insertInto('feedback_items')
+      .values({ id: 'f1', project_id: 'p1', client_report_id: 'c', reporter_id: 'u1', note: 'n', url: 'u', captured_at: 1, blob_key: 'b', capture_count: 0, created_at: 1, updated_at: 1 } as never)
+      .execute()
+    await db.insertInto('feedback_comments').values({ id: 'c1', item_id: 'f1', author_kind: 'agent', author_user_id: 'u1', author_label: 'Nooted runner', body: 'Which?', created_at: 1, answers: '["A","B"]' }).execute()
+    const comment = await db.selectFrom('feedback_comments').select(['question', 'options', 'summary', 'agent', 'model', 'answers']).executeTakeFirstOrThrow()
+    assert.deepEqual({ ...comment }, { question: null, options: null, summary: null, agent: null, model: null, answers: '["A","B"]' })
+    assert.equal((await db.selectFrom('feedback_items').select('title').executeTakeFirstOrThrow()).title, null)
+    await db.destroy()
   })
 
   it('014 gives existing projects the default models, with nothing paused', async () => {

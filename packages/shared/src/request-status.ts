@@ -26,6 +26,8 @@ export interface RequestStatusInput {
   merged?: boolean
   /** The last approval ended without a release and nobody has written since, so there is nothing to approve again. */
   releaseFailed?: boolean
+  /** What the agent has said that is still open (`currentReply`); left out where only the list needs the state. */
+  reply?: { question: string | null; options: unknown[] | null; summary: string | null } | null
   /** Left out when nothing reports deployments. */
   deployment?: { release: ReleaseModel; devLive: boolean; productionLive: boolean }
   now: number
@@ -231,14 +233,31 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
   }
 
   const waiting = activity?.state === 'waiting'
+  const reply = input.reply ?? null
+  const asked = !!(reply?.question || reply?.options)
+  // Never a piece of the reply itself: it is in the thread in full.
+  const said = reply ? (reply.question ?? (reply.options ? 'The agent replied. Its question is in the thread below.' : (reply.summary ?? 'The agent replied.'))) : ''
   if (isNew) {
-    return waiting
+    if (reply && !asked) {
+      return {
+        ...base,
+        kind: 'start',
+        icon: 'turn',
+        title: 'Your turn: start work, or comment',
+        text: said,
+        hint: 'Only Start work lets the agent change anything.',
+        placeholder: 'Tell the agent what to do',
+        main: 'start',
+        group: 'needs_you',
+      }
+    }
+    return waiting || asked
       ? {
           ...base,
           kind: 'question',
           icon: 'turn',
           title: 'Your turn: answer the agent',
-          text: '',
+          text: said,
           hint: 'Only Start work lets the agent change anything. Without an answer, it decides for itself.',
           placeholder: 'Tell the agent what to do',
           main: 'start',
@@ -280,7 +299,7 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
         ...shared,
         icon: 'wait',
         title: round ? `Round ${round} is done, the preview is connecting` : 'The preview is connecting',
-        text: 'You can open it in a moment.',
+        text: asked ? said : 'You can open it in a moment.',
         hint: APPROVE_HINT,
         approve: 'offered',
       }
@@ -290,7 +309,7 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
       ...shared,
       icon: 'turn',
       title: input.previewUrl ? `Your turn: try ${nth}` : `Your turn: review ${nth}`,
-      text: input.previewUrl ? '' : 'There is no preview for this request.',
+      text: [said, input.previewUrl ? '' : 'There is no preview for this request.'].filter(Boolean).join(' '),
       hint: APPROVE_HINT,
       main: input.previewUrl ? 'open_preview' : null,
       approve: 'offered',
@@ -304,7 +323,7 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
     kind: 'idle',
     icon: 'wait',
     title: label ?? 'In progress',
-    text: 'No agent has reported what it is doing.',
+    text: said || 'No agent has reported what it is doing.',
     hint: APPROVE_HINT,
     main: input.previewUrl && input.previewStatus !== 'connecting' ? 'open_preview' : null,
     approve: 'offered',

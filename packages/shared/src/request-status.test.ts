@@ -202,3 +202,28 @@ describe('a held request', () => {
     }
   })
 })
+
+describe('what the box says about the agent’s reply', () => {
+  const fields = { question: null, options: null, summary: null }
+  const at = (reply: object | null, status = 'new', state: string | null = 'waiting') =>
+    requestStatus({ status, activity: state ? { state, stale: false } : null, previewUrl: 'https://p.example.com/', reply: reply && { ...fields, ...reply }, round: 2, now: 0 })
+
+  it('shows the question, also for an agent that reports nothing', () => {
+    for (const state of ['waiting', null]) {
+      const view = at({ question: 'Which one?' }, 'new', state)
+      assert.deepEqual([view.kind, view.title, view.text], ['question', 'Your turn: answer the agent', 'Which one?'])
+    }
+  })
+
+  it('offers to start when there is a reply and no question', () => {
+    assert.deepEqual([at({ summary: 'Moves the deck.' }).title, at({ summary: 'Moves the deck.' }).text], ['Your turn: start work, or comment', 'Moves the deck.'])
+    assert.deepEqual([at({}).kind, at({}).text], ['start', 'The agent replied.'])
+  })
+
+  it('shows the question or the plan line in a review', () => {
+    assert.equal(at({ summary: 'Moved the count.' }, 'in_progress').text, 'Moved the count.')
+    assert.equal(at({ question: 'And the count?', summary: 'Moved.' }, 'in_progress').text, 'And the count?')
+    assert.equal(at({}, 'in_progress').text, 'The agent replied.')
+    assert.equal(at(null, 'in_progress').text, '')
+  })
+})

@@ -82,6 +82,7 @@ export interface FeedbackItemsTable {
   preview_status: string | null // migration 009: 'connecting' | 'ready' | 'unreachable'; null without a link or when unknown
   approved_by: string | null // user id; no FK so deleting a user does not touch the record
   approved_at: number | null
+  title: Generated<string | null> // the agent's title for the request (migration 015)
 }
 
 /** The runner's current activity on an item. Not request activity: never touches feedback_items. */
@@ -150,7 +151,12 @@ export interface FeedbackCommentsTable {
   captured_at: number | null
   release: string | null
   client_report_id: string | null // unique per (item_id, client_report_id): idempotent follow-up reports
-  answers: Generated<string | null> // JSON array of an agent's suggested answers (migration 011)
+  answers: Generated<string | null> // JSON array of an agent's suggested answers (migration 011); read, no longer written
+  question: Generated<string | null> // an agent's reply fields, and who wrote it (migration 015)
+  options: Generated<string | null> // JSON array of ReplyOption
+  summary: Generated<string | null>
+  agent: Generated<string | null>
+  model: Generated<string | null>
 }
 
 export interface CommentAttachmentsTable {

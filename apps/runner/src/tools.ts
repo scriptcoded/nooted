@@ -4,6 +4,8 @@ import { serve } from '@hono/node-server'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { CLAUDE_CODE } from '@nooted/shared/agent-reply'
+import { OPTIONS_NEED_QUESTION, OPTIONS_RULE, REPLY_LIMITS, replyFields } from '@nooted/shared/agent-reply-schema'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -20,6 +22,8 @@ export type SessionRegistration = {
   client: Pick<NootedClient, 'getRequest' | 'addComment' | 'uploadAttachment'>
   /** Called per screenshot so a preview URL set later is honoured. */
   previewOrigins: () => string[]
+  /** The model of the turn that is running, when one was chosen; stored with each comment. */
+  model?: () => string | undefined
   /** Called after each successful comment. */
   onComment?: (body: string) => void
 }
@@ -51,21 +55,6 @@ export type ToolServerOptions = {
 type Session = SessionRegistration & { secretHash: Buffer; comments: number; shots: Map<string, CaptureResult> }
 
 const MAX_COMMENT = 4000
-const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
-// The server's limits, repeated so the agent gets the error itself.
-const suggestedAnswers = z
-  .array(
-    z
-      .string()
-      .trim()
-      .min(1, ANSWERS_RULE)
-      .max(60, ANSWERS_RULE)
-      .regex(/^[^\r\n\u2028\u2029]*$/, ANSWERS_RULE),
-  )
-  .min(2, ANSWERS_RULE)
-  .max(4, ANSWERS_RULE)
-  .refine((a) => new Set(a).size === a.length, ANSWERS_RULE)
-
 const describeShot = (r: CaptureResult) => `${r.finalUrl} - HTTP ${r.status ?? 'unknown'}, title "${r.title}"`
 
 /**
@@ -114,22 +103,28 @@ function buildMcp(session: Session, o: ToolServerOptions): McpServer {
     'comment',
     {
       description:
-        'Post a comment to the person on this change request. Reference attached screenshots in the body as [img1], [img2] (in the order of attachmentIds). A question with a few likely answers can offer them in answers.',
+        'Post a comment to the person on this change request. reply is Markdown; reference attached screenshots in it as [img1], [img2] (in the order of attachmentIds). ' +
+        'The request page shows the other fields on their own: title, summary, and question with its options. Do not repeat the question in reply.',
       inputSchema: {
-        body: z.string().min(1).max(4000),
+        reply: z.string().min(1).max(4000).describe('Your explanation and plan, or what you did. Without the question.'),
+        title: replyFields.title.describe(`A few words that name the change, at most ${REPLY_LIMITS.title} characters.`),
+        summary: replyFields.summary.describe(`One line on what you plan to do, or did, at most ${REPLY_LIMITS.summary} characters.`),
+        question: replyFields.question.describe(`At most one question, one or two sentences, at most ${REPLY_LIMITS.question} characters.`),
+        options: replyFields.options.describe(`Answers to the question: ${OPTIONS_RULE}`),
         attachmentIds: z.array(z.string()).max(4).optional(),
-        answers: suggestedAnswers.optional().describe(`Suggested answers the person can send with a button: ${ANSWERS_RULE}`),
       },
     },
-    async ({ body, attachmentIds, answers }) => {
+    async ({ reply, attachmentIds, ...fields }) => {
       try {
+        if (fields.options && !fields.question) throw new Error(OPTIONS_NEED_QUESTION)
         const footer = screenshotFooter(session.shots, attachmentIds)
         const room = MAX_COMMENT - footer.length
-        const full = footer ? `${body.length > room ? `${body.slice(0, Math.max(0, room - 1))}…` : body}${footer}` : body
-        const r = await session.client.addComment(session.itemId, full, attachmentIds, answers)
+        const full = footer ? `${reply.length > room ? `${reply.slice(0, Math.max(0, room - 1))}…` : reply}${footer}` : reply
+        const model = session.model?.()
+        const r = await session.client.addComment(session.itemId, full, attachmentIds, { ...fields, agent: CLAUDE_CODE, ...(model ? { model } : {}) })
         session.comments++
         try {
-          session.onComment?.(body)
+          session.onComment?.(reply)
         } catch (err) {
           o.log.warn(`onComment hook failed: ${(err as Error).message}`)
         }

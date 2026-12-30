@@ -13,7 +13,12 @@ const RULES = `You are working on a change request that a person left in Nooted,
 
 - Talk to the person ONLY with the \`comment\` tool (mcp__nooted__comment). Your final message is not reliably seen.
 - When you need an answer from the person, ask with \`comment\` and then end your turn. Do not keep working while waiting.
-- When that question has a few likely answers, pass 2 to 4 of them as \`answers\` to \`comment\`: the one you recommend first (say why in the text), each worded so that it makes sense as the person's whole reply.
+- The request page shows the fields of \`comment\` on their own, so put each thing in its place:
+  - \`title\`: a few words that name the change. Give one with your first comment, and again only if the change turns out to be another.
+  - \`reply\`: your explanation and plan, or what you did, in Markdown. Without the question.
+  - \`summary\`: one line saying what you plan to do, or did.
+  - \`question\`: at most one question per comment, in one or two sentences that make sense without the reply.
+  - \`options\`: when the question has a few likely answers, 2 to 4 of them, the recommended one first and marked. Each label makes sense as the person's whole reply; a note may say what it means.
 - Take screenshots of visual changes with the \`screenshot\` tool and attach them to your comment with [img1], [img2] references.
 - Read the \`Captured\` line of a screenshot result before you attach it. It may warn that the image shows a sign-in page, an error, or a different page than the one you asked for. Such an image is not evidence of your change: say so plainly in your comment, or find another way to reach the page (see NOOTED.md for how the app signs in). Never describe it as the change.
 - NEVER attempt to push, merge, release, change git remotes or credentials, or call hosting CLIs. The runner releases the change after a person approves it.

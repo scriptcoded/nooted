@@ -95,11 +95,11 @@ describe('tool server', () => {
     const cb = await connect(b.url)
     await ca.callTool({ name: 'read_request', arguments: {} })
     await cb.callTool({ name: 'read_request', arguments: {} })
-    await ca.callTool({ name: 'comment', arguments: { body: 'hi' } })
-    await cb.callTool({ name: 'comment', arguments: { body: 'yo', attachmentIds: ['x'] } })
+    await ca.callTool({ name: 'comment', arguments: { reply: 'hi' } })
+    await cb.callTool({ name: 'comment', arguments: { reply: 'yo', attachmentIds: ['x'] } })
     await ca.callTool({ name: 'screenshot', arguments: { target: '/p' } })
     // an agent-supplied itemId is ignored
-    await ca.callTool({ name: 'comment', arguments: { body: 'z', itemId: 'item-b' } })
+    await ca.callTool({ name: 'comment', arguments: { reply: 'z', itemId: 'item-b' } })
     const got = fake.calls.filter((x) => x.tool === 'get_feedback' || x.tool === 'add_comment').map((x) => `${x.tool}:${x.args.itemId}`)
     assert.deepEqual(got, ['get_feedback:item-a', 'get_feedback:item-b', 'add_comment:item-a', 'add_comment:item-b', 'add_comment:item-a'])
     assert.equal(captures[0]!.itemId, 'item-a')
@@ -112,7 +112,7 @@ describe('tool server', () => {
     const b = reg('same', { origin: fake2.origin, client: client2 })
     const ca = await connect(a.url)
     const cb = await connect(b.url)
-    await ca.callTool({ name: 'comment', arguments: { body: 'to A' } })
+    await ca.callTool({ name: 'comment', arguments: { reply: 'to A' } })
     await cb.callTool({ name: 'read_request', arguments: {} })
     await cb.callTool({ name: 'screenshot', arguments: { target: '/upload' } })
     const tools1 = fake.calls.map((x) => x.tool)
@@ -147,9 +147,9 @@ describe('tool server', () => {
     let calls = 0
     const s = reg('a', { onComment: () => void calls++ })
     const c = await connect(s.url)
-    const r = (await c.callTool({ name: 'comment', arguments: { body: 'one' } })) as CallToolResult
+    const r = (await c.callTool({ name: 'comment', arguments: { reply: 'one' } })) as CallToolResult
     assert.match(textOf(r), /c1/)
-    await c.callTool({ name: 'comment', arguments: { body: 'two' } })
+    await c.callTool({ name: 'comment', arguments: { reply: 'two' } })
     assert.equal(s.commentCount(), 2)
     assert.equal(calls, 2)
     await c.close()
@@ -188,32 +188,31 @@ describe('tool server', () => {
     const s = reg('a')
     const c = await connect(s.url)
     const call = (args: Record<string, unknown>) => c.callTool({ name: 'comment', arguments: args }) as Promise<CallToolResult>
-    assert.equal((await call({ body: '' })).isError, true)
-    assert.equal((await call({ body: 'x'.repeat(4001) })).isError, true)
-    assert.equal((await call({ body: 'ok', attachmentIds: ['1', '2', '3', '4', '5'] })).isError, true)
-    assert.equal((await call({ body: 'x'.repeat(4000), attachmentIds: ['1', '2', '3', '4'] })).isError, undefined)
+    assert.equal((await call({ reply: '' })).isError, true)
+    assert.equal((await call({ reply: 'x'.repeat(4001) })).isError, true)
+    assert.equal((await call({ reply: 'ok', attachmentIds: ['1', '2', '3', '4', '5'] })).isError, true)
+    assert.equal((await call({ reply: 'x'.repeat(4000), attachmentIds: ['1', '2', '3', '4'] })).isError, undefined)
     assert.equal(s.commentCount(), 1)
     await c.close()
   })
 
-  it('passes suggested answers on with the comment and its screenshots, and refuses a bad list', async () => {
-    const s = reg('a')
+  it('passes the reply fields on with the screenshots, agent and model, and refuses a bad list', async () => {
+    const s = reg('a', { model: () => 'opus' })
     const c = await connect(s.url)
     const call = (args: Record<string, unknown>) => c.callTool({ name: 'comment', arguments: args }) as Promise<CallToolResult>
     const sent = () => fake.calls.filter((x) => x.tool === 'add_comment').map((x) => x.args)
-    for (const answers of [['one'], ['1', '2', '3', '4', '5'], ['a', ''], ['a', 'a'], ['a', 'x'.repeat(61)], ['a', 'two\nlines']]) {
-      const res = await call({ body: 'Which?', answers })
-      assert.equal(res.isError, true, JSON.stringify(answers))
-      assert.match(textOf(res), /2 to 4 different answers/)
+    const options = [{ label: 'Move the deck', recommended: true }, { label: 'Pile in front', note: 'Keeps the layout' }]
+    for (const bad of [{ options }, { question: 'Which?', options: options.slice(0, 1) }, { question: 'two\nlines' }, { title: 'x'.repeat(81) }]) {
+      assert.equal((await call({ reply: 'Why', ...bad })).isError, true, JSON.stringify(bad))
     }
-    assert.deepEqual(sent(), [])
+    assert.match(textOf(await call({ reply: 'Why', options })), /need a question/)
     assert.equal(s.commentCount(), 0)
-    await call({ body: 'See [img1]. Which?', attachmentIds: ['att-1'], answers: [' Move the deck', 'Pile in front', 'Neither'] })
-    assert.deepEqual(sent().at(-1)!.attachmentIds, ['att-1'])
-    assert.deepEqual(sent().at(-1)!.answers, ['Move the deck', 'Pile in front', 'Neither'])
-    await call({ body: 'plain' })
-    assert.ok(!('answers' in sent().at(-1)!))
-    await c.close()
+    await call({ reply: 'See [img1].', attachmentIds: ['att-1'], title: ' Uncover the pile ', summary: 'Moves the deck.', question: 'Which?', options })
+    const { itemId: _, body: _body, attachmentIds, ...fields } = sent().at(-1)!
+    assert.deepEqual(attachmentIds, ['att-1'])
+    assert.deepEqual(fields, { title: 'Uncover the pile', summary: 'Moves the deck.', question: 'Which?', options, agent: 'Claude Code', model: 'opus' })
+    await call({ reply: 'plain' })
+    assert.deepEqual(Object.keys(sent().at(-1)!).sort(), ['agent', 'body', 'itemId', 'model'])
   })
 
   it('listens on 127.0.0.1 only', async () => {
@@ -244,7 +243,7 @@ describe('tool server', () => {
     await c.callTool({ name: 'screenshot', arguments: { target: '/explore' } })
     await c.callTool({ name: 'screenshot', arguments: { target: '/boom' } })
     const body = 'Here is the change: [img1] [img2] [img3] [img4]'
-    await c.callTool({ name: 'comment', arguments: { body, attachmentIds: ['att-9', 'att-login', 'foreign', 'att-500'] } })
+    await c.callTool({ name: 'comment', arguments: { reply: body, attachmentIds: ['att-9', 'att-login', 'foreign', 'att-500'] } })
     const sent = String(fake.calls.filter((x) => x.tool === 'add_comment').at(-1)!.args.body)
     assert.ok(sent.startsWith(`${body}\n\nScreenshots (captured by the runner):\n`))
     const footer = sent.slice(body.length)
@@ -259,8 +258,8 @@ describe('tool server', () => {
 
   it('adds no caption for attachments that did not come from the screenshot tool, nor when there are none', async () => {
     const c = await connect(reg('a').url)
-    await c.callTool({ name: 'comment', arguments: { body: 'plain', attachmentIds: ['foreign'] } })
-    await c.callTool({ name: 'comment', arguments: { body: 'bare' } })
+    await c.callTool({ name: 'comment', arguments: { reply: 'plain', attachmentIds: ['foreign'] } })
+    await c.callTool({ name: 'comment', arguments: { reply: 'bare' } })
     const bodies = fake.calls.filter((x) => x.tool === 'add_comment').map((x) => x.args.body)
     assert.deepEqual(bodies, ['plain', 'bare'])
     await c.close()
@@ -269,7 +268,7 @@ describe('tool server', () => {
   it('keeps the whole comment within 4000 characters by shortening the agent text, never the footer', async () => {
     const c = await connect(reg('a').url)
     await c.callTool({ name: 'screenshot', arguments: { target: '/explore' } })
-    await c.callTool({ name: 'comment', arguments: { body: 'x'.repeat(4000), attachmentIds: ['att-login'] } })
+    await c.callTool({ name: 'comment', arguments: { reply: 'x'.repeat(4000), attachmentIds: ['att-login'] } })
     const sent = String(fake.calls.filter((x) => x.tool === 'add_comment').at(-1)!.args.body)
     assert.ok(sent.length <= 4000)
     assert.match(sent, /Image 1: .*WARNING: asked for \/explore but the page ended on \/login; looks like a sign-in page$/)

@@ -97,12 +97,12 @@ describe('nooted client', () => {
     assert.equal(r.content[1]!.type === 'image' && r.content[1]!.mimeType, 'image/png')
   })
 
-  it('sends a comment’s answers, and leaves the field out when there are none', async () => {
-    await client.addComment('i1', 'Which?', undefined, ['A', 'B'])
-    await client.addComment('i1', 'hello', [], [])
+  it('sends a comment’s reply fields, and leaves out what is not given', async () => {
+    await client.addComment('i1', 'Which?', undefined, { question: 'Which?', options: [{ label: 'A' }, { label: 'B' }], agent: 'Claude Code', model: undefined })
+    await client.addComment('i1', 'hello', [], {})
     assert.deepEqual(
       fake.calls.filter((c) => c.tool === 'add_comment').map((c) => c.args),
-      [{ itemId: 'i1', body: 'Which?', answers: ['A', 'B'] }, { itemId: 'i1', body: 'hello' }],
+      [{ itemId: 'i1', body: 'Which?', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }], agent: 'Claude Code' }, { itemId: 'i1', body: 'hello' }],
     )
   })
 

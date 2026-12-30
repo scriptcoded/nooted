@@ -1,3 +1,4 @@
+import type { ReplyFields } from '@nooted/shared/agent-reply'
 import { DEFAULT_AGENT_MODELS, isAgentModel, type AgentSettings } from '@nooted/shared/agent-settings'
 import type { ReleaseModel } from '@nooted/shared/request-status'
 import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
@@ -100,7 +101,7 @@ export type NootedClient = {
     opts: { since: number; after?: string; limit?: number; shouldStop?: (entries: ChangeEntry[]) => boolean },
   ): Promise<ChangesPage>
   getRequest(itemId: string): Promise<RequestRead>
-  addComment(itemId: string, body: string, attachmentIds?: string[], answers?: string[]): Promise<{ commentId: string }>
+  addComment(itemId: string, body: string, attachmentIds?: string[], fields?: ReplyFields): Promise<{ commentId: string }>
   uploadAttachment(itemId: string, bytes: Uint8Array): Promise<string>
   /** Empty string clears the preview URL. `status` says whether the tunnel behind it answers (omitted: none). */
   setPreviewUrl(itemId: string, url: string, status?: PreviewStatus): Promise<void>
@@ -298,8 +299,10 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
       const first = r.content.find((b) => b.type === 'text')
       return { content: r.content, digest: first && first.type === 'text' ? first.text : '' }
     },
-    async addComment(itemId, body, attachmentIds, answers) {
-      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(answers?.length ? { answers } : {}) })
+    async addComment(itemId, body, attachmentIds, fields) {
+      // A field left out stays out: an older server doesn't know any of them.
+      const set = Object.fromEntries(Object.entries(fields ?? {}).filter(([, v]) => v !== undefined))
+      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}), ...set })
       const id = structured('add_comment', r).commentId
       if (typeof id !== 'string') throw new Error('add_comment returned no comment id')
       return { commentId: id }

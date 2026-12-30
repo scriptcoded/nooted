@@ -108,10 +108,10 @@ async function main() {
   const digest = await call('read_request')
   if (cfg.sleepMs) await new Promise((r) => setTimeout(r, cfg.sleepMs))
   if (!implementing) {
-    if (!resumed) await call('comment', { body: 'Understood, I plan to change the heading. Say go.' })
+    if (!resumed) await call('comment', { reply: 'Understood, I plan to change the heading. Say go.' })
     else {
       const humans = digest.split('\\n').filter((l) => l.startsWith('- [user] '))
-      await call('comment', { body: 'Replying to: ' + (humans.at(-1) || '').slice(9) })
+      await call('comment', { reply: 'Replying to: ' + (humans.at(-1) || '').slice(9) })
     }
   } else {
     for (const k of ['port', 'slot', 'item', 'mark']) if (!env['NOOTED_' + k.toUpperCase()] && k !== 'mark') fail('missing NOOTED_' + k)
@@ -136,7 +136,7 @@ async function main() {
       if (m) attachmentIds = [m[1]]
       else fail('screenshot gave no attachment: ' + t)
     }
-    await call('comment', { body: 'Changed the heading to New heading. See [img1].', ...(attachmentIds ? { attachmentIds } : {}) })
+    await call('comment', { reply: 'Changed the heading to New heading. See [img1].', ...(attachmentIds ? { attachmentIds } : {}) })
   }
   await client.close()
   process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: arg('--session-id') || arg('--resume'), total_cost_usd: Number(cfg.costUsd ?? 0.05), num_turns: 3 }))

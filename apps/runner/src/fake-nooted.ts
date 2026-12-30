@@ -16,7 +16,10 @@ export type FakeChange = {
   previewUrl: string | null
 }
 
-export type WorldComment = { id: string; authorKind: 'user' | 'agent'; body: string; createdAt: number; attachmentIds: string[]; answers?: string[] }
+// Loose: it records what it is sent, the reply fields included.
+const COMMENT_INPUT = z.looseObject({ itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional() })
+
+export type WorldComment = { id: string; authorKind: 'user' | 'agent'; body: string; createdAt: number; attachmentIds: string[]; fields?: Record<string, unknown> }
 export type WorldItem = {
   id: string
   projectId: string
@@ -277,7 +280,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
       })
       mcp.registerTool(
         'add_comment',
-        { inputSchema: { itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional(), answers: z.array(z.string()).optional() } },
+        { inputSchema: COMMENT_INPUT },
         async (args) => {
           rec('add_comment', args)
           if (!w.items.has(args.itemId)) return text('Not found.', { isError: true })
@@ -285,7 +288,8 @@ export async function startFakeNooted(): Promise<FakeNooted> {
           w.agentComment(args.itemId, args.body)
           const c = w.items.get(args.itemId)!.comments[before]!
           c.attachmentIds = args.attachmentIds ?? []
-          if (args.answers) c.answers = args.answers
+          const { itemId: _, body: _body, attachmentIds: _ids, ...fields } = args
+          c.fields = fields
           return text(`Comment ${c.id} posted.`, { structuredContent: { commentId: c.id } })
         },
       )
@@ -344,7 +348,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     })
     mcp.registerTool(
       'add_comment',
-      { inputSchema: { itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional(), answers: z.array(z.string()).optional() } },
+      { inputSchema: COMMENT_INPUT },
       async (args) => {
         rec('add_comment', args)
         return text('Comment c1 posted.', { structuredContent: { commentId: 'c1' } })

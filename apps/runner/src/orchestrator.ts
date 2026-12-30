@@ -1,3 +1,4 @@
+import { CLAUDE_CODE } from '@nooted/shared/agent-reply'
 import type { AgentSettings } from '@nooted/shared/agent-settings'
 import { DEFAULT_USAGE_SETTINGS, holdFor, type Hold, type Usage } from '@nooted/shared/usage'
 import { randomUUID } from 'node:crypto'
@@ -11,7 +12,7 @@ import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import type { DeploymentChecker } from './deployments.ts'
 import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
-import { chooseModels, type ProjectModels } from './models.ts'
+import { chooseModels, modelSetup, type ProjectModels } from './models.ts'
 import { NootedToolError, type AgentActivityState, type ChangeEntry, type NootedClient } from './nooted-client.ts'
 import { dirname } from 'node:path'
 import { sameOrigin } from './origin.ts'
@@ -203,6 +204,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const background = new Set<Promise<unknown>>()
   const starting = new Set<string>()
   const debounce = new Map<string, { at: number; commentAt: number }>()
+  /** The model of each request's latest turn. */
+  const turnModels = new Map<string, string>()
   const nextPrepareAt = new Map<string, number>()
   const nextPushAt = new Map<string, number>()
   /** Tracked items list_changes did not return during a cache refresh (not retried every tick). */
@@ -295,7 +298,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const req = state.get(id)
     if (!req) return
     try {
-      await nc(req).addComment(req.itemId, cap(body))
+      // The runner only passes these on; they are part of the same conversation as the agent's own.
+      await nc(req).addComment(req.itemId, cap(body), undefined, { agent: CLAUDE_CODE })
     } catch (e) {
       logger.error(`comment on ${id} failed: ${errMsg(e)}`)
     }
@@ -504,6 +508,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       projectId: req.projectId,
       client: nc(req),
       previewOrigins: () => originsFor(id),
+      model: () => turnModels.get(id),
       onComment: (body) => logger.info(`${id}: agent commented: ${snippet(body)}`),
     })
     return l.session
@@ -848,6 +853,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       models: modelsFor(req, p),
       budgetUsd: limit - req.costUsd,
     }
+    const { model } = modelSetup(phase, input.models)
+    if (model) turnModels.set(id, model)
+    else turnModels.delete(id)
     clearHold(id)
     turnBatch.set(id, batchAt)
     if (phase === 'implementing') act(id, 'implementing', ACTIVITY_TEXT.implementing)

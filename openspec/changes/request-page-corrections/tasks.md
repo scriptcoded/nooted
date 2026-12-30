@@ -8,8 +8,8 @@
 
 ## 2. Runner
 
-- [ ] 2.1 `comment` tool and `NootedClient.addComment` pass the fields, agent and model on; verify in `tools.test.ts` and `nooted-client.test.ts`
-- [ ] 2.2 The system prompt says what goes in which field; verify in `prompt.test.ts`
+- [x] 2.1 `comment` tool and `NootedClient.addComment` pass the fields, agent and model on; verify in `tools.test.ts` and `nooted-client.test.ts`
+- [x] 2.2 The system prompt says what goes in which field; verify in `prompt.test.ts`
 
 ## 3. Request page
 

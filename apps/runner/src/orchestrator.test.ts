@@ -760,7 +760,8 @@ describe('implementation and review', () => {
     const h = harness()
     await toReview(h)
     const reg = h.tools.registrations[0]!
-    assert.deepEqual(Object.keys(reg).sort(), ['client', 'itemId', 'onComment', 'origin', 'previewOrigins', 'projectId'])
+    assert.deepEqual(Object.keys(reg).sort(), ['client', 'itemId', 'model', 'onComment', 'origin', 'previewOrigins', 'projectId'])
+    assert.equal(reg.model?.(), 'opus')
     assert.equal(reg.itemId, 'r1')
     assert.equal(reg.projectId, 'p1')
     assert.deepEqual(reg.previewOrigins(), ['http://127.0.0.1:4900', 'https://t1.trycloudflare.com'])

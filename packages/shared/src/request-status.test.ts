@@ -36,7 +36,7 @@ describe('requestStatus', () => {
     const connecting = view({ activity: act('waiting'), previewStatus: 'connecting' })
     assert.deepEqual([connecting.icon, connecting.main], ['wait', null])
     const broken = view({ activity: act('waiting'), previewStatus: 'unreachable' })
-    assert.deepEqual([broken.kind, broken.icon, broken.approve], ['attention', 'alert', 'regardless'])
+    assert.deepEqual([broken.kind, broken.icon, broken.main, broken.approve], ['attention', 'alert', 'ask_restart', 'regardless'])
   })
 
   it('says what needs attention', () => {
@@ -68,7 +68,8 @@ describe('requestStatus', () => {
   })
 
   it('done: only says what is known about deployments', () => {
-    const plain = view({ status: 'done' })
+    assert.equal(view({ status: 'done' }).title, 'Done')
+    const plain = view({ status: 'done', merged: true })
     assert.deepEqual([plain.title, plain.group], ['Merged', 'done'])
     assert.doesNotMatch(plain.title + plain.text, /dev|production/i)
     const dep = (release: 'github_release' | 'push_to_main', devLive: boolean, productionLive: boolean) => view({ status: 'done', deployment: { release, devLive, productionLive } })

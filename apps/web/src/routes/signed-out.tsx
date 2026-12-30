@@ -1,10 +1,15 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Box, Button, Paper, Typography } from '@mui/material'
+import { MuiRoot } from '../components/MuiRoot.tsx'
 
 // Where the IdP returns after sign-out. It must not start a login by itself, or a
 // still-live IdP session would sign the user straight back in.
 export const Route = createFileRoute('/signed-out')({
-  component: SignedOutPage,
+  component: () => (
+    <MuiRoot>
+      <SignedOutPage />
+    </MuiRoot>
+  ),
 })
 
 function SignedOutPage() {

@@ -1,0 +1,93 @@
+/* The new look. Tailwind comes without its global reset (preflight), which would restyle the Material UI screens;
+   the little reset it needs is limited to `.nt`, the class on the page and on every portal. */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities) source('.');
+@import '@nooted/shared/tokens.css';
+@import '@fontsource-variable/inter';
+@source '../routes/_quiet.tsx';
+@source '../routes/_quiet';
+@source '../replay';
+
+/* shadcn's names for our tokens, so its components can be pasted in. */
+@theme inline {
+  --color-background: var(--nt-bg);
+  --color-foreground: var(--nt-text);
+  --color-sidebar: var(--nt-side);
+  --color-card: var(--nt-surface);
+  --color-accent: var(--nt-hover);
+  --color-border: var(--nt-line);
+  --color-muted-foreground: var(--nt-muted);
+  --color-primary: var(--nt-main);
+  --color-primary-foreground: var(--nt-main-ink);
+  --color-turn: var(--nt-turn);
+  --color-alert: var(--nt-alert);
+  --color-alert-foreground: var(--nt-alert-ink);
+  --radius-box: var(--nt-r-box);
+  --radius-button: var(--nt-r-button);
+  --radius-menu: var(--nt-r-menu);
+  --radius-option: var(--nt-r-option);
+  --radius-row: var(--nt-r-row);
+  --radius-mark: var(--nt-r-mark);
+}
+
+@layer base {
+  .nt {
+    color-scheme: light dark;
+    color: var(--nt-text);
+    font-family: 'Inter Variable', system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-text-size-adjust: 100%;
+  }
+  .nt,
+  .nt *,
+  .nt *::before,
+  .nt *::after {
+    box-sizing: border-box;
+    border: 0 solid;
+  }
+  .nt :where(h1, h2, h3, p, ul, ol, dl, dd, pre, figure) {
+    margin: 0;
+    padding: 0;
+    font-size: inherit;
+    font-weight: inherit;
+  }
+  .nt :where(ul, ol) {
+    list-style: none;
+  }
+  .nt :where(button, input, textarea) {
+    margin: 0;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
+  .nt :where(button:not(:disabled, [aria-disabled='true']), summary) {
+    cursor: pointer;
+  }
+  .nt :where(a) {
+    color: inherit;
+    text-decoration: none;
+  }
+  .nt :where(summary) {
+    list-style: none;
+  }
+  .nt summary::-webkit-details-marker {
+    display: none;
+  }
+  .nt ::placeholder {
+    color: var(--nt-muted);
+    opacity: 1;
+  }
+  .nt :focus-visible {
+    outline: 2px solid var(--nt-text);
+    outline-offset: 2px;
+  }
+}
+
+/* The page behind a short document and behind iOS overscroll. */
+body:has(> #root > .nt) {
+  margin: 0;
+  background: var(--nt-bg);
+}

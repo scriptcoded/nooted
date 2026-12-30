@@ -202,10 +202,10 @@ test('set_feedback_status shows in the console list, and a console change shows 
   await expect((await statusRow(page)).getByText('Done', { exact: true })).toBeVisible()
 
   await page.goto(`${projectUrl()}/feedback/${itemId}`)
-  await expect(page.getByTestId('status-select')).toHaveText('Done')
+  await expect(page.getByTestId('status-select')).toContainText('Done')
   await page.getByTestId('status-select').click()
   await page.getByTestId('status-option-in_progress').click()
-  await expect(page.getByTestId('status-select')).toHaveText('In progress')
+  await expect(page.getByTestId('status-select')).toContainText('In progress')
 
   await expect
     .poll(async () => (await callTool(mcp!, 'list_feedback', { projectId })).text.split('\n').find((l) => l.includes(itemId)) ?? '')

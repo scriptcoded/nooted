@@ -82,6 +82,17 @@ export interface FeedbackItemsTable {
 }
 
 /** The runner's current activity on an item. Not request activity: never touches feedback_items. */
+export interface StatusEventsTable {
+  id: Generated<number>
+  item_id: string
+  from_status: string
+  to_status: string
+  actor_kind: string // 'user' | 'agent'
+  actor_label: string
+  no_preview: Generated<number>
+  created_at: number
+}
+
 export interface AgentActivityTable {
   item_id: string
   state: string
@@ -194,6 +205,7 @@ export interface DB {
   feedback_items: FeedbackItemsTable
   feedback_comments: FeedbackCommentsTable
   agent_activity: AgentActivityTable
+  status_events: StatusEventsTable
   comment_attachments: CommentAttachmentsTable
   oauth_clients: OauthClientsTable
   oauth_requests: OauthRequestsTable

@@ -60,7 +60,7 @@ describe('feedback repo collaboration', () => {
   it('refuses to approve across projects, unknown items and finished items', async () => {
     assert.equal(await t.repo.approve('p2', 'f1', 'u1'), 'not_found')
     assert.equal(await t.repo.approve('p1', 'nope', 'u1'), 'not_found')
-    await t.repo.setStatus('p1', 'f1', 'done')
+    await t.repo.setStatus('p1', 'f1', 'done', { kind: 'user', label: 'Uma' })
     assert.equal(await t.repo.approve('p1', 'f1', 'u1'), 'invalid_status')
     assert.equal((await t.item('f1')).status, 'done')
   })
@@ -90,15 +90,15 @@ describe('feedback repo collaboration', () => {
   it('a preview change withdraws approval and bumps updated_at', async () => {
     await t.repo.approve('p1', 'f1', 'u1')
     t.tick(3000)
-    assert.equal(await t.repo.setPreviewUrl('p1', 'f1', 'https://a.example.com'), true)
+    assert.equal(await t.repo.setPreviewUrl('p1', 'f1', 'https://a.example.com', null, { kind: 'agent', label: 'Claude' }), true)
     const i = await t.item('f1')
     assert.equal(i.previewUrl, 'https://a.example.com')
     assert.equal(i.status, 'in_progress')
     assert.equal(i.approvedAt, null)
     assert.equal(i.updatedAt, 3000)
-    assert.equal(await t.repo.setPreviewUrl('p1', 'f1', null), true)
+    assert.equal(await t.repo.setPreviewUrl('p1', 'f1', null, null, { kind: 'agent', label: 'Claude' }), true)
     assert.equal((await t.item('f1')).previewUrl, null)
-    assert.equal(await t.repo.setPreviewUrl('p2', 'f1', 'https://a.example.com'), false)
+    assert.equal(await t.repo.setPreviewUrl('p2', 'f1', 'https://a.example.com', null, { kind: 'agent', label: 'Claude' }), false)
   })
 
   it('agent activity on an unapproved item does not change its status', async () => {
@@ -144,21 +144,21 @@ describe('feedback repo collaboration', () => {
   })
 
   it('setStatus rejects approved and unknown values', async () => {
-    await assert.rejects(t.repo.setStatus('p1', 'f1', 'approved'), /approving/)
-    await assert.rejects(t.repo.setStatus('p1', 'f1', 'archived' as never))
+    await assert.rejects(t.repo.setStatus('p1', 'f1', 'approved', { kind: 'user', label: 'Uma' }), /approving/)
+    await assert.rejects(t.repo.setStatus('p1', 'f1', 'archived' as never, { kind: 'user', label: 'Uma' }))
     assert.equal((await t.item('f1')).status, 'new')
   })
 
   it('leaving approved through setStatus clears the approval and bumps updated_at', async () => {
     await t.repo.approve('p1', 'f1', 'u1')
     t.tick(4000)
-    assert.equal(await t.repo.setStatus('p1', 'f1', 'in_progress'), true)
+    assert.equal(await t.repo.setStatus('p1', 'f1', 'in_progress', { kind: 'user', label: 'Uma' }), true)
     const i = await t.item('f1')
     assert.equal(i.status, 'in_progress')
     assert.equal(i.approvedBy, null)
     assert.equal(i.approvedAt, null)
     assert.equal(i.updatedAt, 4000)
-    assert.equal(await t.repo.setStatus('p2', 'f1', 'done'), false)
+    assert.equal(await t.repo.setStatus('p2', 'f1', 'done', { kind: 'user', label: 'Uma' }), false)
   })
 
   it('listChanges orders by (updated_at, id), pages without skipping ties, and honors since', async () => {
@@ -332,5 +332,56 @@ describe('report comments', () => {
   it('does not treat an item without a report comment as having an original', async () => {
     await t.addItem('bare')
     assert.equal(await t.repo.getOriginalReport('bare'), null)
+  })
+})
+
+describe('status events', () => {
+  it('records who changed the status, in order, and nothing when it stays the same', async () => {
+    const t = await setup()
+    await t.addItem('f1')
+    const uma = { kind: 'user', label: 'Uma' } as const
+    const claude = { kind: 'agent', label: 'Claude' } as const
+    await t.repo.setStatus('p1', 'f1', 'in_progress', uma)
+    await t.repo.setStatus('p1', 'f1', 'in_progress', uma)
+    await t.repo.setPreviewUrl('p1', 'f1', 'https://a.example.com', 'ready', claude)
+    assert.equal(await t.repo.approve('p1', 'f1', 'u1'), 'ok')
+    await t.repo.addComment('p1', 'f1', { kind: 'agent', userId: 'u1', label: 'Claude' }, 'One more thing')
+    await t.repo.addComment('p1', 'f1', { kind: 'agent', userId: 'u1', label: 'Claude' }, 'And another')
+    await t.repo.setStatus('p1', 'f1', 'done', claude)
+    const events = await t.repo.listStatusEvents('f1')
+    assert.deepEqual(
+      events.map((e) => [e.from, e.to, e.byKind, e.noPreview ?? false]),
+      [
+        ['new', 'in_progress', 'user', false],
+        ['in_progress', 'approved', 'user', false],
+        ['approved', 'in_progress', 'agent', false],
+        ['in_progress', 'done', 'agent', false],
+      ],
+    )
+    assert.equal(events[2]!.by, 'Claude')
+  })
+
+  it('an approval says when there was no working preview', async () => {
+    for (const [url, status, expected] of [
+      [null, null, true],
+      ['https://a.example.com', 'unreachable', true],
+      ['https://a.example.com', 'connecting', true],
+      ['https://a.example.com', 'ready', false],
+      ['https://a.example.com', null, false],
+    ] as const) {
+      const t = await setup()
+    await t.addItem('f1')
+      await t.repo.setPreviewUrl('p1', 'f1', url, status, { kind: 'agent', label: 'Claude' })
+      await t.repo.approve('p1', 'f1', 'u1')
+      assert.equal((await t.repo.listStatusEvents('f1')).at(-1)!.noPreview ?? false, expected, `${url} ${status}`)
+    }
+  })
+
+  it('a refused approval or an unknown item records nothing', async () => {
+    const t = await setup()
+    await t.addItem('f1')
+    assert.equal(await t.repo.approve('p2', 'f1', 'u1'), 'not_found')
+    assert.equal(await t.repo.setStatus('p2', 'f1', 'done', { kind: 'user', label: 'Uma' }), false)
+    assert.deepEqual(await t.repo.listStatusEvents('f1'), [])
   })
 })

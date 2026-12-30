@@ -404,10 +404,10 @@ describe('feedback repo setStatus', () => {
     const s = await setup()
     const id = await s.upload(payload())
     const repo = createFeedbackRepo(s.t.db)
-    assert.equal(await repo.setStatus('p1', id, 'done'), true)
-    assert.equal(await repo.setStatus('p1', 'nope', 'done'), false)
-    assert.equal(await repo.setStatus('p2', id, 'done'), false)
-    await assert.rejects(repo.setStatus('p1', id, 'archived' as never), /Invalid feedback status/)
+    assert.equal(await repo.setStatus('p1', id, 'done', { kind: 'user', label: 'Uma' }), true)
+    assert.equal(await repo.setStatus('p1', 'nope', 'done', { kind: 'user', label: 'Uma' }), false)
+    assert.equal(await repo.setStatus('p2', id, 'done', { kind: 'user', label: 'Uma' }), false)
+    await assert.rejects(repo.setStatus('p1', id, 'archived' as never, { kind: 'user', label: 'Uma' }), /Invalid feedback status/)
     const row = await s.t.db.selectFrom('feedback_items').select('status').where('id', '=', id).executeTakeFirstOrThrow()
     assert.equal(row.status, 'done')
   })
@@ -487,7 +487,7 @@ describe('collaboration routes', () => {
     const s = await setup()
     const id = await s.upload(payload())
     const { att, comment } = await agentComment(s, id)
-    await createFeedbackRepo(s.t.db).setPreviewUrl('p1', id, 'https://x.trycloudflare.com')
+    await createFeedbackRepo(s.t.db).setPreviewUrl('p1', id, 'https://x.trycloudflare.com', null, { kind: 'agent', label: 'Claude' })
     let body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Record<string, any>
     assert.equal(body.approval, null)
     assert.equal(body.previewUrl, 'https://x.trycloudflare.com')
@@ -601,7 +601,7 @@ describe('POST /:id/feedback/:itemId/preview-token', () => {
     s.t.app.request(`/api/projects/p1/feedback/${itemId}/preview-token`, { method: 'POST', headers: { ...(cookie ? { cookie } : {}), ...headers } })
   const withPreview = async (s: Awaited<ReturnType<typeof setup>>, previewUrl: string | null) => {
     const id = await s.upload(payload())
-    await createFeedbackRepo(s.t.db).setPreviewUrl('p1', id, previewUrl)
+    await createFeedbackRepo(s.t.db).setPreviewUrl('p1', id, previewUrl, null, { kind: 'agent', label: 'Claude' })
     return id
   }
 
@@ -658,18 +658,18 @@ describe('POST /:id/feedback/:itemId/preview-token', () => {
     const repo = createFeedbackRepo(s.t.db)
     const detail = async () => ((await (await s.get(`/p1/feedback/${id}`)).json()) as { previewStatus: unknown }).previewStatus
     assert.equal(await detail(), null)
-    await repo.setPreviewUrl('p1', id, PREVIEW, 'connecting')
+    await repo.setPreviewUrl('p1', id, PREVIEW, 'connecting', { kind: 'agent', label: 'Claude' })
     assert.equal(await detail(), 'connecting')
     const res = await mint(s, id)
     assert.equal(res.status, 409)
     assert.deepEqual(await res.json(), { error: 'preview_connecting' })
     assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
     for (const st of ['ready', 'unreachable'] as const) {
-      await repo.setPreviewUrl('p1', id, PREVIEW, st)
+      await repo.setPreviewUrl('p1', id, PREVIEW, st, { kind: 'agent', label: 'Claude' })
       assert.equal(await detail(), st)
       assert.equal((await mint(s, id)).status, 200)
     }
-    await repo.setPreviewUrl('p1', id, null, 'ready')
+    await repo.setPreviewUrl('p1', id, null, 'ready', { kind: 'agent', label: 'Claude' })
     assert.equal(await detail(), null)
   })
 
@@ -677,7 +677,7 @@ describe('POST /:id/feedback/:itemId/preview-token', () => {
     const s = await setup()
     const id = await withPreview(s, PREVIEW)
     for (const status of ['done', 'dismissed'] as const) {
-      await createFeedbackRepo(s.t.db).setStatus('p1', id, status)
+      await createFeedbackRepo(s.t.db).setStatus('p1', id, status, { kind: 'user', label: 'Uma' })
       const res = await mint(s, id)
       assert.equal(res.status, 409)
       assert.deepEqual(await res.json(), { error: 'request_finished' })
@@ -697,5 +697,22 @@ describe('POST /:id/feedback/:itemId/preview-token', () => {
     const { token } = await issueUploadToken(s.t.db, { userId: s.userId, projectId: 'p1' })
     assert.equal((await mint(s, id, null, { authorization: `Bearer ${token}` })).status, 401)
     assert.equal((await s.t.db.selectFrom('upload_tokens').selectAll().where('item_id', 'is not', null).execute()).length, 0)
+  })
+})
+
+describe('status history in the detail', () => {
+  it('lists who started and approved, and never an e-mail address', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const url = `/api/projects/p1/feedback/${id}`
+    const send = (path: string, method: string, body?: unknown) =>
+      s.t.app.request(path, { method, headers: { cookie: s.member.cookie, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
+    assert.equal((await send(url, 'PATCH', { status: 'in_progress' })).status, 200)
+    assert.equal((await send(`${url}/approve`, 'POST')).status, 200)
+    const { history } = (await (await send(url, 'GET')).json()) as { history: Record<string, unknown>[] }
+    assert.deepEqual(history.map(({ at, ...h }) => (assert.equal(typeof at, 'number'), h)), [
+      { from: 'new', to: 'in_progress', by: 'Dev', byKind: 'user' },
+      { from: 'in_progress', to: 'approved', by: 'Dev', byKind: 'user', noPreview: true },
+    ])
   })
 })

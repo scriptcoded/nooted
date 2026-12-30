@@ -79,7 +79,7 @@ describe('preview feedback end to end', () => {
     })
     assert.equal(ord.status, 201)
     const itemId = ((await ord.json()) as { id: string }).id
-    assert.ok(await createFeedbackRepo(t.db).setPreviewUrl('p1', itemId, `${PREVIEW}/#old`))
+    assert.ok(await createFeedbackRepo(t.db).setPreviewUrl('p1', itemId, `${PREVIEW}/#old`, null, { kind: 'agent', label: 'Claude' }))
 
     const get = (path: string, cookie: string | null = s.user.cookie) => t.app.request(`/api/projects${path}`, { headers: cookie ? { cookie } : {} })
     const link = async (cookie = s.user.cookie, item = itemId) => {

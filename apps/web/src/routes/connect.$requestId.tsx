@@ -6,10 +6,15 @@ import CheckIcon from '@mui/icons-material/Check'
 import { api } from '../api.ts'
 import { requireSession } from '../auth-guard.ts'
 import { ApiError, oauthRequestQuery, toApiError } from '../queries.ts'
+import { MuiRoot } from '../components/MuiRoot.tsx'
 
 export const Route = createFileRoute('/connect/$requestId')({
   beforeLoad: ({ context, location }) => requireSession(context.queryClient, location),
-  component: ConnectPage,
+  component: () => (
+    <MuiRoot>
+      <ConnectPage />
+    </MuiRoot>
+  ),
 })
 
 function ConnectPage() {

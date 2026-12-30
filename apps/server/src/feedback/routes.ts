@@ -110,7 +110,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         const u = await deps.db.selectFrom('users').select('name').where('id', '=', item.approvedBy).executeTakeFirst()
         approval = { by: u?.name ?? 'Unknown', at: item.approvedAt }
       }
-      const comments = await loadDetailThread(item.id)
+      const [comments, history] = await Promise.all([loadDetailThread(item.id), feedback.listStatusEvents(item.id)])
       // Not shown for finished requests. `stale` depends on the clock, so the ETag changes when it flips.
       const row = item.status === 'done' || item.status === 'dismissed' ? null : await activityRepo.get(item.id)
       const activity = row ? toView(row, nowOf(deps)) : null
@@ -128,6 +128,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         previewStatus: item.previewUrl ? item.previewStatus : null,
         approval,
         comments,
+        history,
         activity,
       }
       const etag = `"${createHash('sha1').update(JSON.stringify(body)).digest('base64url')}"`
@@ -140,7 +141,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
       const { status } = c.req.valid('json')
-      await feedback.setStatus(c.req.param('id'), item.id, status)
+      await feedback.setStatus(c.req.param('id'), item.id, status, { kind: 'user', label: c.var.user.name || 'Unknown' })
       return c.json({ status })
     })
     .post('/:id/feedback/:itemId/approve', async (c) => {

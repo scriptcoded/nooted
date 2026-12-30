@@ -1,0 +1,255 @@
+import { useEffect, useRef, useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import type { RequestStatusView } from '@nooted/shared/request-status'
+import { api } from '../api.ts'
+import { toApiError } from '../queries.ts'
+import { useRequestActions } from './actions.ts'
+import { Button, ErrorLine, SplitButton, StatusSign } from './ui.tsx'
+
+export const MAX_COMMENT_LENGTH = 4000
+
+/** Unsent text per request, so looking at another request doesn't lose it. */
+const drafts = new Map<string, string>()
+
+const COMMENTS = { retry: 'Try again.', ask_restart: 'The preview isn’t responding. Please get it running again.' }
+const MAIN_LABELS = { retry: 'Try again', ask_restart: 'Ask for a restart' }
+
+const PREVIEW_ERRORS: Record<string, string> = {
+  no_preview: 'This request has no preview that can be opened yet.',
+  request_finished: 'This request is finished, so its preview is closed.',
+  preview_connecting: 'The preview is still connecting. Try again in a moment.',
+}
+
+interface StatusBoxProps {
+  projectId: string
+  itemId: string
+  view: RequestStatusView
+  round: number | null
+  /** What the agent said last, shown when it is what the person has to react to. */
+  agentSaid: string | null
+  /** A feedback link can be made for the preview. */
+  canOpenPreview: boolean
+}
+
+export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPreview }: StatusBoxProps) {
+  const [draft, setDraft] = useState(() => drafts.get(itemId) ?? '')
+  const field = useRef<HTMLTextAreaElement>(null)
+  const change = (text: string) => {
+    if (text) drafts.set(itemId, text)
+    else drafts.delete(itemId)
+    setDraft(text)
+  }
+  const { run, busy, error } = useRequestActions(projectId, itemId, () => change(''))
+  const preview = useOpenPreview(projectId, itemId)
+
+  // Grows with the text, up to the height set in the class.
+  useEffect(() => {
+    const el = field.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [draft])
+
+  const text = draft.trim()
+  const tooLong = text.length > MAX_COMMENT_LENGTH
+  const start = view.main === 'start'
+  const comment = () => {
+    if (text && !tooLong && !busy) run({ do: 'comment', body: text })
+  }
+  const finished = view.kind === 'done' || view.kind === 'dismissed'
+  const [writing, setWriting] = useState(false)
+  if (finished && !writing && !draft) {
+    return (
+      <div data-testid="status-box" data-kind={view.kind} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 rounded-box border border-border py-3.5 pr-3.5 pl-[22px]">
+        <div className="flex flex-[1_1_260px] items-start gap-3">
+          <StatusSign icon={view.icon} />
+          <div>
+            <strong role="status" data-testid="status-title" className="block text-lg font-semibold">
+              {view.title}
+            </strong>
+            <p className="text-muted-foreground">{view.text}</p>
+          </div>
+        </div>
+        <Button variant="quiet" onClick={() => setWriting(true)} data-testid="write-comment">
+          Comment
+        </Button>
+      </div>
+    )
+  }
+  const says = (view.kind === 'question' || view.kind === 'review') && agentSaid
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <form
+        data-testid="status-box"
+        data-kind={view.kind}
+        onSubmit={(e) => {
+          e.preventDefault()
+          comment()
+        }}
+        className="flex flex-col gap-3.5 rounded-box border border-solid border-border bg-card p-[18px] focus-within:border-muted-foreground"
+      >
+        <div className="flex items-start gap-3 px-1">
+          <StatusSign icon={view.icon} />
+          <div className="min-w-0 flex-1">
+            {/* Only the title is announced: the text below counts seconds. */}
+            <strong role="status" data-testid="status-title" className="block text-lg font-semibold">
+              {view.title}
+            </strong>
+            {says ? (
+              <p className={view.kind === 'question' ? 'line-clamp-6 whitespace-pre-line wrap-anywhere' : 'line-clamp-3 text-muted-foreground wrap-anywhere'}>{says}</p>
+            ) : (
+              view.text && <p className="text-muted-foreground tabular-nums">{view.text}</p>
+            )}
+          </div>
+        </div>
+        <textarea
+          ref={field}
+          autoFocus={finished && writing}
+          rows={2}
+          value={draft}
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={(e) => {
+            // Ctrl+Enter (Cmd+Enter on a Mac) sends a comment. Never starts or approves anything, and not while an IME is composing.
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              comment()
+            }
+          }}
+          aria-label={start ? 'Your answer to the agent' : 'Comment'}
+          aria-invalid={tooLong || undefined}
+          data-testid="comment-input"
+          placeholder={view.placeholder}
+          className="max-h-[40vh] w-full resize-none p-1 outline-none!"
+        />
+        {tooLong && <ErrorLine>{`This is ${text.length - MAX_COMMENT_LENGTH} characters too long.`}</ErrorLine>}
+        {(error ?? preview.error) && <ErrorLine>{error ?? preview.error}</ErrorLine>}
+        {preview.blockedUrl && (
+          <p className="px-1 text-[15px]">
+            Your browser blocked the new tab.{' '}
+            <a href={preview.blockedUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+              Open the preview here
+            </a>
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {start ? (
+            <span />
+          ) : (
+            <Button type="submit" variant="quiet" blocked={!text || tooLong || busy} className="-ml-2.5" data-testid="comment-submit">
+              Comment
+            </Button>
+          )}
+          <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:[&>button]:flex-1">
+            {view.approve === 'blocked' && (
+              <Button blocked aria-describedby="status-hint" data-testid="approve-button">
+                Approve
+              </Button>
+            )}
+            {view.approve === 'offered' && (
+              <Button variant="outline" disabled={busy} onClick={() => run({ do: 'approve' })} data-testid="approve-button">
+                Approve
+              </Button>
+            )}
+            {canOpenPreview && (
+              <Button variant={view.main === 'open_preview' ? 'main' : 'outline'} disabled={preview.busy} onClick={preview.open} data-testid="open-preview">
+                Open preview
+              </Button>
+            )}
+            {start && (
+              <SplitButton
+                disabled={busy || tooLong}
+                onClick={() => run({ do: 'start', answer: text })}
+                data-testid="start-work-button"
+                moreLabel="More ways to send"
+                item={{
+                  label: 'Send but don’t start work',
+                  note: text ? 'The agent can reply, but changes nothing yet' : 'Write an answer first',
+                  disabled: !text,
+                  onSelect: comment,
+                  testId: 'send-only',
+                }}
+              >
+                Start work
+              </SplitButton>
+            )}
+            {(view.main === 'retry' || view.main === 'ask_restart') && (
+              <RetryButton
+                label={MAIN_LABELS[view.main]}
+                busy={busy || tooLong}
+                // What the person wrote says more than the standard text.
+                onRetry={() => run({ do: 'comment', body: text || COMMENTS[view.main as keyof typeof COMMENTS] })}
+                onApprove={view.approve === 'regardless' ? () => run({ do: 'approve' }) : null}
+                round={round}
+              />
+            )}
+          </div>
+        </div>
+      </form>
+      {view.hint && (
+        <p id="status-hint" className="px-[22px] text-sm text-muted-foreground">
+          {start && text ? 'Start work sends this answer, and the agent begins.' : view.hint}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function RetryButton({ label, busy, onRetry, onApprove, round }: { label: string; busy: boolean; onRetry: () => void; onApprove: (() => void) | null; round: number | null }) {
+  if (!onApprove) {
+    return (
+      <Button variant="main" disabled={busy} onClick={onRetry} data-testid="retry-button">
+        {label}
+      </Button>
+    )
+  }
+  return (
+    <SplitButton
+      disabled={busy}
+      onClick={onRetry}
+      data-testid="retry-button"
+      moreLabel="More choices"
+      item={{
+        label: 'Approve regardless',
+        note: `Runs the tests and merges ${round ? `round ${round}` : 'the change'}, even if nobody has tried it`,
+        onSelect: onApprove,
+        testId: 'approve-regardless',
+      }}
+    >
+      {label}
+    </SplitButton>
+  )
+}
+
+/** Opens the preview signed in as the viewer for 4 hours, so reports sent there land on this request. */
+function useOpenPreview(projectId: string, itemId: string) {
+  const [error, setError] = useState<string | null>(null)
+  const [blockedUrl, setBlockedUrl] = useState<string | null>(null)
+  const mutation = useMutation({
+    mutationFn: async (_tab: Window | null) => {
+      const res = await api.projects[':id'].feedback[':itemId']['preview-token'].$post({ param: { id: projectId, itemId } })
+      if (!res.ok) throw await toApiError(res)
+      return res.json()
+    },
+    onSuccess: ({ url }, tab) => {
+      if (!tab) return setBlockedUrl(url)
+      tab.opener = null
+      tab.location.href = url
+    },
+    onError: (err, tab) => {
+      tab?.close()
+      setError(PREVIEW_ERRORS[err.message] ?? `The preview couldn’t be opened. ${err.message}`)
+    },
+  })
+  return {
+    error,
+    blockedUrl,
+    busy: mutation.isPending,
+    open: () => {
+      setError(null)
+      setBlockedUrl(null)
+      // Opened at once so pop-up blockers allow it; it gets its address when the link is ready.
+      mutation.mutate(window.open('about:blank', '_blank'))
+    },
+  }
+}

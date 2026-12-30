@@ -30,9 +30,14 @@ test.afterAll(async () => {
   await admin?.close()
 })
 
-// Capture cards have comment-scoped ids (`capture-<commentId>-<n>`); the first match in the thread
-// is the one these specs use (they have a single report per request).
-const card = (page: Page, n: number) => page.locator(`[id^="capture-"][id$="-${n}"]`).first()
+// Pictures are named `<commentId>:<n>`; these specs have a single report per request.
+const card = (page: Page, n: number) => page.locator(`[data-picture$=":${n}"]`)
+const openCapture = async (page: Page, n: number) => {
+  await card(page, n).click()
+  const dlg = page.getByRole('dialog')
+  await expect(dlg.getByTestId('capture-large')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
+  return dlg
+}
 
 test('the report reached the server with three captures', async () => {
   const items = await listItems()
@@ -83,7 +88,7 @@ test.describe('the item page', () => {
     page = await admin.newPage()
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(detailUrl(itemId))
-    await expect(page.getByTestId('capture-card')).toHaveCount(3)
+    await expect(page.getByTestId('capture-open')).toHaveCount(3)
   })
   test.afterAll(async () => {
     await page.close()
@@ -91,6 +96,7 @@ test.describe('the item page', () => {
 
   test('metadata shows the reporter, page, device and viewport', async () => {
     const meta = page.getByTestId('feedback-meta')
+    await meta.getByText('Report details').click()
     await expect(meta).toContainText(ADMIN_EMAIL)
     await expect(meta.getByRole('link', { name: new RegExp(`localhost:${PLAYGROUND_PORT}`) })).toBeVisible()
     await expect(meta).toContainText('Chrome')
@@ -98,14 +104,16 @@ test.describe('the item page', () => {
   })
 
   test('capture 1 lists the counter button with name, role and selector, and copies the selector', async () => {
-    const element = card(page, 1).getByTestId('capture-element')
+    const dlg = await openCapture(page, 1)
+    const element = dlg.getByTestId('capture-element')
     await expect(element).toHaveCount(1)
     await expect(element).toContainText('Add to cart')
     await expect(element).toContainText('button')
     await expect(element.getByTestId('capture-selector')).toContainText('fx-counter')
     await element.getByRole('button', { name: 'Copy selector' }).click()
-    await expect(page.getByText('Selector copied')).toBeVisible()
+    await expect(element.getByRole('status')).toHaveText('Copied')
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('fx-counter')
+    await dlg.getByRole('button', { name: 'Close' }).click()
   })
 
   test('capture 1 thumbnail renders and frames the selected element in the middle of the tile', async () => {
@@ -125,9 +133,7 @@ test.describe('the item page', () => {
   })
 
   test('capture 2 is a recording with a duration, capture 3 is the whole page', async () => {
-    await expect(card(page, 2)).toContainText(/Recording · 0:0\d/)
-    await expect(card(page, 2).getByTestId('capture-duration')).toBeVisible()
-    await expect(card(page, 3)).toContainText('Whole page')
+    await expect(card(page, 2).getByTestId('capture-duration')).toHaveText(/0:0\d/)
     await expect(card(page, 3).getByTestId('capture-mark')).toHaveCount(0)
   })
 
@@ -140,8 +146,7 @@ test.describe('the item page', () => {
     await expect(thumb).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
     await menuOpen(thumb.frameLocator('iframe'))
     await expect(thumb.frameLocator('iframe').getByText('Profile')).toBeVisible()
-    await card(page, 2).getByTestId('capture-open').click()
-    const dlg = page.getByRole('dialog')
+    const dlg = await openCapture(page, 2)
     const large = dlg.getByTestId('capture-large')
     await expect(large).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
     await menuOpen(large.frameLocator('iframe'))
@@ -149,18 +154,17 @@ test.describe('the item page', () => {
     await dlg.getByRole('button', { name: 'Close' }).click()
   })
 
-  test('note references scroll to and highlight their capture', async () => {
+  test('a capture number in the text opens that capture', async () => {
     await page.getByTestId('feedback-note').getByTestId('note-ref').nth(1).click()
-    await expect(card(page, 2)).toHaveAttribute('data-highlighted', 'true')
-    await expect(card(page, 2)).toBeInViewport({ ratio: 0.5 })
-    await expect(card(page, 1)).not.toHaveAttribute('data-highlighted', 'true')
-    await expect(card(page, 2)).not.toHaveAttribute('data-highlighted', 'true', { timeout: 5_000 })
+    const dlg = page.getByRole('dialog')
+    await expect(dlg).toContainText(/\[2\] Recording, 0:0\d/)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
   })
 
   test('the large view opens, toggles the zoom, and closes', async () => {
-    await card(page, 1).getByTestId('capture-open').click()
-    const dlg = page.getByRole('dialog')
-    await expect(dlg).toContainText(/^\s*1\s*Screenshot of/)
+    const dlg = await openCapture(page, 1)
+    await expect(dlg).toContainText(/^\s*\[1\]\s*Screenshot of/)
     await expect(dlg.getByTestId('capture-large')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
     await expect(dlg.getByTestId('capture-mark')).toHaveCount(1)
     await dlg.getByRole('button', { name: 'Show whole page' }).click()
@@ -173,8 +177,7 @@ test.describe('the item page', () => {
   })
 
   test('the recording plays and returns to Play at the end', async () => {
-    await card(page, 2).getByTestId('capture-open').click()
-    const dlg = page.getByRole('dialog')
+    const dlg = await openCapture(page, 2)
     await expect(dlg.getByTestId('capture-large')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
     await expect(dlg.getByRole('button', { name: 'Show whole page' })).toHaveCount(0)
     await dlg.getByRole('button', { name: 'Play' }).click()
@@ -185,8 +188,7 @@ test.describe('the item page', () => {
   })
 
   test('a whole-page capture opens without a zoom toggle', async () => {
-    await card(page, 3).getByTestId('capture-open').click()
-    const dlg = page.getByRole('dialog')
+    const dlg = await openCapture(page, 3)
     await expect(dlg).toContainText('Screenshot of the whole page')
     await expect(dlg.getByTestId('capture-large')).toHaveAttribute('data-ready', 'true', { timeout: 20_000 })
     await expect(dlg.getByRole('button', { name: /Show whole page|Zoom to selection/ })).toHaveCount(0)
@@ -198,17 +200,18 @@ test('a legacy item shows the notice and no captures', async () => {
   const page = await admin.newPage()
   await page.goto(detailUrl(legacyId))
   await expect(page.getByTestId('feedback-note')).toContainText('Old report')
-  await expect(page.getByText('sent by an older SDK')).toBeVisible()
-  await expect(page.getByTestId('capture-card')).toHaveCount(0)
+  await expect(page.getByText('sent by an older version')).toBeVisible()
+  await expect(page.getByTestId('capture-open')).toHaveCount(0)
+  await page.getByTestId('feedback-meta').getByText('Report details').click()
   await expect(page.getByTestId('feedback-meta')).toContainText('1280×720')
   await page.close()
 })
 
-test('an unknown item shows "Feedback not found"', async () => {
+test('an unknown item shows "Request not found"', async () => {
   const page = await admin.newPage()
   await page.goto(detailUrl('00000000-0000-4000-8000-000000000000'))
-  await expect(page.getByText('Feedback not found')).toBeVisible()
-  await expect(page.getByTestId('capture-card')).toHaveCount(0)
+  await expect(page.getByText('Request not found')).toBeVisible()
+  await expect(page.getByTestId('capture-open')).toHaveCount(0)
   await page.close()
 })
 
@@ -219,9 +222,8 @@ test('a signed-in non-member sees nothing of the item', async ({ browser }) => {
     const requests: string[] = []
     page.on('request', (r) => requests.push(r.url()))
     await page.goto(detailUrl(itemId))
-    // The project itself is hidden from non-members, so its page answers before the item does.
-    await expect(page.getByText(/not found/)).toBeVisible()
-    await expect(page.getByTestId('capture-card')).toHaveCount(0)
+    await expect(page.getByText('Request not found')).toBeVisible()
+    await expect(page.getByTestId('capture-open')).toHaveCount(0)
     await expect(page.getByTestId('feedback-note')).toHaveCount(0)
     expect(requests.filter((u) => /\/captures\//.test(u))).toEqual([])
     // The API says the same.

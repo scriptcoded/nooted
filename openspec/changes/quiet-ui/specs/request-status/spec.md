@@ -27,4 +27,4 @@ Wording about production SHALL depend on how the project releases, and SHALL be 
 
 #### Scenario: Unknown
 - **WHEN** nothing reports deployments
-- **THEN** it says "Merged" and mentions neither dev nor production
+- **THEN** it says "Merged" for a released change and "Done" for one marked Done by hand, and mentions neither dev nor production

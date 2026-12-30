@@ -6,11 +6,17 @@ import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined'
 import LogoutIcon from '@mui/icons-material/Logout'
 import { meQuery } from '../queries.ts'
+import { signOut } from '../quiet/session.ts'
 import { requireSession } from '../auth-guard.ts'
+import { MuiRoot } from '../components/MuiRoot.tsx'
 
 export const Route = createFileRoute('/_authed')({
   beforeLoad: ({ context, location }) => requireSession(context.queryClient, location),
-  component: AuthedLayout,
+  component: () => (
+    <MuiRoot>
+      <AuthedLayout />
+    </MuiRoot>
+  ),
 })
 
 function AuthedLayout() {
@@ -18,14 +24,6 @@ function AuthedLayout() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-
-  const signOut = async () => {
-    const res = await fetch('/auth/logout', { method: 'POST' })
-    queryClient.clear()
-    // Usually the IdP's end-session page, which then returns to /signed-out.
-    const { redirectTo } = res.ok ? ((await res.json()) as { redirectTo: string }) : { redirectTo: '/signed-out' }
-    window.location.href = redirectTo
-  }
 
   return (
     <>
@@ -63,7 +61,7 @@ function AuthedLayout() {
                   Connected agents
                 </MenuItem>
                 <Divider />
-                <MenuItem data-testid="menu-sign-out" onClick={signOut}>
+                <MenuItem data-testid="menu-sign-out" onClick={() => void signOut(queryClient)}>
                   <ListItemIcon>
                     <LogoutIcon fontSize="small" />
                   </ListItemIcon>

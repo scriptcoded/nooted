@@ -380,7 +380,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
       if (!auth.scopes.includes('feedback.write')) return fail(READ_ONLY)
       const projectId = await feedback.findProjectId(itemId)
       if (!projectId || !(await visibleProject(projectId))) return fail(NOT_FOUND)
-      if (!(await feedback.setStatus(projectId, itemId, status as FeedbackStatus))) return fail(NOT_FOUND)
+      if (!(await feedback.setStatus(projectId, itemId, status as FeedbackStatus, { kind: 'agent', label: await agentLabel() }))) return fail(NOT_FOUND)
       return text(`Status of ${itemId} set to ${STATUS_LABELS[status as FeedbackStatus]}.`)
     },
   )
@@ -537,7 +537,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         if (parsed.protocol !== 'https:') return fail('The preview URL must use https.')
         value = url
       }
-      if (!(await feedback.setPreviewUrl(projectId, itemId, value, value ? (status ?? null) : null))) return fail(NOT_FOUND)
+      if (!(await feedback.setPreviewUrl(projectId, itemId, value, value ? (status ?? null) : null, { kind: 'agent', label: await agentLabel() }))) return fail(NOT_FOUND)
       return text(value ? `Preview URL of ${itemId} set.` : `Preview URL of ${itemId} cleared.`)
     },
   )

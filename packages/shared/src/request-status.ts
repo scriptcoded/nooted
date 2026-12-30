@@ -11,6 +11,8 @@ export interface RequestStatusInput {
   previewStatus?: 'connecting' | 'ready' | 'unreachable' | null
   /** The current round, or null when it isn't known. */
   round?: number | null
+  /** An approved change was merged; false when somebody just marked the request Done, or when it isn't known. */
+  merged?: boolean
   /** Left out when nothing reports deployments. */
   deployment?: { release: ReleaseModel; devLive: boolean; productionLive: boolean }
   now: number
@@ -31,7 +33,8 @@ export type RequestKind =
 /** What the icon says; `turn` is yellow and `alert` red-orange, and nothing else uses those colours. */
 export type StatusIcon = 'turn' | 'spinner' | 'alert' | 'wait' | 'check' | null
 
-export type RequestAction = 'start' | 'open_preview' | 'retry'
+/** `retry` and `ask_restart` are sent as a comment, which is what makes the agent work again. */
+export type RequestAction = 'start' | 'open_preview' | 'retry' | 'ask_restart'
 
 export type RequestGroup = 'needs_you' | 'agent' | 'in_progress' | 'dev_only' | 'production' | 'done'
 
@@ -197,8 +200,9 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
         icon: 'alert',
         title: 'Needs attention: the preview is not responding',
         text: `The change itself is saved, but ${nth} can’t be tried right now.`,
-        hint: 'You can ask the agent to restart the preview.',
-        placeholder: 'Ask the agent to fix it',
+        hint: 'The agent gets the preview going again, as a new round.',
+        placeholder: 'Or tell the agent what to do',
+        main: 'ask_restart',
         approve: 'regardless',
       }
     }
@@ -240,8 +244,8 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
   }
 }
 
-function doneText({ deployment: d }: RequestStatusInput): Pick<RequestStatusView, 'title' | 'text' | 'group'> {
-  if (!d) return { title: 'Merged', text: 'This request is done.', group: 'done' }
+function doneText({ deployment: d, merged }: RequestStatusInput): Pick<RequestStatusView, 'title' | 'text' | 'group'> {
+  if (!d) return merged ? { title: 'Merged', text: 'The change passed the tests and was merged.', group: 'done' } : { title: 'Done', text: 'Nothing more is planned here.', group: 'done' }
   if (d.productionLive) return { title: 'Live in production', text: 'This request is done.', group: 'production' }
   if (d.release === 'push_to_main') return { title: 'Merged, releasing to production', text: 'It goes live by itself.', group: 'done' }
   return {

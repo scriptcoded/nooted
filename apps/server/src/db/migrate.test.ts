@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 9)
+    assert.equal(executed.length, 10)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 9)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 10)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {

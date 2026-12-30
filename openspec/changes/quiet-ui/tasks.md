@@ -7,12 +7,12 @@
 
 ## 2. Request page (branch ui-2-request-page)
 
-- [ ] 2.1 Migration `010_status_events`, recording in every path that changes the status, `events` in the request detail, with tests
-- [ ] 2.2 Tailwind without its global reset, Base UI, Inter; the existing screens look the same
-- [ ] 2.3 Layout `_quiet` with sidebar: groups, search, project switcher, user menu, phone drawer
-- [ ] 2.4 Status box: question, start, working, review, attention, approved, done, dismissed
-- [ ] 2.5 Rounds, captures and the large view; remove the Material UI parts nothing uses any more
-- [ ] 2.6 Update the console browser tests, add tests for the new behaviour, check in light, dark and on a phone
+- [x] 2.1 Migration `010_status_events`, recording in every path that changes the status, `history` in the request detail, with tests
+- [x] 2.2 Tailwind without its global reset, Base UI, Inter; the existing screens look the same
+- [x] 2.3 Layout `_quiet` with sidebar: groups, search, project switcher, user menu, phone drawer
+- [x] 2.4 Status box: question, start, working, review, attention, approved, done, dismissed
+- [x] 2.5 Rounds, captures and the large view; remove the Material UI parts nothing uses any more
+- [x] 2.6 Update the console browser tests, add tests for the new behaviour, check in light, dark and on a phone
 
 ## 3. Report bar (branch ui-3-report-bar)
 

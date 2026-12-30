@@ -2,12 +2,10 @@
 // (scale + offset) places it in the box, and the same layout places the mark boxes (rect minus scroll, since the
 // replay shows the viewport at capture.scroll).
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
-import { Box, Skeleton } from '@mui/material'
-import BrokenImageOutlinedIcon from '@mui/icons-material/BrokenImageOutlined'
-import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { coverTopLayout, frameLayout, type Layout } from '@nooted/shared/frame'
 import { checkpointTimes, seekSteps } from '@nooted/shared/seek'
 import { formatClock } from '../format.ts'
+import { AlertSign, cx, Icon } from '../quiet/ui.tsx'
 import { loadReplayer } from './load.ts'
 import type { Replayer } from '@rrweb/replay'
 
@@ -199,86 +197,44 @@ export function CapturePlayer({ capture, events, failed, large, zoomed = true, o
   const loading = !hasError && (!events || !layout)
 
   return (
-    <Box
+    <div
       ref={frame}
       data-testid={large ? 'capture-large' : 'capture-thumb'}
       data-ready={!hasError && layout ? 'true' : 'false'}
-      sx={{
-        position: 'relative',
-        overflow: 'hidden',
-        bgcolor: 'action.hover',
-        width: '100%',
-        ...(large ? { minHeight: 200, borderRadius: 1 } : { aspectRatio: '3 / 2' }),
-      }}
+      className={cx('relative w-full overflow-hidden bg-accent', large ? 'min-h-[200px] rounded-option' : 'h-full')}
     >
-      <Box ref={host} sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', visibility: layout ? 'visible' : 'hidden' }} />
+      <div ref={host} className={cx('pointer-events-none absolute inset-0', !layout && 'invisible')} />
       {hasError && (
-        <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'text.disabled' }} data-testid="capture-placeholder">
-          <BrokenImageOutlinedIcon fontSize={large ? 'large' : 'medium'} />
-        </Box>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground" data-testid="capture-placeholder">
+          <AlertSign size={large ? 24 : 18} />
+          This capture couldn’t be loaded
+        </div>
       )}
-      {loading && <Skeleton variant="rectangular" animation="wave" sx={{ position: 'absolute', inset: 0, height: '100%' }} />}
+      {loading && <div className="absolute inset-0 bg-accent motion-safe:animate-pulse" />}
       {layout && showMarks && (
-        <Box aria-hidden sx={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0">
           {capture.marks.map((m, i) => (
-            <Box
+            // On top of any app, so it has its own colours: a dark line with a light edge shows on both.
+            <div
               key={i}
               data-testid="capture-mark"
-              sx={{
-                position: 'absolute',
+              className="absolute rounded-[3px] outline-2 outline-[#111] outline-solid shadow-[0_0_0_4px_rgb(255_255_255/0.85)]"
+              style={{
                 left: layout.tx + (m.rect.x - capture.scroll.x) * layout.scale,
                 top: layout.ty + (m.rect.y - capture.scroll.y) * layout.scale,
                 width: m.rect.width * layout.scale,
                 height: m.rect.height * layout.scale,
-                outline: '2px solid',
-                outlineColor: 'primary.main',
-                borderRadius: '2px',
-                bgcolor: (t) => `color-mix(in srgb, ${(t.vars ?? t).palette.primary.main} 12%, transparent)`,
               }}
             />
           ))}
-        </Box>
+        </div>
       )}
       {!large && capture.demo && layout && (
-        <>
-          <Box
-            aria-hidden
-            sx={{
-              position: 'absolute',
-              inset: 0,
-              m: 'auto',
-              width: 44,
-              height: 44,
-              borderRadius: '50%',
-              display: 'grid',
-              placeItems: 'center',
-              color: '#fff',
-              bgcolor: 'rgba(0,0,0,0.55)',
-              backdropFilter: 'blur(2px)',
-            }}
-          >
-            <PlayArrowRoundedIcon />
-          </Box>
-          <Box
-            data-testid="capture-duration"
-            sx={{
-              position: 'absolute',
-              right: 8,
-              bottom: 8,
-              px: 0.75,
-              py: 0.125,
-              borderRadius: 0.75,
-              fontSize: '0.75rem',
-              fontWeight: 600,
-              fontVariantNumeric: 'tabular-nums',
-              color: '#fff',
-              bgcolor: 'rgba(0,0,0,0.65)',
-            }}
-          >
-            {formatClock(capture.durationMs)}
-          </Box>
-        </>
+        <span data-testid="capture-duration" className="absolute right-2 bottom-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[13px] font-medium text-white tabular-nums">
+          <Icon name="play" size={12} />
+          {formatClock(capture.durationMs)}
+        </span>
       )}
-    </Box>
+    </div>
   )
 }

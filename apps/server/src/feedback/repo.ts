@@ -1,3 +1,4 @@
+import type { StatusEvent } from '@nooted/shared/rounds'
 import { randomUUID } from 'node:crypto'
 import { sql } from 'kysely'
 import type { Kysely } from 'kysely'
@@ -79,6 +80,9 @@ export type ChangeEntry = {
   previewUrl: string | null
   latestComment: { authorKind: string; createdAt: number } | null
 }
+
+/** Who changed a status; `label` is stored as it reads now. */
+export type StatusActor = { kind: 'user' | 'agent'; label: string }
 
 export type ApproveResult = 'ok' | 'not_found' | 'invalid_status'
 
@@ -206,14 +210,38 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
   const now = opts.now ?? Date.now
 
   // An agent changed the work: any approval no longer applies. Runs inside the caller's transaction.
-  const withdrawApproval = (trx: Kysely<DB>, projectId: string, itemId: string) =>
-    trx
+  async function withdrawApproval(trx: Kysely<DB>, projectId: string, itemId: string, agent: StatusActor): Promise<void> {
+    const res = await trx
       .updateTable('feedback_items')
       .set({ status: 'in_progress', approved_by: null, approved_at: null })
       .where('project_id', '=', projectId)
       .where('id', '=', itemId)
       .where('status', '=', 'approved')
+      .executeTakeFirst()
+    if (Number(res.numUpdatedRows) > 0) await recordStatus(trx, itemId, 'approved', 'in_progress', agent)
+  }
+
+  const recordStatus = (trx: Kysely<DB>, itemId: string, from: string, to: string, actor: StatusActor, noPreview = false) =>
+    trx
+      .insertInto('status_events')
+      .values({
+        item_id: itemId,
+        from_status: from,
+        to_status: to,
+        actor_kind: actor.kind,
+        actor_label: actor.label,
+        no_preview: noPreview ? 1 : 0,
+        created_at: now(),
+      })
       .execute()
+
+  const currentOf = (trx: Kysely<DB>, projectId: string, itemId: string) =>
+    trx
+      .selectFrom('feedback_items')
+      .select(['status', 'preview_url', 'preview_status'])
+      .where('project_id', '=', projectId)
+      .where('id', '=', itemId)
+      .executeTakeFirst()
 
   const touch = (trx: Kysely<DB>, projectId: string, itemId: string) =>
     trx.updateTable('feedback_items').set({ updated_at: now() }).where('project_id', '=', projectId).where('id', '=', itemId).executeTakeFirst()
@@ -228,31 +256,55 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
      * Returns false when the item is not in the project. Throws on an invalid status, and on `approved`,
      * which only `approve` may set. Leaving `approved` clears the approval record.
      */
-    async setStatus(projectId: string, itemId: string, status: FeedbackStatus): Promise<boolean> {
+    async setStatus(projectId: string, itemId: string, status: FeedbackStatus, actor: StatusActor): Promise<boolean> {
       if (!isFeedbackStatus(status)) throw new Error(`Invalid feedback status: ${String(status)}`)
       if (status === 'approved') throw new Error('Status approved can only be set by approving')
-      const res = await db
-        .updateTable('feedback_items')
-        .set({ status, updated_at: now(), approved_by: null, approved_at: null })
-        .where('project_id', '=', projectId)
-        .where('id', '=', itemId)
-        .executeTakeFirst()
-      return Number(res.numUpdatedRows) > 0
+      return db.transaction().execute(async (trx) => {
+        const current = await currentOf(trx, projectId, itemId)
+        if (!current) return false
+        await trx
+          .updateTable('feedback_items')
+          .set({ status, updated_at: now(), approved_by: null, approved_at: null })
+          .where('project_id', '=', projectId)
+          .where('id', '=', itemId)
+          .execute()
+        if (current.status !== status) await recordStatus(trx, itemId, current.status, status, actor)
+        return true
+      })
     },
 
     /** Human approval. Only new and in-progress items can be approved. */
     async approve(projectId: string, itemId: string, userId: string): Promise<ApproveResult> {
-      const t = now()
-      const res = await db
-        .updateTable('feedback_items')
-        .set({ status: 'approved', approved_by: userId, approved_at: t, updated_at: t })
-        .where('project_id', '=', projectId)
-        .where('id', '=', itemId)
-        .where('status', 'in', ['new', 'in_progress'])
-        .executeTakeFirst()
-      if (Number(res.numUpdatedRows) > 0) return 'ok'
-      const exists = await db.selectFrom('feedback_items').select('id').where('project_id', '=', projectId).where('id', '=', itemId).executeTakeFirst()
-      return exists ? 'invalid_status' : 'not_found'
+      return db.transaction().execute(async (trx) => {
+        const current = await currentOf(trx, projectId, itemId)
+        if (!current) return 'not_found'
+        if (current.status !== 'new' && current.status !== 'in_progress') return 'invalid_status'
+        const t = now()
+        await trx
+          .updateTable('feedback_items')
+          .set({ status: 'approved', approved_by: userId, approved_at: t, updated_at: t })
+          .where('project_id', '=', projectId)
+          .where('id', '=', itemId)
+          .execute()
+        const user = await trx.selectFrom('users').select('name').where('id', '=', userId).executeTakeFirst()
+        // A link whose state was never checked may well have worked, so it isn't called missing.
+        const noPreview = !current.preview_url || current.preview_status === 'connecting' || current.preview_status === 'unreachable'
+        await recordStatus(trx, itemId, current.status, 'approved', { kind: 'user', label: user?.name || 'Unknown' }, noPreview)
+        return 'ok'
+      })
+    },
+
+    /** Every recorded status change, oldest first. */
+    async listStatusEvents(itemId: string): Promise<StatusEvent[]> {
+      const rows = await db.selectFrom('status_events').selectAll().where('item_id', '=', itemId).orderBy('id', 'asc').execute()
+      return rows.map((r) => ({
+        from: r.from_status,
+        to: r.to_status,
+        by: r.actor_label,
+        byKind: r.actor_kind === 'agent' ? 'agent' : 'user',
+        at: r.created_at,
+        ...(r.no_preview ? { noPreview: true } : {}),
+      }))
     },
 
     /**
@@ -309,7 +361,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
           const res = await q.executeTakeFirst()
           if (Number(res.numUpdatedRows) !== new Set(attachmentIds).size) throw new Error('Unknown or already used attachment')
         }
-        if (author.kind === 'agent') await withdrawApproval(trx, projectId, itemId)
+        if (author.kind === 'agent') await withdrawApproval(trx, projectId, itemId, author)
         return comment
       })
     },
@@ -477,7 +529,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
     },
 
     /** Agent mutation: sets or clears (null) the preview URL. Withdraws approval. Returns false when not in the project. */
-    async setPreviewUrl(projectId: string, itemId: string, previewUrl: string | null, status: PreviewStatus | null = null): Promise<boolean> {
+    async setPreviewUrl(projectId: string, itemId: string, previewUrl: string | null, status: PreviewStatus | null, agent: StatusActor): Promise<boolean> {
       return db.transaction().execute(async (trx) => {
         const cur = await trx
           .selectFrom('feedback_items')
@@ -503,7 +555,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
           .where('id', '=', itemId)
           .executeTakeFirst()
         if (Number(res.numUpdatedRows) === 0) return false
-        await withdrawApproval(trx, projectId, itemId)
+        await withdrawApproval(trx, projectId, itemId, agent)
         return true
       })
     },

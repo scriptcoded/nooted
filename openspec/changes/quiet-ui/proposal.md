@@ -45,6 +45,6 @@ Not built. The page leaves these out or says less, and never shows made-up state
 ## Impact
 
 - `packages/shared`: `tokens.css`, `request-status.ts`, `rounds.ts`, `icons.ts`.
-- `apps/server`: migration `010_status_events`, `events` in the request detail.
+- `apps/server`: migration `010_status_events`, `history` in the request detail.
 - `apps/web`: new dependencies `tailwindcss`, `@base-ui/react`, `@fontsource-variable/inter`; the old request page and its Material UI parts go.
 - `packages/sdk`: the UI folder; capture, sign-in and upload code stay.

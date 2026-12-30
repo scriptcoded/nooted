@@ -36,7 +36,7 @@
 
 ## 6. Together
 
-- [ ] 6.1 `pnpm typecheck`, all unit tests and the SDK's browser tests pass
+- [x] 6.1 `pnpm typecheck`, all unit tests and the SDK's browser tests pass
 - [ ] 6.2 With server and runner restarted by the user, set the 5-hour mark below current usage: a real request waits and shows the time, Run anyway starts one step, and raising the mark releases the next
 
 ## Workflow follow-up

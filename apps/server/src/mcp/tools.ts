@@ -695,7 +695,6 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
   )
 }
 
-
 type ImageSource = { commentId: string; label: string; captures: Capture[]; base: string }
 
 type Settled<T> = { status: 'ok'; value: T } | { status: 'pending' } | { status: 'error'; error: unknown }

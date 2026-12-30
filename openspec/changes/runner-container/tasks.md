@@ -8,11 +8,12 @@
 
 ## 2. Image
 
-- [ ] 2.1 `apps/runner/Dockerfile` with the tools, versions and environment in design.md, user `node`, `tini`, `/data` volume; verify with `docker build` and `--version` of each tool, and that the build fails when the Chromium version and `playwright-core` differ
-- [ ] 2.2 Start script: `flock` for `run`, other commands pass through, and `claude`, `git` and `sh` can be run; verify with two containers on one volume, `status` beside a running one, and a start after `docker kill`
-- [ ] 2.3 `HEALTHCHECK` on the heartbeat; verify healthy while running and unhealthy after `kill -STOP` of the runner for over two minutes
+- [x] 2.1 `apps/runner/Dockerfile` with the tools, versions and environment in design.md, user `node`, `tini`, `/data` volume; verify with `docker build` and `--version` of each tool, and that the build fails when the Chromium version and `playwright-core` differ
+- [x] 2.2 Start script: `flock` for `run`, other commands pass through, and `claude`, `git` and `sh` can be run; verify with two containers on one volume, `status` beside a running one, and a start after `docker kill`
+- [x] 2.3 `HEALTHCHECK` on the heartbeat; verify healthy while running and unhealthy after `kill -STOP` of the runner for over two minutes
 - [ ] 2.4 Verify the restrictions: `--read-only`, `--cap-drop=ALL`, `--security-opt no-new-privileges`, `/tmp` tmpfs with exec; inside, clone a test repo, create a worktree with `wt`, run `npm ci`, take a screenshot, install and launch another Playwright version's browser, and open a quick tunnel
-- [ ] 2.5 `.github/workflows/image.yml` builds and publishes `nooted-runner`; verify with `actionlint` if available and a local build with the same arguments; the first push by the owner confirms the rest
+  - Open: all verified except a request through the quick tunnel. It registered, but its host name did not resolve, from the container and from the host alike
+- [x] 2.5 `.github/workflows/image.yml` builds and publishes `nooted-runner`; verify with `actionlint` if available and a local build with the same arguments; the first push by the owner confirms the rest
 
 ## 3. Guide
 

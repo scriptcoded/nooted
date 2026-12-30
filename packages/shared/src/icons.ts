@@ -20,7 +20,7 @@ export const ICONS = {
   wait: { size: 18, stroke: 1.8, paths: ['M9 5V9L11.5 11'], circles: [[9, 9, 7]] },
   close: { size: 16, stroke: 1.8, paths: ['M4 4 12 12M12 4 4 12'] },
   pencil: { size: 16, stroke: 1.6, paths: ['M3 13 3.7 10.2 10.8 3.1 12.9 5.2 5.8 12.3ZM9.3 4.6 11.4 6.7'] },
-  screenshot: { size: 20, stroke: 1.6, paths: ['M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7M13 3H15.5A1.5 1.5 0 0 1 17 4.5V7M17 13V15.5A1.5 1.5 0 0 1 15.5 17H13M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13'] },
+  screenshot: { size: 18, stroke: 1.6, paths: ['M1.8 6.2A1.5 1.5 0 0 1 3.3 4.7H5.3L6.5 2.9H11.5L12.7 4.7H14.7A1.5 1.5 0 0 1 16.2 6.2V13.2A1.5 1.5 0 0 1 14.7 14.7H3.3A1.5 1.5 0 0 1 1.8 13.2Z'], circles: [[9, 9.5, 2.8]] },
   record: { size: 20, stroke: 1.6, paths: [], circles: [[10, 10, 7], [10, 10, 2.5]] },
   mic: { size: 20, stroke: 1.6, paths: ['M10 3A2.5 2.5 0 0 1 12.5 5.5V9.5A2.5 2.5 0 0 1 7.5 9.5V5.5A2.5 2.5 0 0 1 10 3ZM4.5 9.5A5.5 5.5 0 0 0 15.5 9.5M10 15V17.5'] },
   play: { size: 16, stroke: 1.6, paths: ['M5 3 13 8 5 13Z'] },

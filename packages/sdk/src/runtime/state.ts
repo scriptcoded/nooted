@@ -8,42 +8,58 @@ export interface ReportDraft {
   captures: Capture[]
   /** The highest capture number issued in this report, so numbers aren't reused after a removal. */
   lastN: number
-  /** Date.now() when the window opened (ms). */
+  /** Date.now() when the report was started (ms). */
   openedAt: number
-  /** location.href when the window opened. */
+  /** location.href when the report was started. */
   url: string
 }
 
 export interface AppState {
-  /** The report window is showing. */
+  /** The bar's drawer is open. Kept while hidden or capturing, so the same thing comes back. */
   open: boolean
-  /** Set while the window is open; discarded on close. The report as it will be sent. */
+  /** Only the tab is showing. */
+  hidden: boolean
+  /** Where the report is on its way; `write` until Send. */
+  phase: Phase
+  /** Why `failed`: nooted refused the report, or didn't answer. */
+  failure?: 'refused' | 'no_answer'
+  /** The report being written, as it will be sent. Kept until it is sent or waiting in the queue. */
   draft?: ReportDraft
+  /** The last report put in the queue, while this page still has it: it can be edited until it is sent. */
+  saved?: ReportDraft
+  /** Edit was chosen while signed out: the form shows anyway. */
+  editing?: boolean
+  /** The sign-in window is open. */
+  signingIn?: boolean
+  /** Why signing in didn't work. */
+  signInNotice?: string
+  /** "Try now" is trying. */
+  trying?: boolean
   /** The note being written. Lives here (not in the component) so it survives the switch to sign-in and back. */
   note: string
   /** The upload token for this tab, null when signed out. Set when the window opens, on sign-in and on sign-out. */
   token: StoredToken | null
-  /** Reports waiting to upload (shown as a badge on the floating button; group 8 sets it). */
+  /** Reports waiting to upload. */
   pending: number
-  /** A capture is being taken (window and button hidden, capture bar shown): Point or Record. Set by capture/controller.ts. */
+  /** A capture is being taken (the bar shows Cancel and Done or Stop): Point or Record. Set by capture/controller.ts. */
   captureMode?: { kind: 'point'; selected: number } | { kind: 'record'; startedAt: number }
-  /** A note about the capture just added (a mark left the page, or the capture failed). Shown in the report window. */
+  /** A note about the capture just added (a mark left the page, or the capture failed). Shown in the drawer. */
   captureNotice?: string
-  /** Where the report window puts the caret when it next mounts (after Point or Record ended). */
+  /** Where the caret goes when the note next shows (after a capture, or reopening the drawer). */
   editorCaret?: { start: number; end: number }
-  /** The report window is hidden behind the bubble (open stays true: the draft is kept in memory). */
-  minimized: boolean
-  /** Show the floating button (`init({ button: false })` turns it off). */
+  /** Show the bar when nothing is being written (`init({ button: false })` turns it off). */
   button: boolean
-  /** This tab was opened from a request in Nooted with a preview token: no sign-in, the button is always shown. */
+  /** This tab was opened from a request in Nooted with a preview token: no sign-in, the bar is always shown. */
   previewMode: boolean
   /** The preview token was rejected (expired, replaced or ended). */
   previewExpired?: boolean
 }
 
+export type Phase = 'write' | 'sending' | 'sent' | 'saved' | 'failed' | 'expired'
+
 type Listener = (state: AppState) => void
 
-let state: AppState = { open: false, note: '', token: null, pending: 0, button: true, minimized: false, previewMode: false }
+let state: AppState = { open: false, hidden: false, phase: 'write', note: '', token: null, pending: 0, button: true, previewMode: false }
 const listeners = new Set<Listener>()
 
 export function getState(): AppState {

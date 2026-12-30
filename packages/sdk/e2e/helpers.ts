@@ -94,13 +94,13 @@ export async function seedToken(page: Page, expiresInMs = 3_600_000): Promise<vo
 }
 
 /**
- * Clicks "Sign in to Nooted" and drives the popup: through Dex's login form when it asks (a Nooted
+ * Clicks "Sign in" in the open drawer and drives the popup: through Dex's login form when it asks (a Nooted
  * session in the browser context skips it), until the popup closes or settles on a page that
  * stays open (an error page). Returns the popup.
  */
 export async function signInThroughPopup(page: Page, email: string, password = 'password'): Promise<Page> {
   const popupPromise = page.waitForEvent('popup')
-  await page.locator('#nooted-host').getByRole('button', { name: 'Sign in to Nooted' }).click()
+  await page.locator('#nooted-host').getByRole('button', { name: /^Sign in( and send)?$/ }).click()
   const popup = await popupPromise
   const login = popup.locator('input[name="login"]')
   const deadline = Date.now() + 15_000

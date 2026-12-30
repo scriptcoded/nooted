@@ -3,10 +3,22 @@ import type { Capture } from '@nooted/shared'
 import { debugNooted, enableNooted, seedToken, waitForRuntime } from './helpers.ts'
 
 export const host = (page: Page) => page.locator('#nooted-host')
-export const fab = (page: Page) => host(page).getByRole('button', { name: 'Request a change' })
+/** The docked bar, the capture bar or the tab: whatever is at the edge of the page. */
+export const dock = (page: Page) => host(page).locator('.dock')
+/** The bar's title: opens and closes the drawer. */
+export const fab = (page: Page) => host(page).locator('.title')
+export const arrow = (page: Page) => host(page).getByRole('button', { name: /^(Open|Minimise, and keep what you wrote)$/ })
+export const grip = (page: Page) => host(page).getByRole('button', { name: /^Move the bar/ })
+export const hide = (page: Page) => host(page).getByRole('button', { name: 'Hide, and keep what you wrote' })
+/** What is left after hiding. */
+export const tab = (page: Page) => host(page).locator('.tab-button')
+/** The bar's drawer. */
 export const dialog = (page: Page) => page.getByRole('dialog', { name: 'Request a change' })
-export const pointButton = (page: Page) => host(page).getByRole('button', { name: 'Take a screenshot' })
-export const recordButton = (page: Page) => host(page).getByRole('button', { name: 'Record a demo' })
+export const pointButton = (page: Page) => host(page).getByRole('button', { name: 'Screenshot', exact: true })
+export const recordButton = (page: Page) => host(page).getByRole('button', { name: 'Record', exact: true })
+export const send = (page: Page) => host(page).getByRole('button', { name: 'Send', exact: true })
+/** The drawer after a report was accepted. */
+export const sent = (page: Page) => dialog(page).getByText('Sent', { exact: true })
 export const note = (page: Page) => host(page).getByRole('textbox', { name: 'What should change?' })
 export const bar = (page: Page) => host(page).getByRole('region', { name: 'Capture' })
 export const barButton = (page: Page, name: string) => bar(page).getByRole('button', { name, exact: true })
@@ -24,7 +36,7 @@ export async function setup(page: Page, path = '/'): Promise<void> {
   await expect(page.locator('#fx-counter')).toBeVisible()
 }
 
-/** Opens the report window and starts Point. */
+/** Opens the drawer and starts Point. */
 export async function beginPoint(page: Page): Promise<void> {
   await fab(page).click()
   await expect(dialog(page)).toBeVisible()
@@ -32,7 +44,7 @@ export async function beginPoint(page: Page): Promise<void> {
   await expect(bar(page)).toBeVisible()
 }
 
-/** Opens the report window and starts Record. */
+/** Opens the drawer and starts Record. */
 export async function beginRecord(page: Page): Promise<void> {
   await fab(page).click()
   await expect(dialog(page)).toBeVisible()

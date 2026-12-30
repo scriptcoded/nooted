@@ -3,7 +3,7 @@ import { recordButton, stopRecording, pointButton, barButton, captureAfter, dial
 import { captureReports, seedRealToken, trackNootedRequests } from './helpers.ts'
 
 const card = (page: Page, n: number) => host(page).locator(`[data-nooted-card="${n}"]`)
-const removeButton = (page: Page, n: number) => host(page).getByRole('button', { name: `Remove capture ${n}` })
+const removeButton = (page: Page, n: number) => host(page).getByRole('button', { name: new RegExp(`^Remove (screenshot|recording) ${n}$`) })
 const thumbFrame = (page: Page, n = 1) => page.frameLocator(`#nooted-host [data-nooted-card="${n}"] iframe`)
 const openRow = (page: Page, n: number) => card(page, n).locator('.row-main')
 const selection = (page: Page) => note(page).evaluate((el) => [(el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd])
@@ -15,14 +15,14 @@ test.describe('editor', () => {
     await expect(note(page)).toHaveValue('If I click [1] ')
     await page.keyboard.type('I want a confirmation')
     await expect(note(page)).toHaveValue('If I click [1] I want a confirmation')
-    await expect(card(page, 1)).toContainText('[1]ScreenshotAdd to cart')
+    await expect(card(page, 1)).toContainText('[1] ScreenshotAdd to cart')
   })
 
   test('a hand-typed token without a capture blocks Send with an explanation', async ({ page }) => {
     await setup(page)
     await fab(page).click()
     await note(page).fill('Make this bigger, like [2]')
-    const send = host(page).getByRole('button', { name: 'Send' })
+    const send = host(page).getByRole('button', { name: 'Send', exact: true })
     await expect(send).toBeDisabled()
     await expect(host(page).getByRole('alert')).toContainText("mentions [2], but there's no capture")
     await note(page).fill('Make this bigger')
@@ -85,15 +85,15 @@ test.describe('editor', () => {
     await captureAfter(page, 'one ', '#fx-counter')
     await expect(pointButton(page)).toBeEnabled()
     await expect(recordButton(page)).toBeEnabled()
-    await expect(host(page).getByText('Up to 10 captures per report')).toHaveCount(0)
+    await expect(host(page).getByText('Up to 10 captures per request')).toHaveCount(0)
     await page.evaluate(() => (window as unknown as { __nootedFillCaptures: (n: number) => void }).__nootedFillCaptures(10))
     await expect(pointButton(page)).toBeDisabled()
     await expect(recordButton(page)).toBeDisabled()
-    await expect(host(page).getByText('Up to 10 captures per report')).toBeVisible()
+    await expect(host(page).getByText('Up to 10 captures per request')).toBeVisible()
     await removeButton(page, 10).click()
     await expect(pointButton(page)).toBeEnabled()
     await expect(recordButton(page)).toBeEnabled()
-    await expect(host(page).getByText('Up to 10 captures per report')).toHaveCount(0)
+    await expect(host(page).getByText('Up to 10 captures per request')).toHaveCount(0)
   })
 })
 
@@ -169,16 +169,16 @@ test.describe('previews', () => {
     expect(reports[0]!.captures).toHaveLength(1)
   })
 
-  test('the enlarged view: Back and Escape return to the form with the note intact', async ({ page }) => {
+  test('the large view: Close and Escape return to the form with the note intact', async ({ page }) => {
     await setup(page)
     await captureAfter(page, 'see ', '#fx-counter')
     await page.keyboard.type('this')
     await openRow(page, 1).click()
     await expect(host(page).locator('.large iframe')).toBeVisible()
     await expect(host(page).locator('.large .cp-mark')).toHaveCount(1)
-    await expect(note(page)).toHaveCount(0)
 
-    await host(page).getByRole('button', { name: 'Back' }).click()
+    await host(page).getByRole('button', { name: 'Close' }).click()
+    await expect(host(page).locator('.large')).toHaveCount(0)
     await expect(note(page)).toHaveValue('see [1] this')
 
     await openRow(page, 1).click()
@@ -199,12 +199,12 @@ test.describe('previews', () => {
     await expect(page.locator('#fx-menu')).toBeVisible()
     await page.waitForTimeout(400)
     await stopRecording(page)
-    await expect(card(page, 1)).toContainText(/Recording0:0\d/)
+    await expect(card(page, 1)).toContainText(/Recording\d seconds?/)
     await openRow(page, 1).click()
-    const play = host(page).getByRole('button', { name: 'Play demo' })
+    const play = host(page).getByRole('button', { name: 'Play', exact: true })
     await expect(play).toBeVisible()
     await play.click()
-    await expect(host(page).getByRole('button', { name: 'Pause demo' })).toBeVisible()
+    await expect(host(page).getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
     // It ends by itself and goes back to Play.
     await expect(play).toBeVisible({ timeout: 10_000 })
   })
@@ -217,7 +217,7 @@ test.describe('previews', () => {
     await page.setViewportSize({ width: 320, height: 640 })
     await expect(card(page, 2)).toBeVisible()
     await page.waitForTimeout(300)
-    const overflow = await host(page).locator('.panel').evaluate((el) => ({ panel: el.scrollWidth - el.clientWidth, doc: document.documentElement.scrollWidth - window.innerWidth }))
+    const overflow = await host(page).locator('.body').evaluate((el) => ({ panel: el.scrollWidth - el.clientWidth, doc: document.documentElement.scrollWidth - window.innerWidth }))
     expect(overflow.panel).toBeLessThanOrEqual(0)
     expect(overflow.doc).toBeLessThanOrEqual(0)
     const cardBox = (await card(page, 2).boundingBox())!

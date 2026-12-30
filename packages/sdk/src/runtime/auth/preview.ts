@@ -7,9 +7,6 @@ import { clearToken, saveToken } from './token.ts'
 
 export const PREVIEW_KEY = 'nooted:preview'
 
-export const PREVIEW_EXPIRED_TEXT = 'This preview link has expired. Open the preview again from Nooted.'
-export const PREVIEW_INFO_TEXT = 'This report is added to the request you are reviewing in Nooted.'
-
 /** The token while storage is unavailable. */
 let held: string | null = null
 
@@ -63,7 +60,7 @@ function forget(): void {
   clearToken(projectKey())
 }
 
-/** The token ended (401/403): forget it and let the report window say so. No-op outside preview mode. */
+/** The token ended (401/403): forget it and let the bar say so. No-op outside preview mode. */
 export function expirePreview(): void {
   if (!getState().previewMode) return
   forget()

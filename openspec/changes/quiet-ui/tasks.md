@@ -16,9 +16,9 @@
 
 ## 3. Report bar (branch ui-3-report-bar)
 
-- [ ] 3.1 Bar position module with tests: nearest edge, along the edge, corners, arrow keys, phones, remembered place
-- [ ] 3.2 Bar, drawer, tab and their looks from the shared tokens, light and dark
-- [ ] 3.3 Sending, sign-in, failed, saved and preview states in bar and drawer
-- [ ] 3.4 Screenshot and Record modes in the bar; elapsed time only
-- [ ] 3.5 Draft and captures survive a reload
-- [ ] 3.6 Update the report window's browser tests, add tests for dragging, keys, hiding and drafts
+- [x] 3.1 Bar position module with tests: nearest edge, along the edge, corners, arrow keys, phones, remembered place
+- [x] 3.2 Bar, drawer, tab and their looks from the shared tokens, light and dark
+- [x] 3.3 Sending, sign-in, failed, saved and preview states in bar and drawer
+- [x] 3.4 Screenshot and Record modes in the bar; elapsed time only
+- [x] 3.5 Draft and captures survive a reload
+- [x] 3.6 Update the report window's browser tests, add tests for dragging, keys, hiding and drafts

@@ -1,4 +1,4 @@
-// A capture's replay: a paused last frame, as a 96x64 thumbnail or as the large view that also plays demos.
+// A capture's replay: a paused last frame, as an 80x52 thumbnail or as the large view that also plays demos.
 // The replayer renders at the capture's viewport size; a Layout (scale + offset) places it in the box, and
 // the same layout places the mark rectangles (rect minus scroll: the replay shows the viewport at capture.scroll).
 import type { Capture } from '@nooted/shared'
@@ -6,10 +6,10 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ReplayApi, ReplayHandle } from '../../replay/types.ts'
 import { log } from '../safe.ts'
 import { adoptCss } from './adopt-css.ts'
-import { endsOn, formatClock, recordingMs } from './capture-info.ts'
-import { PauseIcon, PlaceholderTile, PlayIcon } from './icons.tsx'
+import { endsOn } from './capture-info.ts'
+import { Icon, PlaceholderTile } from './icons.tsx'
 import { isStyleViolation, watchViolations } from './style-violations.ts'
-import { coverTopLayout, fitLayout, frameLayout, THUMB_H, THUMB_W, type Layout } from '@nooted/shared/frame'
+import { coverTopLayout, frameLayout, type Layout } from '@nooted/shared/frame'
 
 export interface CapturePreviewProps {
   capture: Capture
@@ -22,9 +22,10 @@ export interface CapturePreviewProps {
   onFail?: () => void
 }
 
+const THUMB_W = 80
+const THUMB_H = 52
 const WATCH_MS = 1500
 const POLL_MS = 100
-const BADGE = 18
 // Context kept around the selection when the large view zooms to it.
 const ZOOM_PADDING = 160
 
@@ -105,7 +106,7 @@ export function CapturePreview({ capture, api, large, onStyleViolation, onFail }
           }
         } else {
           // Selections: framed. Whole page and recordings: fill the tile, anchored to the top.
-          next = rects.length > 0 && !capture.demo ? frameLayout(rects, width, height) : coverTopLayout(width, height, THUMB_W, THUMB_H)
+          next = rects.length > 0 && !capture.demo ? frameLayout(rects, width, height, THUMB_W, THUMB_H) : coverTopLayout(width, height, THUMB_W, THUMB_H)
         }
         wrapper.style.width = `${width}px`
         wrapper.style.height = `${height}px`
@@ -194,46 +195,29 @@ export function CapturePreview({ capture, api, large, onStyleViolation, onFail }
                   class="cp-mark"
                   data-nooted-mark=""
                   style={{ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${m.rect.height * layout.scale}px` }}
-                >
-                  {large && (
-                    <span
-                      class="cp-badge"
-                      style={{
-                        left: `${Math.min(Math.max(left + width - BADGE / 2, 0), layout.w - BADGE) - left}px`,
-                        top: `${Math.max(top - BADGE / 2, 0) - top}px`,
-                      }}
-                    >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M3.5 8.5l3 3 6-7" />
-                      </svg>
-                    </span>
-                  )}
-                </div>
+                />
               )
             })}
           </div>
         )}
         {capture.demo && !large && (
-          <>
-            <span class="tile-play" aria-hidden="true">
-              <svg viewBox="0 0 16 16">
-                <path d="M6 4.2v7.6l6-3.8z" />
-              </svg>
-            </span>
-            <span class="tile-dur" aria-hidden="true">{formatClock(recordingMs(capture))}</span>
-          </>
+          <span class="tile-play" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M10 7.5 16.5 12 10 16.5Z" />
+            </svg>
+          </span>
         )}
       </div>
       {large && (capture.demo || canZoom) && (
         <div class="large-foot">
           {capture.demo && (
-            <button type="button" class="btn play" aria-label={playing ? 'Pause demo' : 'Play demo'} onClick={toggle}>
-              {playing ? <PauseIcon /> : <PlayIcon />}
+            <button type="button" class="button line play" onClick={toggle}>
+              <Icon name={playing ? 'pause' : 'play'} size={16} />
               {playing ? 'Pause' : 'Play'}
             </button>
           )}
           {canZoom && (
-            <button type="button" class="btn tool zoom" aria-pressed={!zoomed} onClick={() => setZoomed(!zoomed)}>
+            <button type="button" class="button line zoom" aria-pressed={!zoomed} onClick={() => setZoomed(!zoomed)}>
               {zoomed ? 'Show whole page' : 'Zoom to selection'}
             </button>
           )}

@@ -21,7 +21,7 @@ const recorderListeners = (page: Page) =>
       .sort(),
   )
 
-test('with Nooted enabled and the window open, rrweb does not record', async ({ page, browser }) => {
+test('with Nooted enabled and the drawer open, rrweb does not record', async ({ page, browser }) => {
   // rrweb listens for mouse, touch, scroll and input events as soon as record() starts. The dev server's own
   // scripts add some too, so compare with a page that has Nooted off.
   const plain = await (await browser.newContext()).newPage()

@@ -12,7 +12,7 @@ export interface LoaderOptions {
 
 export interface InitOptions {
   release?: string
-  /** Show the floating button. */
+  /** Show the bar when nothing is being written. */
   button?: boolean
 }
 
@@ -73,7 +73,7 @@ function call(method: ApiMethod, args: unknown[]): void {
 export const nooted = {
   /** Enables Nooted on this device and loads the SDK. */
   init: (options?: InitOptions): void => call('init', [options]),
-  /** Opens the report window. */
+  /** Opens the drawer to write a request. */
   open: (): void => call('open', []),
   /** Revokes the upload token and forgets it locally. */
   signOut: (): void => call('signOut', []),

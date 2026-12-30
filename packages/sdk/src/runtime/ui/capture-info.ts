@@ -39,8 +39,14 @@ export function endsOn(capture: Capture): string {
   }
 }
 
-/** Row line 2: the names for points, "0:08 · Ends on /checkout" for recordings. */
+/** "20 seconds", "1 minute". */
+export function spokenDuration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  if (seconds >= 60) return '1 minute'
+  return seconds === 1 ? '1 second' : `${seconds} seconds`
+}
+
+/** Row line 2: the names of what was marked, or how long the recording is. */
 export function captureDetail(capture: Capture): string {
-  if (!capture.demo) return pointedNames(capture)
-  return [formatClock(recordingMs(capture)), endsOn(capture)].filter(Boolean).join(' · ')
+  return capture.demo ? spokenDuration(recordingMs(capture)) : pointedNames(capture)
 }

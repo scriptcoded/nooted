@@ -6,9 +6,9 @@ import { ADMIN_EMAIL, NOOTED_URL, PLAYGROUND_URL, STORAGE_STATE } from './env.ts
 import { debugNooted, listItems, readProject, seedRealToken, waitForRuntime } from './helpers.ts'
 
 const host = (page: Page) => page.locator('#nooted-host')
-const fab = (page: Page) => host(page).getByRole('button', { name: 'Request a change' })
+const fab = (page: Page) => host(page).locator('.title')
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Request a change' })
-const note = (page: Page) => host(page).getByRole('textbox', { name: 'What should change?' })
+const note = (page: Page) => host(page).getByRole('textbox', { name: /^(What should change|Something still off)\?$/ })
 
 // The console only issues links for an https preview URL, and the playground is http, so the token is inserted
 // the way the console route stores it (hash only, bound to a request and to the playground origin).
@@ -29,7 +29,7 @@ function seedPreviewToken(itemId: string): string {
   return token
 }
 
-test('a preview link reports onto its request, tab-only, with the button forced on', async ({ page, browser }) => {
+test('a preview link reports onto its request, tab-only, with the bar forced on', async ({ page, browser }) => {
   // The request: a plain report through an ordinary signed-in session.
   const original = `preview original ${Date.now()}`
   const seeder = await browser.newPage()
@@ -57,12 +57,13 @@ test('a preview link reports onto its request, tab-only, with the button forced 
   expect(await page.evaluate(() => localStorage.getItem('nooted:enabled'))).toBeNull()
   expect(await page.evaluate(() => JSON.stringify(Object.entries(localStorage)))).not.toContain(token)
   // init() is the app's own "on for this device" call (it sets the flag by design), so it comes after the flag
-  // checks: even with button: false the preview tab keeps its floating button.
+  // checks: even with button: false the preview tab keeps its bar.
   await page.evaluate(() => window.nooted?.init({ button: false }))
   await expect(fab(page)).toBeVisible()
 
   const text = `preview report ${Date.now()}`
   const reply = page.waitForResponse((r) => r.url().endsWith('/api/sdk/reports') && r.request().method() === 'POST')
+  await expect(host(page)).toContainText('On the request you’re reviewing')
   await fab(page).click()
   await expect(dialog(page)).toBeVisible()
   await note(page).fill(text)

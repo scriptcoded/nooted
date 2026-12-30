@@ -20,13 +20,13 @@ async function addRecording(page: Page): Promise<void> {
 }
 
 test.describe('capture rows', () => {
-  test('a point thumbnail frames the selected element inside the 96x64 tile', async ({ page }) => {
+  test('a point thumbnail frames the selected element inside the 80x52 tile', async ({ page }) => {
     await setup(page)
     await captureAfter(page, 'x ', '#fx-counter')
     await expect(tile(page, 1).locator('iframe')).toBeVisible()
     const t = (await tile(page, 1).boundingBox())!
-    expect(t.width).toBe(96)
-    expect(t.height).toBe(64)
+    expect(t.width).toBe(80)
+    expect(t.height).toBe(52)
     const el = (await page.frameLocator('#nooted-host [data-nooted-card="1"] iframe').locator('#fx-counter').boundingBox())!
     expect(el.x).toBeGreaterThanOrEqual(t.x - 0.5)
     expect(el.y).toBeGreaterThanOrEqual(t.y - 0.5)
@@ -38,7 +38,6 @@ test.describe('capture rows', () => {
     const box = (await card(page, 1).locator('.cp-mark').boundingBox())!
     expect(Math.abs(box.x - el.x)).toBeLessThan(2)
     expect(Math.abs(box.width - el.width)).toBeLessThan(2)
-    await expect(card(page, 1).locator('.cp-badge')).toHaveCount(0)
   })
 
   test('a whole-page capture fills the tile', async ({ page }) => {
@@ -57,13 +56,12 @@ test.describe('capture rows', () => {
     await expect(card(page, 1).locator('.cp-mark')).toHaveCount(0)
   })
 
-  test('a recording row shows its duration, a play glyph and where it ends', async ({ page }) => {
+  test('a recording row shows its duration and a play glyph', async ({ page }) => {
     await setup(page)
     await fab(page).click()
     await note(page).fill('demo ')
     await addRecording(page)
-    await expect(card(page, 1)).toContainText(/\[1\]Recording0:0\d · Ends on \//)
-        await expect(card(page, 1).locator('.tile-dur')).toHaveText(/^0:0\d$/)
+    await expect(card(page, 1)).toContainText(/\[1\] Recording\d seconds?/)
     await expect(card(page, 1).locator('.tile-play')).toBeVisible()
   })
 
@@ -75,10 +73,10 @@ test.describe('capture rows', () => {
     await captureAfter(page, 'a ', '#fx-counter')
     await addRecording(page)
     await page.waitForTimeout(500)
-    await expect(card(page, 1).locator('.placeholder svg.stroke')).toBeVisible()
-    await expect(card(page, 2).locator('.placeholder svg.rec')).toBeVisible()
+    await expect(card(page, 1).locator('.placeholder svg.screenshot')).toBeVisible()
+    await expect(card(page, 2).locator('.placeholder svg.record')).toBeVisible()
     await expect(card(page, 1)).toContainText('Add to cart')
-    await expect(card(page, 2)).toContainText(/Recording0:0\d/)
+    await expect(card(page, 2)).toContainText(/Recording\d seconds?/)
     await expect(host(page).locator('iframe')).toHaveCount(0)
     await page.keyboard.press('Control+End')
     await note(page).click()
@@ -89,17 +87,16 @@ test.describe('capture rows', () => {
     expect(reports[0]!.captures).toHaveLength(2)
   })
 
-  test('the large view opens by click and by keyboard; Back and Escape return with the note intact', async ({ page }) => {
+  test('the large view opens by click and by keyboard; Close and Escape return with the note intact', async ({ page }) => {
     await setup(page)
     await captureAfter(page, 'see ', '#fx-counter')
     await page.keyboard.type('this')
 
     await card(page, 1).locator('.row-main').click()
     await expect(host(page).locator('.large iframe')).toBeVisible()
-    await expect(host(page).locator('.large')).toContainText(/\[1\]Screenshot of \S/)
-    await expect(host(page).locator('.large .cp-badge')).toHaveCount(1)
-    await expect(note(page)).toHaveCount(0)
-    await host(page).getByRole('button', { name: 'Back' }).click()
+    await expect(host(page).locator('.large')).toContainText(/\[1\] Screenshot of \S/)
+    await expect(host(page).locator('.large .cp-mark')).toHaveCount(1)
+    await host(page).getByRole('button', { name: 'Close' }).click()
     await expect(note(page)).toHaveValue('see [1] this')
 
     const row = card(page, 1).locator('.row-main')
@@ -123,10 +120,10 @@ test.describe('capture rows', () => {
     await note(page).fill('demo ')
     await addRecording(page)
     await card(page, 1).locator('.row-main').click()
-    await expect(host(page).locator('.large')).toContainText(/\[1\]Recording · 0:0\d/)
-    const play = host(page).getByRole('button', { name: 'Play demo' })
+    await expect(host(page).locator('.large')).toContainText(/\[1\] Recording · 0:0\d/)
+    const play = host(page).getByRole('button', { name: 'Play', exact: true })
     await play.click()
-    await expect(host(page).getByRole('button', { name: 'Pause demo' })).toBeVisible()
+    await expect(host(page).getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
     await expect(play).toBeVisible({ timeout: 10_000 })
   })
 
@@ -134,12 +131,12 @@ test.describe('capture rows', () => {
     await setup(page)
     await captureAfter(page, 'a ', '#fx-counter')
     await captureAfter(page, 'b ', '#fx-icon')
-    await host(page).getByRole('button', { name: 'Remove capture 1' }).click()
+    await host(page).getByRole('button', { name: 'Remove screenshot 1' }).click()
     await expect(card(page, 1)).toHaveCount(0)
     await expect(card(page, 2)).toBeVisible()
     await expect(note(page)).toHaveValue('a b [2] ')
     expect((await draftCaptures(page)).map((c) => c.n)).toEqual([2])
-    const x = (await host(page).getByRole('button', { name: 'Remove capture 2' }).boundingBox())!
+    const x = (await host(page).getByRole('button', { name: 'Remove screenshot 2' }).boundingBox())!
     expect(x.width).toBeGreaterThanOrEqual(32)
     expect(x.height).toBeGreaterThanOrEqual(32)
   })
@@ -163,12 +160,12 @@ test.describe('capture rows', () => {
       })
       expect(lines).toHaveLength(2)
       for (const line of lines) {
-        expect(line.height).toBeLessThanOrEqual(20)
+        expect(line.height).toBeLessThanOrEqual(24)
         expect(line.tops).toBeLessThanOrEqual(1)
         expect(line.overflow).toBe(false)
       }
     }
-    await expect(card(page, 3).locator('.row-line1')).toHaveText(/^\[3\]Recording$/)
+    await expect(card(page, 3).locator('.row-line1')).toHaveText(/^\[3\] Recording$/)
     await expect(card(page, 2).locator('.row-line2')).toHaveText('Whole page')
   })
 
@@ -191,15 +188,13 @@ test.describe('capture rows', () => {
     }
   })
 
-  test('the large view widens the panel on desktop and toggles between the selection and the whole page', async ({ page }) => {
+  test('the large view is wide on desktop and toggles between the selection and the whole page', async ({ page }) => {
     await setup(page)
     await page.setViewportSize({ width: 1280, height: 800 })
     await captureAfter(page, 'see ', '#fx-counter')
-    const panelWidth = async () => (await host(page).locator('.panel').boundingBox())!.width
-    expect(await panelWidth()).toBeLessThanOrEqual(440)
     await card(page, 1).locator('.row-main').click()
     await expect(host(page).locator('.large iframe')).toBeVisible()
-    await expect.poll(panelWidth).toBeGreaterThan(900)
+    expect((await host(page).locator('.large').boundingBox())!.width).toBeGreaterThan(900)
     const wrapper = host(page).locator('.large .replayer-wrapper')
     const element = page.frameLocator('#nooted-host .large iframe').locator('#fx-counter')
     // Zoomed: the selected element is shown at a legible scale, with its selection box on top of it.
@@ -220,8 +215,8 @@ test.describe('capture rows', () => {
     expect(frame.height).toBeLessThanOrEqual(800 * 0.7 + 1)
     await host(page).getByRole('button', { name: 'Zoom to selection' }).click()
     await expect(host(page).getByRole('button', { name: 'Show whole page' })).toBeVisible()
-    await host(page).getByRole('button', { name: 'Back' }).click()
-    await expect.poll(panelWidth).toBeLessThanOrEqual(440)
+    await host(page).getByRole('button', { name: 'Close' }).click()
+    await expect(host(page).locator('.large')).toHaveCount(0)
   })
 
   test('the large view title names what was pointed at; no zoom toggle without selections or for recordings', async ({ page }) => {
@@ -230,11 +225,11 @@ test.describe('capture rows', () => {
     await addWholePage(page)
     await addRecording(page)
     await card(page, 2).locator('.row-main').click()
-    await expect(host(page).locator('.large-title')).toContainText('[2]Screenshot of the whole page')
+    await expect(host(page).locator('.large-title')).toContainText('[2] Screenshot of the whole page')
     await expect(host(page).locator('.large .zoom')).toHaveCount(0)
-    await host(page).getByRole('button', { name: 'Back' }).click()
+    await host(page).getByRole('button', { name: 'Close' }).click()
     await card(page, 3).locator('.row-main').click()
-    await expect(host(page).locator('.large-title')).toContainText(/\[3\]Recording · 0:0\d/)
+    await expect(host(page).locator('.large-title')).toContainText(/\[3\] Recording · 0:0\d/)
     await expect(host(page).locator('.large .zoom')).toHaveCount(0)
   })
 
@@ -246,13 +241,13 @@ test.describe('capture rows', () => {
     await page.setViewportSize({ width: 320, height: 700 })
     await expect(card(page, 3)).toBeVisible()
     await page.waitForTimeout(300)
-    const overflow = await host(page).locator('.panel').evaluate((el) => ({ panel: el.scrollWidth - el.clientWidth, doc: document.documentElement.scrollWidth - window.innerWidth }))
+    const overflow = await host(page).locator('.body').evaluate((el) => ({ panel: el.scrollWidth - el.clientWidth, doc: document.documentElement.scrollWidth - window.innerWidth }))
     expect(overflow.panel).toBeLessThanOrEqual(0)
     expect(overflow.doc).toBeLessThanOrEqual(0)
     for (const n of [1, 2, 3]) {
       const row = (await card(page, n).boundingBox())!
       expect(row.x + row.width).toBeLessThanOrEqual(320)
-      for (const part of ['.frame.thumb', '.row-text', '.row-remove']) {
+      for (const part of ['.frame.thumb', '.row-text', '.round']) {
         const b = (await card(page, n).locator(part).boundingBox())!
         expect(b.x).toBeGreaterThanOrEqual(row.x)
         expect(b.x + b.width).toBeLessThanOrEqual(row.x + row.width + 0.5)
@@ -260,27 +255,5 @@ test.describe('capture rows', () => {
         expect(b.y + b.height).toBeLessThanOrEqual(row.y + row.height + 0.5)
       }
     }
-  })
-})
-
-test.describe('floating button', () => {
-  test('is hidden while the window is open, and focus returns to it after close', async ({ page }) => {
-    await setup(page)
-    await expect(fab(page)).toBeVisible()
-    await fab(page).click()
-    await expect(dialog(page)).toBeVisible()
-    await expect(fab(page)).toHaveCount(0)
-    await page.keyboard.press('Escape')
-    await expect(dialog(page)).toHaveCount(0)
-    await expect(fab(page)).toBeVisible()
-    await expect(fab(page)).toBeFocused()
-  })
-
-  test('stays hidden through a capture and comes back after the window closes', async ({ page }) => {
-    await setup(page)
-    await captureAfter(page, 'x ', '#fx-counter')
-    await expect(fab(page)).toHaveCount(0)
-    await host(page).getByRole('button', { name: 'Cancel' }).click()
-    await expect(fab(page)).toBeFocused()
   })
 })

@@ -5,9 +5,9 @@ export type DeviceInfo = ReportPayload['device']
 export interface BuildPayloadInput {
   clientReportId?: string
   note: string
-  /** When the report window opened, ms since epoch. */
+  /** When the report was started, ms since epoch. */
   openedAt: number
-  /** `location.href` when the window opened. */
+  /** `location.href` when the report was started. */
   url: string
   /** Built by the capture code; taken as they are. */
   captures: readonly Capture[]
@@ -33,7 +33,7 @@ export function readDeviceInfo(): DeviceInfo {
   }
 }
 
-/** The URL and time are those of the window opening, never of the current page. */
+/** The URL and time are those of its start, never of the current page. */
 export function buildPayload(input: BuildPayloadInput): ReportPayload {
   const payload: ReportPayload = {
     clientReportId: input.clientReportId ?? crypto.randomUUID(),

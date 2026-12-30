@@ -22,7 +22,14 @@ let running = false
 let attempt = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 
-/** Updates the badge from the queue. */
+/** Told when a queued report leaves the queue because the server took it, or refused it for good. */
+type Settled = (clientReportId: string, outcome: 'delivered' | 'permanent') => void
+let onSettled: Settled | undefined
+export function setOnSettled(listener: Settled | undefined): void {
+  onSettled = listener
+}
+
+/** Updates the number waiting from the queue. */
 export async function refreshPending(): Promise<void> {
   try {
     setState({ pending: await queue.count(projectKey()) })
@@ -74,6 +81,7 @@ export async function pass(): Promise<void> {
       // delivered, or permanently rejected (already logged by the client): either way it leaves the queue.
       await queue.remove(item.clientReportId)
       if (outcome === 'delivered') attempt = 0
+      onSettled?.(item.clientReportId, outcome)
       await refreshPending()
     }
   } catch (error) {
@@ -84,7 +92,7 @@ export async function pass(): Promise<void> {
   }
 }
 
-/** Called after a report was added to the queue: update the badge and make sure a retry is scheduled. */
+/** Called after a report was added to the queue: update the number waiting and make sure a retry is scheduled. */
 export async function queued(): Promise<void> {
   await refreshPending()
   if (active && timer === undefined) schedule()

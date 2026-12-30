@@ -14,7 +14,7 @@ export function installTestHooks(): void {
   if (!enabled()) return
   const w = window as unknown as Record<string, unknown>
   w.__nootedSetPending = (n: number) => setState({ pending: n })
-  /** The draft of the open report window (undefined when closed). */
+  /** The draft being written (undefined when there is none). */
   w.__nootedDraft = () => getState().draft
   /** Pads the draft with copies of its first capture until it has `count` (numbers 1..count), to reach the limit without recording ten times. */
   w.__nootedFillCaptures = (count: number) => {

@@ -1,4 +1,4 @@
-// The seam between the report window and the upload pipeline.
+// The seam between the bar and the upload pipeline.
 import { nootedUrl, projectKey } from '../auth/sign-in.ts'
 import type { ReportDraft } from '../state.ts'
 import { upload } from './client.ts'
@@ -6,21 +6,23 @@ import { getRelease } from './config.ts'
 import { gzip } from './gzip.ts'
 import { buildPayload } from './payload.ts'
 import * as queue from './queue.ts'
-import { queued } from './retry.ts'
+import { queued, refreshPending } from './retry.ts'
 
 /**
  * - delivered: the server accepted the report
  * - queued: saved locally, will be retried automatically (offline, 5xx, 429 ...)
  * - unauthorized: the token was rejected (401); the caller signs in again and re-sends the same report
- * - failed: permanent rejection; the caller shows an error and keeps the window open
+ * - failed: permanent rejection; the caller shows an error and keeps the draft
+ * - cancelled: `cancel` was aborted before an answer; nothing is queued
  */
-export type SendOutcome = 'delivered' | 'queued' | 'unauthorized' | 'failed'
+export type SendOutcome = 'delivered' | 'queued' | 'unauthorized' | 'failed' | 'cancelled'
 
 export interface SendInput {
   /** The report being written; keep the same object for the whole report so a re-send reuses the id. */
   draft: ReportDraft
   /** The bearer token string. */
   token: string
+  cancel?: AbortSignal
 }
 
 interface Built {
@@ -29,6 +31,8 @@ interface Built {
   captures: readonly unknown[]
   clientReportId: string
   bytes: Uint8Array
+  /** The server may have it although we got no answer. Sent again unchanged it keeps its id (no duplicate); once edited it needs a new one, or the edit would be ignored. */
+  maybeStored?: boolean
 }
 
 /**
@@ -50,7 +54,7 @@ async function build({ draft }: SendInput): Promise<Built> {
   if (previous && unchanged(previous, draft)) return previous
   const captures = [...draft.captures]
   const payload = buildPayload({
-    clientReportId: previous?.clientReportId,
+    clientReportId: previous?.maybeStored ? undefined : previous?.clientReportId,
     note: draft.note,
     openedAt: draft.openedAt,
     url: draft.url,
@@ -72,13 +76,28 @@ async function enqueue(report: Built): Promise<void> {
   await queued()
 }
 
+/** The id a report was sent or queued with, if it has been. */
+export const reportId = (draft: ReportDraft): string | undefined => built.get(draft)?.clientReportId
+
+/** Takes a waiting report out of the queue, to edit it. */
+export async function unqueue(draft: ReportDraft): Promise<void> {
+  const id = reportId(draft)
+  if (!id) return
+  await queue.remove(id)
+  await refreshPending()
+}
+
 export async function sendReport(input: SendInput): Promise<SendOutcome> {
   const report = await build(input)
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     await enqueue(report)
     return 'queued'
   }
-  const outcome = await upload(report.bytes, input.token, nootedUrl())
+  const outcome = await upload(report.bytes, input.token, nootedUrl(), input.cancel)
+  if (input.cancel?.aborted && outcome === 'temporary') {
+    report.maybeStored = true
+    return 'cancelled'
+  }
   switch (outcome) {
     case 'delivered':
       built.delete(input.draft)
@@ -87,7 +106,7 @@ export async function sendReport(input: SendInput): Promise<SendOutcome> {
       // Not queued: the window keeps the note and captures and sends again (same id) after sign-in.
       return 'unauthorized'
     case 'temporary':
-      built.delete(input.draft)
+      report.maybeStored = true
       await enqueue(report)
       return 'queued'
     default:

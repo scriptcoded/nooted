@@ -1,33 +1,33 @@
-// One capture in the report window: thumbnail, what it shows, and an icon-only remove button.
-// The row opens the large view by click, Enter or Space.
+// One capture in the drawer: thumbnail, what it shows, and a remove button. The row opens the large view by
+// click, Enter or Space.
 import type { Capture } from '@nooted/shared'
 import type { ReplayApi } from '../../replay/types.ts'
 import { useState } from 'preact/hooks'
-import { CapturePreview } from './CapturePreview.tsx'
-import { PlaceholderTile } from './icons.tsx'
 import { captureDetail, captureLabel } from './capture-info.ts'
+import { CapturePreview } from './CapturePreview.tsx'
+import { Icon, PlaceholderTile } from './icons.tsx'
 
 export interface CaptureRowProps {
   capture: Capture
   /** The replay player, or null when it isn't loaded (yet, or at all): the row then shows a placeholder tile. */
   api: ReplayApi | null
-  disabled: boolean
   onOpen: () => void
   onRemove: () => void
   onStyleViolation: () => void
 }
 
-export function CaptureRow({ capture, api, disabled, onOpen, onRemove, onStyleViolation }: CaptureRowProps) {
+export function CaptureRow({ capture, api, onOpen, onRemove, onStyleViolation }: CaptureRowProps) {
   const [failed, setFailed] = useState(false)
   const label = captureLabel(capture)
   const detail = captureDetail(capture)
+  const called = `${label.toLowerCase()} ${capture.n}`
   return (
     <li class="row" data-nooted-card={capture.n}>
       <div
         class="row-main"
         role="button"
         tabIndex={0}
-        aria-label={`Open capture ${capture.n}: ${label}${detail ? `, ${detail}` : ''}`}
+        aria-label={`${capture.demo ? 'Play' : 'Open'} ${called}: ${detail}`}
         onClick={onOpen}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
@@ -42,18 +42,15 @@ export function CaptureRow({ capture, api, disabled, onOpen, onRemove, onStyleVi
         ) : (
           <PlaceholderTile demo={capture.demo} />
         )}
-        <div class="row-text">
-          <div class="row-line1">
-            <span class="row-n">[{capture.n}]</span>
-            <span class="row-label">{label}</span>
-          </div>
-          <div class={capture.demo ? 'row-line2 muted' : 'row-line2'}>{detail}</div>
-        </div>
+        <span class="row-text">
+          <span class="row-line1">
+            <strong>[{capture.n}]</strong> {label}
+          </span>
+          <span class="row-line2">{detail}</span>
+        </span>
       </div>
-      <button type="button" class="row-remove" aria-label={`Remove capture ${capture.n}`} disabled={disabled} onClick={onRemove}>
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4 4l8 8M12 4l-8 8" />
-        </svg>
+      <button type="button" class="round" aria-label={`Remove ${called}`} title="Remove" onClick={onRemove}>
+        <Icon name="close" size={18} />
       </button>
     </li>
   )

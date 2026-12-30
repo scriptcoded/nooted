@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { PLAYGROUND_URL } from './env.ts'
-import { captureAfter, recordButton, stopRecording } from './capture-helpers.ts'
+import { captureAfter, dialog, dock, fab, host, note, recordButton, send, sent, stopRecording } from './capture-helpers.ts'
 import {
   captureReports,
   collectNootedLogs,
@@ -15,13 +15,9 @@ import {
   waitForRuntime,
 } from './helpers.ts'
 
-const host = (page: Page) => page.locator('#nooted-host')
-const fab = (page: Page) => host(page).getByRole('button', { name: 'Request a change' })
-const dialog = (page: Page) => page.getByRole('dialog', { name: 'Request a change' })
-const signInButton = (page: Page) => host(page).getByRole('button', { name: 'Sign in to Nooted' })
-const note = (page: Page) => host(page).getByRole('textbox', { name: 'What should change?' })
-const send = (page: Page) => host(page).getByRole('button', { name: 'Send', exact: true })
-const badge = (page: Page) => host(page).locator('.badge')
+const signInButton = (page: Page) => host(page).getByRole('button', { name: /^Sign in( and send)?$/ })
+/** Reports waiting to be sent, as the bar knows it. */
+const waiting = (page: Page, n: number) => expect(dock(page)).toHaveAttribute('data-nooted-pending', String(n))
 const storedToken = (page: Page) => page.evaluate((k) => sessionStorage.getItem(`nooted:token:${k}`), readProject().key)
 
 const unique = (label: string) => `${label} ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -37,8 +33,8 @@ async function start(page: Page, path = '/'): Promise<void> {
 }
 
 async function openAndSend(page: Page, text: string): Promise<void> {
-  await fab(page).click()
-  await expect(dialog(page)).toBeVisible()
+  if (await dialog(page).isVisible()) await host(page).getByRole('button', { name: 'Request another change' }).click()
+  else await fab(page).click()
   await note(page).fill(text)
   await send(page).click()
 }
@@ -59,7 +55,7 @@ test.describe('with a real token', () => {
     await start(page)
     await openAndSend(page, text)
     expect((await response).status()).toBe(201)
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible()
 
     expect(reports).toHaveLength(1)
     const payload = reports[0]!
@@ -80,22 +76,22 @@ test.describe('with a real token', () => {
     await page.evaluate(() => history.pushState(null, '', '/checkout'))
     await note(page).fill(unique('url'))
     await send(page).click()
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible()
     expect(reports).toHaveLength(1)
     expect(reports[0]!.url).toBe(`${PLAYGROUND_URL}/cart`)
   })
 
-  test('offline: saved, badge shows 1, delivered without user action once back online', async ({ page, context }) => {
+  test('offline: saved, delivered without user action once back online', async ({ page, context }) => {
     const text = unique('offline')
     await start(page)
     await context.setOffline(true)
     await openAndSend(page, text)
-    await expect(host(page).getByText('Saved — it will be sent automatically')).toBeVisible()
-    await expect(dialog(page)).toHaveCount(0)
-    await expect(badge(page)).toHaveText('1')
+    await expect(host(page).getByText('Saved on this device')).toBeVisible()
+    await waiting(page, 1)
 
     await context.setOffline(false)
-    await expect(badge(page)).toHaveCount(0)
+    await waiting(page, 0)
+    await expect(sent(page)).toBeVisible()
     await expect.poll(async () => (await itemWithNote(text)).length).toBe(1)
   })
 
@@ -105,19 +101,19 @@ test.describe('with a real token', () => {
     await start(page)
     await context.setOffline(true)
     await openAndSend(page, text)
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
     await context.setOffline(false)
     await expect.poll(() => requests.length).toBeGreaterThan(0) // the online pass tried and failed
 
     await page.reload()
     await waitForRuntime(page)
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
     expect(await itemWithNote(text)).toHaveLength(0)
 
     await page.unroute('**/api/sdk/reports')
     await page.reload()
     await waitForRuntime(page)
-    await expect(badge(page)).toHaveCount(0)
+    await waiting(page, 0)
     await expect.poll(async () => (await itemWithNote(text)).length).toBe(1)
   })
 
@@ -135,12 +131,12 @@ test.describe('with a real token', () => {
     })
     await start(page)
     await openAndSend(page, text)
-    await expect(host(page).getByText('Saved — it will be sent automatically')).toBeVisible()
-    await expect(badge(page)).toHaveText('1')
+    await expect(host(page).getByText('Saved on this device')).toBeVisible()
+    await waiting(page, 1)
     await expect.poll(async () => (await itemWithNote(text)).length).toBe(1)
 
     await fireOnline(page)
-    await expect(badge(page)).toHaveCount(0)
+    await waiting(page, 0)
     expect(requests).toHaveLength(2)
     expect(requests[1]!.payload.clientReportId).toBe(requests[0]!.payload.clientReportId)
     expect(statuses).toEqual([200])
@@ -152,7 +148,7 @@ test.describe('with a real token', () => {
     const requests = await interceptReports(page, (route) => fulfillStatus(route, 503))
     await start(page)
     await openAndSend(page, unique('backoff'))
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
     expect(requests).toHaveLength(1)
 
     const advance = async (ms: number) => {
@@ -174,7 +170,7 @@ test.describe('with a real token', () => {
     expect(requests).toHaveLength(3)
     await advance(60_000)
     expect(requests).toHaveLength(4)
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
   })
 
   test('413 is a permanent failure: warned once, not queued, not retried', async ({ page }) => {
@@ -183,14 +179,14 @@ test.describe('with a real token', () => {
     const requests = await interceptReports(page, (route) => fulfillStatus(route, 413))
     await start(page)
     await openAndSend(page, unique('too big'))
-    await expect(host(page).getByRole('alert')).toContainText("couldn't be sent")
-    await expect(badge(page)).toHaveCount(0)
+    await expect(dialog(page)).toContainText('Couldn’t send your request')
+    await waiting(page, 0)
     expect(logs.filter((l) => l.type === 'warning' && l.text.includes('413'))).toHaveLength(1)
 
     await page.clock.runFor(3 * 3_600_000)
     await page.waitForTimeout(300)
     expect(requests).toHaveLength(1)
-    await expect(badge(page)).toHaveCount(0)
+    await waiting(page, 0)
   })
 
   test('the 21st queued report drops the oldest with a warning', async ({ page, context }) => {
@@ -224,8 +220,8 @@ test.describe('with a real token', () => {
     )
     await context.setOffline(true)
     await openAndSend(page, unique('21st'))
-    await expect(host(page).getByText('Saved — it will be sent automatically')).toBeVisible()
-    await expect(badge(page)).toHaveText('20')
+    await expect(host(page).getByText('Saved on this device')).toBeVisible()
+    await waiting(page, 20)
     expect(logs.filter((l) => l.type === 'warning' && l.text.includes('queue is full'))).toHaveLength(1)
 
     const ids = await page.evaluate(
@@ -244,14 +240,13 @@ test.describe('with a real token', () => {
     expect(ids).toContain('seed-1')
   })
 
-  test('badge shows the number of queued reports', async ({ page, context }) => {
+  test('several reports can wait', async ({ page, context }) => {
     await start(page)
     await context.setOffline(true)
     await openAndSend(page, unique('first'))
-    await expect(badge(page)).toHaveText('1')
-    await expect(dialog(page)).toHaveCount(0)
+    await waiting(page, 1)
     await openAndSend(page, unique('second'))
-    await expect(badge(page)).toHaveText('2')
+    await waiting(page, 2)
   })
 
   test('expired token while queued: stays queued, token forgotten, delivered after the next sign-in', async ({ page, context }) => {
@@ -260,22 +255,21 @@ test.describe('with a real token', () => {
     await start(page)
     await context.setOffline(true)
     await openAndSend(page, text)
-    await expect(badge(page)).toHaveText('1')
-    await expect(dialog(page)).toHaveCount(0)
+    await waiting(page, 1)
     await context.setOffline(false)
-    await expect(badge(page)).toHaveCount(0) // delivered by the online pass; queue again below
+    await waiting(page, 0) // delivered by the online pass; queue again below
 
     // Queue another one, this time with no valid token at all: nothing is sent and nothing prompts.
     const text2 = unique('expired-2')
     await context.setOffline(true)
     await openAndSend(page, text2)
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
     await page.evaluate((k) => sessionStorage.removeItem(`nooted:token:${k}`), readProject().key)
     const before = requests.length
     await context.setOffline(false)
     await page.waitForTimeout(500)
     expect(requests).toHaveLength(before)
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
 
     // A token the server rejects: 401, the token is forgotten, the report stays.
     await page.evaluate(
@@ -289,14 +283,13 @@ test.describe('with a real token', () => {
     await fireOnline(page)
     await expect.poll(() => storedToken(page)).toBeNull()
     expect(requests).toHaveLength(before + 1)
-    await expect(badge(page)).toHaveText('1')
+    await waiting(page, 1)
     expect(await itemWithNote(text2)).toHaveLength(0)
 
-    await fab(page).click()
-    await expect(signInButton(page)).toBeVisible()
+    await expect(dialog(page)).toContainText('Sign in again and your request is sent.')
     await signInThroughPopup(page, 'admin@example.com')
-    await expect(note(page)).toBeVisible({ timeout: 15_000 })
-    await expect(badge(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible({ timeout: 15_000 })
+    await waiting(page, 0)
     await expect.poll(async () => (await itemWithNote(text2)).length).toBe(1)
     expect(await itemWithNote(text)).toHaveLength(1)
   })
@@ -328,7 +321,7 @@ test.describe('with captures', () => {
     await twoCaptures(page, label)
     await send(page).click()
     expect((await response).status()).toBe(201)
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible()
 
     const payload = reports[0]!
     expect(payload.note).toBe(`${label} [1] does nothing, and the menu [2] is too wide`)
@@ -349,10 +342,7 @@ test.describe('with captures', () => {
     await send(page).click()
     await expect(signInButton(page)).toBeVisible()
     await signInThroughPopup(page, 'admin@example.com')
-    await expect(note(page)).toHaveValue('Clicking [1] does nothing, and the menu [2] is too wide', { timeout: 15_000 })
-    await expect(host(page).locator('[data-nooted-card]')).toHaveCount(2)
-    await send(page).click()
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible({ timeout: 15_000 })
     expect(requests).toHaveLength(2)
     expect(requests[1]!.payload.clientReportId).toBe(requests[0]!.payload.clientReportId)
     expect(requests[1]!.payload.captures.map((c) => c.n)).toEqual([1, 2])
@@ -365,10 +355,10 @@ test.describe('with captures', () => {
     await twoCaptures(page, label)
     await context.setOffline(true)
     await send(page).click()
-    await expect(host(page).getByText('Saved — it will be sent automatically')).toBeVisible()
-    await expect(badge(page)).toHaveText('1')
+    await expect(host(page).getByText('Saved on this device')).toBeVisible()
+    await waiting(page, 1)
     await context.setOffline(false)
-    await expect(badge(page)).toHaveCount(0)
+    await waiting(page, 0)
     await expect.poll(() => reports.length).toBe(1)
     expect(reports[0]!.captures).toHaveLength(2)
     expect(reports[0]!.note).toContain(label)

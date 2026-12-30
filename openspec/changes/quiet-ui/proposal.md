@@ -27,9 +27,11 @@ Not built. The page leaves these out or says less, and never shows made-up state
 | Screenshots in a console comment | Only the agent can attach images | No + button; captures come from the preview |
 | Send an answer and start work in one step | Two calls | The comment is sent first, then the status |
 | Short titles | Requests have only a note | The note's first sentence |
-| Round, thread and Approve on the preview's report bar | A preview link may only send reports | The bar says which request it reports to, and links to it |
+| Round, thread and Approve on the preview's report bar | A preview link may only send reports | The bar says that reports go to the request being reviewed |
 | Replay of the last 10 minutes | No attachments from the app | Left out |
-| Drag to mark an area | Only elements can be marked | Left out |
+| Drag to mark an area | Only elements can be marked | "Tap what you mean", without the word drag |
+| "The agent reads it and replies" after sending | The bar can't know whether an agent is connected | Says only that nothing changes until someone starts the work |
+| Name of the app at sign-in, "Renew access" on a preview | The bar isn't told either | "Use your nooted account", "Open the preview again from nooted" |
 | Pause, usage limits, models, Discord | Nothing | Not in this change |
 
 ## Capabilities
@@ -41,6 +43,7 @@ Not built. The page leaves these out or says less, and never shows made-up state
 
 ### Modified Capabilities
 - `feedback-status`: status changes are recorded with who made them.
+- `sdk-report-window`, `sdk-triggers`, `sdk-captures`: the window and floating button give way to the bar. This also replaces the bubble from `minimize-report-window`; archive that change before this one.
 
 ## Impact
 

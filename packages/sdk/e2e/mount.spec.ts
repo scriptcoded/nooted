@@ -1,26 +1,26 @@
 import { expect, test } from '@playwright/test'
 import { debugNooted, enableNooted, waitForRuntime } from './helpers.ts'
 
-const fab = (page: import('@playwright/test').Page) => page.getByRole('button', { name: 'Request a change' })
+const fab = (page: import('@playwright/test').Page) => page.locator('#nooted-host .title')
 
 test.beforeEach(async ({ page }) => {
   await enableNooted(page)
   await debugNooted(page)
 })
 
-test('hostile page CSS does not hide or break the floating button', async ({ page }) => {
+test('hostile page CSS does not hide or break the bar', async ({ page }) => {
   await page.goto('/')
   await waitForRuntime(page)
   await page.addStyleTag({
     content: 'button { display: none !important } div { visibility: hidden !important } * { font-size: 40px !important }',
   })
-  const button = page.locator('#nooted-host').getByRole('button', { name: 'Request a change' })
+  const button = fab(page)
   await expect(button).toBeVisible()
   const box = await button.boundingBox()
-  expect(box!.width).toBeLessThan(80)
+  expect(box!.height).toBe(48)
   await button.click()
   await expect(page.getByRole('dialog', { name: 'Request a change' })).toBeVisible()
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await button.click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 

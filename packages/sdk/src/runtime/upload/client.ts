@@ -6,8 +6,13 @@ import { getState } from '../state.ts'
 
 const REQUEST_TIMEOUT_MS = 60_000
 
-export async function upload(bytes: Uint8Array, token: string, nootedUrl: string): Promise<UploadOutcome> {
+export async function upload(bytes: Uint8Array, token: string, nootedUrl: string, cancel?: AbortSignal): Promise<UploadOutcome> {
   let result: UploadResult
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS)
+  const onCancel = () => abort.abort()
+  if (cancel?.aborted) onCancel()
+  cancel?.addEventListener('abort', onCancel)
   try {
     // No `keepalive`: it caps the body at 64 KB and reports are usually larger.
     const response = await fetch(`${nootedUrl}/api/sdk/reports`, {
@@ -18,7 +23,7 @@ export async function upload(bytes: Uint8Array, token: string, nootedUrl: string
         authorization: `Bearer ${token}`,
       },
       body: bytes as unknown as BodyInit,
-      signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined,
+      signal: abort.signal,
     })
     // A preview token ends with 401 or 403 (wrong origin, replaced): both mean "open the preview again".
     result = { status: getState().previewMode && response.status === 403 ? 401 : response.status }
@@ -26,6 +31,9 @@ export async function upload(bytes: Uint8Array, token: string, nootedUrl: string
     void response.arrayBuffer().catch(() => undefined)
   } catch {
     result = { networkError: true }
+  } finally {
+    clearTimeout(timer)
+    cancel?.removeEventListener('abort', onCancel)
   }
   const outcome = classify(result)
   if (outcome === 'permanent' && 'status' in result) {

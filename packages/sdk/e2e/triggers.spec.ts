@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
-import { debugNooted, enableNooted, waitForRuntime } from './helpers.ts'
+import { debugNooted, enableNooted, seedToken, waitForRuntime } from './helpers.ts'
 
-const fab = (page: Page) => page.locator('#nooted-host').getByRole('button', { name: 'Request a change' })
+const fab = (page: Page) => page.locator('#nooted-host .title')
+const minimise = (page: Page) => page.getByRole('button', { name: 'Minimise, and keep what you wrote' }).click()
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Request a change' })
 const opened = (page: Page) => page.evaluate(() => document.documentElement.dataset.nootedOpened ?? '0')
 
@@ -42,7 +43,7 @@ async function shake(page: Page, bursts: number): Promise<void> {
   }, bursts)
 }
 
-test('a shake opens the report window, a walk does not', async ({ page }) => {
+test('a shake opens the drawer, a walk does not', async ({ page }) => {
   await noMotionPermission(page)
   await page.goto('/')
   await waitForRuntime(page)
@@ -95,8 +96,8 @@ test('Ctrl+Shift+. opens the window; a second trigger keeps the first draft', as
   const second = await page.evaluate(() => (window as any).__nootedDraft() as { openedAt: number })
   expect(second.openedAt).toBe(first.openedAt)
 
-  // Closing discards it; the next trigger starts a fresh draft.
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  // Nothing was written: the next trigger starts a fresh draft.
+  await minimise(page)
   await expect(dialog(page)).toHaveCount(0)
   await page.waitForTimeout(20)
   await page.keyboard.press('Control+Shift+.')
@@ -132,13 +133,13 @@ test('iOS permission is requested on the first tap only, and the window opens', 
   expect(await page.evaluate(() => (window as any).__permCalls)).toBe(1)
   expect(await page.evaluate(() => sessionStorage.getItem('nooted:motion'))).toBe('granted')
 
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await minimise(page)
   await fab(page).click()
   await expect(dialog(page)).toBeVisible()
   expect(await page.evaluate(() => (window as any).__permCalls)).toBe(1)
 
   // Granted: shaking now works.
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await minimise(page)
   await page.waitForTimeout(20)
   await shake(page, 4)
   await expect(dialog(page)).toBeVisible()
@@ -152,14 +153,14 @@ test('denied permission: the button still opens the window, shaking does nothing
   await waitForRuntime(page)
   await fab(page).click()
   await expect(dialog(page)).toBeVisible()
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await minimise(page)
   await shake(page, 4)
   await expect(dialog(page)).toHaveCount(0)
   await fab(page).click()
   await expect(dialog(page)).toBeVisible()
 })
 
-test('tapping the floating button opens the window', async ({ page }) => {
+test('tapping the title opens the drawer', async ({ page }) => {
   await page.goto('/')
   await waitForRuntime(page)
   await fab(page).click()
@@ -167,44 +168,7 @@ test('tapping the floating button opens the window', async ({ page }) => {
   expect(await opened(page)).toBe('1')
 })
 
-test('dragging the button to the left edge persists across reloads, and a drag is not a tap', async ({ page }) => {
-  await page.goto('/')
-  await waitForRuntime(page)
-  const button = fab(page)
-  await expect(button).toBeVisible()
-  const box = (await button.boundingBox())!
-  const vw = page.viewportSize()!.width
-  expect(box.x + box.width).toBeGreaterThan(vw - 40) // default: right side
-
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(vw / 2, box.y, { steps: 5 })
-  await page.mouse.move(2, box.y + box.height / 2, { steps: 5 })
-  await page.mouse.up()
-  await expect(dialog(page)).toHaveCount(0)
-  await expect.poll(async () => (await button.boundingBox())!.x).toBeLessThan(20)
-
-  await page.reload()
-  await waitForRuntime(page)
-  await expect(button).toBeVisible()
-  expect((await button.boundingBox())!.x).toBeLessThan(20)
-
-  // Dragging far outside the viewport stays clamped.
-  const b2 = (await button.boundingBox())!
-  await page.mouse.move(b2.x + 20, b2.y + 20)
-  await page.mouse.down()
-  await page.mouse.move(-500, -500, { steps: 5 })
-  await page.mouse.up()
-  const b3 = (await button.boundingBox())!
-  expect(b3.x).toBeGreaterThanOrEqual(0)
-  expect(b3.y).toBeGreaterThanOrEqual(0)
-
-  // Still a working button afterwards.
-  await button.click()
-  await expect(dialog(page)).toBeVisible()
-})
-
-test('init({ button: false }) hides the button but the shortcut still works', async ({ page }) => {
+test('init({ button: false }) hides the bar but the shortcut still works', async ({ page }) => {
   await page.addInitScript(() => {
     // The loader defines window.nooted later; queue through its stub contract by waiting for it.
     const t = setInterval(() => {
@@ -222,7 +186,7 @@ test('init({ button: false }) hides the button but the shortcut still works', as
   await expect(dialog(page)).toBeVisible()
 })
 
-test('init({ button: false }) after mount removes the button; true brings it back', async ({ page }) => {
+test('init({ button: false }) after mount removes the bar; true brings it back', async ({ page }) => {
   await page.goto('/')
   await waitForRuntime(page)
   await expect(fab(page)).toBeVisible()
@@ -232,12 +196,13 @@ test('init({ button: false }) after mount removes the button; true brings it bac
   await expect(fab(page)).toBeVisible()
 })
 
-test('the pending badge shows the count when above zero', async ({ page }) => {
+test('the bar says how many reports are waiting to be sent', async ({ page }) => {
+  await seedToken(page)
   await page.goto('/')
   await waitForRuntime(page)
   await expect(fab(page)).toBeVisible()
   await page.evaluate(() => (window as any).__nootedSetPending(3))
-  await expect(fab(page).locator('.badge')).toHaveText('3')
+  await expect(page.locator('#nooted-host .sub')).toHaveText('3 waiting to send')
   await page.evaluate(() => (window as any).__nootedSetPending(0))
-  await expect(fab(page).locator('.badge')).toHaveCount(0)
+  await expect(page.locator('#nooted-host .sub')).toHaveText('')
 })

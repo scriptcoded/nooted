@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { arrow, dialog, dock, fab, host, note, send, sent } from './capture-helpers.ts'
 import { NOOTED_URL, PLAYGROUND_URL } from './env.ts'
 import {
   captureReports,
@@ -14,13 +15,7 @@ import {
   waitForRuntime,
 } from './helpers.ts'
 
-const host = (page: Page) => page.locator('#nooted-host')
-const fab = (page: Page) => host(page).getByRole('button', { name: 'Request a change' })
-const dialog = (page: Page) => page.getByRole('dialog', { name: 'Request a change' })
-const signInButton = (page: Page) => host(page).getByRole('button', { name: 'Sign in to Nooted' })
-const note = (page: Page) => host(page).getByRole('textbox', { name: 'What should change?' })
-const send = (page: Page) => host(page).getByRole('button', { name: 'Send', exact: true })
-const cancel = (page: Page) => host(page).getByRole('button', { name: 'Cancel' })
+const signInButton = (page: Page) => host(page).getByRole('button', { name: /^Sign in( and send)?$/ })
 const mic = (page: Page) => host(page).getByRole('button', { name: /voice input/i })
 
 type TestWindow = Window & {
@@ -70,7 +65,7 @@ async function installFakeSpeech(page: Page): Promise<void> {
 
 test.describe('sign-in', () => {
   test('signs in through the real popup and Dex, keeping the draft, then sends the same report', async ({ page }) => {
-    const sent = await captureReports(page)
+    const reports = await captureReports(page)
     await open(page)
     await expect(signInButton(page)).toBeVisible()
     await expect(note(page)).toHaveCount(0)
@@ -92,9 +87,9 @@ test.describe('sign-in', () => {
 
     await note(page).fill('it broke')
     await send(page).click()
-    await expect(dialog(page)).toHaveCount(0)
-    expect(sent).toHaveLength(1)
-    expect(sent[0]).toMatchObject({ note: 'it broke', capturedAt: before.openedAt, captures: [] })
+    await expect(sent(page)).toBeVisible()
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({ note: 'it broke', capturedAt: before.openedAt, captures: [] })
   })
 
   test('a valid stored token shows the form directly; an expiring one does not', async ({ page }) => {
@@ -122,11 +117,14 @@ test.describe('sign-in', () => {
     expect(await storedToken(page)).toBeNull()
   })
 
-  test('a blocked popup shows the allow-popups message', async ({ page }) => {
+  test('a blocked popup shows the allow-popups message, also when signing in from the closed bar', async ({ page }) => {
     await page.addInitScript(() => {
       window.open = () => null
     })
     await open(page)
+    await signInButton(page).click()
+    await expect(host(page).getByRole('alert')).toContainText('Allow popups for this site')
+    await arrow(page).click()
     await signInButton(page).click()
     await expect(host(page).getByRole('alert')).toContainText('Allow popups for this site')
     await expect(signInButton(page)).toBeVisible()
@@ -152,7 +150,7 @@ test.describe('sign-in', () => {
     expect(parsed.searchParams.get('origin')).toBe(PLAYGROUND_URL)
   })
 
-  test('not_member: the window explains the user is not a member', async ({ page }) => {
+  test('not_member: the drawer explains the user is not a member', async ({ page }) => {
     await open(page)
     const popup = await signInThroughPopup(page, 'dev@example.com')
     await expect(host(page).getByRole('alert')).toContainText("You're not a member of this project", { timeout: 15_000 })
@@ -176,10 +174,11 @@ test.describe('sign-in', () => {
     expect((await revoke).status()).toBe(204)
     expect((await upload()).status()).toBe(401)
     expect(await storedToken(page)).toBeNull()
-    // The open window noticed straight away.
+    // The open drawer noticed straight away.
     await expect(signInButton(page)).toBeVisible()
 
-    await cancel(page).click()
+    await arrow(page).click()
+    await expect(dock(page)).toContainText('Sign in first')
     await fab(page).click()
     await expect(signInButton(page)).toBeVisible()
     await expect(note(page)).toHaveCount(0)
@@ -187,22 +186,16 @@ test.describe('sign-in', () => {
 })
 
 test.describe('note form', () => {
-  test('the window: title, toolbar, hint, signed-in footer and the button tooltip', async ({ page }) => {
+  test('the drawer: label, placeholder, tools and Send', async ({ page }) => {
     await seedToken(page)
     await installFakeSpeech(page)
     await open(page)
-    await expect(host(page).getByRole('heading', { name: 'Request a change' })).toBeVisible()
-    await expect(note(page)).toHaveAttribute('placeholder', 'Describe the change. Take screenshots or record a demo to show what you mean.')
-    const tools = host(page).locator('.toolbar .btn')
-    await expect(tools).toHaveCount(3)
-    await expect(tools.nth(0)).toHaveText('Screenshot')
-    await expect(tools.nth(1)).toHaveText('Record')
-    await expect(tools.nth(2)).toHaveText('')
-    for (const i of [0, 1, 2]) expect((await tools.nth(i).boundingBox())!.height).toBe(36)
-    await expect(host(page).getByText('Screenshot: tap the parts of the page you mean. Record: show it in action.')).toBeVisible()
-    await expect(host(page).locator('.footer')).toContainText(/Signed in as \S+@\S+/)
-    await cancel(page).click()
-    await expect(fab(page)).toHaveAttribute('title', 'Request a change')
+    await expect(note(page)).toHaveAttribute('placeholder', 'Describe it, or show it')
+    await expect(host(page).locator('.tool')).toHaveText(['Screenshot', 'Record'])
+    for (const control of [host(page).locator('.tool').first(), host(page).locator('.tool').last(), mic(page)]) {
+      expect((await control.boundingBox())!.height).toBe(44)
+    }
+    expect((await send(page).boundingBox())!.height).toBe(48)
   })
 
   test.beforeEach(async ({ page }) => {
@@ -228,30 +221,19 @@ test.describe('note form', () => {
     expect(await note(page).inputValue()).toHaveLength(10_000)
   })
 
-  test('Cancel closes, discards the draft and sends nothing', async ({ page }) => {
-    const reports: string[] = []
-    page.on('request', (r) => r.url().includes('/api/sdk/reports') && reports.push(r.url()))
+  test('Escape closes the drawer and keeps the draft; nothing is sent', async ({ page }) => {
+    const urls: string[] = []
+    page.on('request', (r) => r.url().includes('/api/sdk/reports') && urls.push(r.url()))
     await open(page)
-    await note(page).fill('never mind')
-    await cancel(page).click()
-    await expect(dialog(page)).toHaveCount(0)
-    expect(reports).toEqual([])
-    // A new window starts with an empty note.
-    await fab(page).click()
-    await expect(note(page)).toHaveValue('')
-  })
-
-  test('Escape closes like Cancel', async ({ page }) => {
-    await open(page)
-    const reports: string[] = []
-    page.on('request', (r) => r.url().includes('/api/sdk/reports') && reports.push(r.url()))
+    await note(page).fill('maybe later')
     await page.keyboard.press('Escape')
     await expect(dialog(page)).toHaveCount(0)
-    await page.waitForTimeout(200)
-    expect(reports).toEqual([])
+    expect(urls).toEqual([])
+    await fab(page).click()
+    await expect(note(page)).toHaveValue('maybe later')
   })
 
-  test('focus moves into the window and returns to the floating button', async ({ page }) => {
+  test('focus moves into the drawer and returns to the bar', async ({ page }) => {
     await open(page)
     await expect(note(page)).toBeFocused()
     await page.keyboard.press('Escape')
@@ -269,54 +251,48 @@ test.describe('note form', () => {
     await page.keyboard.press('Control+Shift+Period')
     await expect(dialog(page)).toBeVisible()
     await expect(signInButton(page)).toBeFocused()
-    await cancel(page).click()
+    await page.keyboard.press('Escape')
     await expect(dialog(page)).toHaveCount(0)
     await expect(link).toBeFocused()
   })
 
-  test('delivered: shows Sent, then closes', async ({ page }) => {
-    const sent = await captureReports(page)
+  test('delivered: says Sent, and the next one starts empty', async ({ page }) => {
+    const reports = await captureReports(page)
     await open(page)
     await note(page).fill('hello')
     await send(page).click()
-    await expect(host(page).getByText('Sent', { exact: true })).toBeVisible()
-    await expect(dialog(page)).toHaveCount(0)
-    expect(sent).toHaveLength(1)
+    await expect(sent(page)).toBeVisible()
+    expect(reports).toHaveLength(1)
+    await host(page).getByRole('button', { name: 'Request another change' }).click()
+    await expect(note(page)).toHaveValue('')
+    await expect(note(page)).toBeFocused()
   })
 
-  test('queued: says it is saved and will be sent, then closes', async ({ page }) => {
+  test('queued: says it is saved and will be sent', async ({ page }) => {
     await interceptReports(page, (route) => fulfillStatus(route, 503))
     await open(page)
     await note(page).fill('offline')
     await send(page).click()
-    await expect(host(page).getByText('Saved — it will be sent automatically')).toBeVisible()
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(dialog(page)).toContainText('nooted isn’t answering. Your request is sent by itself when it’s back.')
+    await arrow(page).click()
+    await expect(dock(page)).toContainText('Waiting to send')
   })
 
-  test('failed: shows an error and stays open with the note', async ({ page }) => {
-    await interceptReports(page, (route) => fulfillStatus(route, 400))
-    await open(page)
-    await note(page).fill('rejected')
-    await send(page).click()
-    await expect(host(page).getByRole('alert')).toContainText("couldn't be sent")
-    await expect(note(page)).toHaveValue('rejected')
-    await expect(send(page)).toBeEnabled()
-  })
-
-  test('unauthorized: back to sign-in keeping note and draft; after signing in Send uploads the same report', async ({ page }) => {
+  test('unauthorized: sign in again and the same report is sent', async ({ page }) => {
     const requests = await interceptReports(page, (route, n) => (n === 1 ? fulfillStatus(route, 401) : route.continue()))
     await open(page)
     const openedAt = await page.evaluate(() => (window as TestWindow).__nootedDraft!()!.openedAt)
     await note(page).fill('keep me')
     await send(page).click()
     await expect(signInButton(page)).toBeVisible()
-    await expect(host(page).getByRole('alert')).toContainText('sign-in expired')
+    await expect(dialog(page)).toContainText('You’ve been signed out')
+    await arrow(page).click()
+    await expect(dock(page)).toContainText('Draft kept')
+    await fab(page).click()
     expect(await storedToken(page)).toBeNull()
 
     await signInThroughPopup(page, 'admin@example.com')
-    await expect(note(page)).toHaveValue('keep me', { timeout: 15_000 })
-    await send(page).click()
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible({ timeout: 15_000 })
     expect(requests).toHaveLength(2)
     expect(requests[1]!.payload).toMatchObject({ note: 'keep me', capturedAt: openedAt, captures: [] })
     expect(requests[1]!.payload.clientReportId).toBe(requests[0]!.payload.clientReportId)
@@ -352,7 +328,7 @@ test.describe('voice input', () => {
     await fire('twice', true)
     await expect(note(page)).toHaveValue('The page froze after clicking twice')
 
-    // Closing the window stops listening.
+    // Closing the drawer stops listening.
     await page.keyboard.press('Escape')
     await expect.poll(() => page.evaluate(() => (window as TestWindow).__fakeSR!.started)).toBe(false)
   })
@@ -401,7 +377,7 @@ test.describe('small phones', () => {
     await page.setViewportSize({ width: 320, height: 640 })
     await open(page)
     await note(page).fill('word '.repeat(60) + 'x'.repeat(80))
-    const metrics = await host(page).locator('.panel').evaluate((panel) => ({
+    const metrics = await host(page).locator('.body').evaluate((panel) => ({
       panel: [panel.scrollWidth, panel.clientWidth],
       doc: [document.documentElement.scrollWidth, document.documentElement.clientWidth],
     }))
@@ -410,10 +386,10 @@ test.describe('small phones', () => {
     const controls = [
       note(page),
       send(page),
-      cancel(page),
+      arrow(page),
       mic(page),
-      host(page).getByRole('button', { name: 'Take a screenshot' }),
-      host(page).getByRole('button', { name: 'Record a demo' }),
+      host(page).getByRole('button', { name: 'Screenshot', exact: true }),
+      host(page).getByRole('button', { name: 'Record', exact: true }),
     ]
     for (const control of controls) {
       await expect(control).toBeVisible()
@@ -424,13 +400,13 @@ test.describe('small phones', () => {
       expect(box.y + box.height).toBeLessThanOrEqual(640)
     }
     await send(page).click() // usable, not just visible
-    await expect(dialog(page)).toHaveCount(0)
+    await expect(sent(page)).toBeVisible()
   })
 
   test('the sign-in state fits too', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 })
     await open(page)
-    const [w, cw] = await host(page).locator('.panel').evaluate((p) => [p.scrollWidth, p.clientWidth])
+    const [w, cw] = await host(page).locator('.body').evaluate((p) => [p.scrollWidth, p.clientWidth])
     expect(w).toBeLessThanOrEqual(cw!)
     await expect(signInButton(page)).toBeVisible()
   })

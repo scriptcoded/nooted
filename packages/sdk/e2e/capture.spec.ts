@@ -31,20 +31,20 @@ test.describe('Screenshot', () => {
     await mark(page, '#fx-counter')
     expect(await count(page)).toBe('0')
     await expect(marked(page)).toHaveCount(1)
-    await expect(bar(page)).toContainText('1 selected')
+    await expect(bar(page)).toContainText('1 marked')
 
     await mark(page, '#fx-icon')
     await expect(marked(page)).toHaveCount(2)
-    await expect(bar(page)).toContainText('2 selected')
+    await expect(bar(page)).toContainText('2 marked')
 
     // Unmark.
     await mark(page, '#fx-counter')
     await expect(marked(page)).toHaveCount(1)
-    await expect(bar(page)).toContainText('1 selected')
+    await expect(bar(page)).toContainText('1 marked')
     expect(await count(page)).toBe('0')
   })
 
-  test('the window and the floating button are hidden, the bar is shown', async ({ page }) => {
+  test('the drawer and the title give way to Cancel and Done', async ({ page }) => {
     await setup(page)
     await expect(fab(page)).toBeVisible()
     await beginPoint(page)
@@ -53,7 +53,7 @@ test.describe('Screenshot', () => {
     await expect(bar(page)).toContainText('Tap what you mean')
     for (const name of ['Cancel', 'Done']) await expect(barButton(page, name)).toBeVisible()
     await expect(barButton(page, 'Stop')).toHaveCount(0)
-    await expect(bar(page)).not.toContainText('selected')
+    await expect(bar(page)).not.toContainText('marked')
     // The host stays 0x0 and click-through.
     const box = await page.locator('#nooted-host').boundingBox()
     expect(box).toMatchObject({ width: 0, height: 0 })
@@ -114,8 +114,7 @@ test.describe('Screenshot', () => {
     await expect(dialog(page)).toBeVisible()
     await expect(marked(page)).toHaveCount(0)
     expect(await draftCaptures(page)).toEqual([])
-    // Page clicks work again (the window is a modal, so close it first).
-    await host(page).getByRole('button', { name: 'Cancel' }).click()
+    // Page clicks work again, also with the drawer open.
     await page.locator('#fx-counter').click()
     expect(await count(page)).toBe('1')
   })
@@ -167,7 +166,7 @@ test.describe('captures', () => {
 
     // Back in the window with the capture listed.
     await expect(dialog(page)).toBeVisible()
-    await expect(host(page).locator('[data-nooted-card="1"]')).toContainText('[1]ScreenshotAdd to cart, Full name')
+    await expect(host(page).locator('[data-nooted-card="1"]')).toContainText('[1] ScreenshotAdd to cart, Full name')
 
     const [capture, ...rest] = await draftCaptures(page)
     expect(rest).toEqual([])
@@ -185,7 +184,7 @@ test.describe('captures', () => {
     const sized = snapshotNodes(capture!.events, (n) => n.attributes?.rr_width !== undefined)
     expect(sized.some((n) => n.attributes?.rr_width === '0px' && n.attributes?.rr_height === '0px')).toBe(true)
     const json = JSON.stringify(capture!.events)
-    for (const text of ['Tap what you mean', 'Take a screenshot', 'Record a demo', 'nooted-host']) expect(json).not.toContain(text)
+    for (const text of ['Tap what you mean', 'Request a change, draft', 'What should change?', 'nooted-host']) expect(json).not.toContain(text)
     expect(json).not.toContain('data-nooted-highlight')
   })
 
@@ -242,7 +241,6 @@ test.describe('Record', () => {
     await expect(dialog(page)).toHaveCount(0)
     await expect(fab(page)).toHaveCount(0)
     await expect(bar(page)).toContainText(/Recording 0:0\d/)
-    await expect(bar(page)).toContainText('Use the page')
     for (const name of ['Cancel', 'Stop']) await expect(barButton(page, name)).toBeVisible()
     await expect(barButton(page, 'Done')).toHaveCount(0)
     await expect(marked(page)).toHaveCount(0)
@@ -276,8 +274,8 @@ test.describe('Record', () => {
     expect(menu.attributes).not.toHaveProperty('hidden')
     // None of Nooted's UI ends up in the clip.
     const json = JSON.stringify(capture!.events)
-    for (const text of ['Recording', 'Use the page', 'nooted-host']) expect(json).not.toContain(text)
-    await expect(host(page).locator('[data-nooted-card="1"]')).toContainText(/Recording0:0\d/)
+    for (const text of ['Recording', 'nooted-host']) expect(json).not.toContain(text)
+    await expect(host(page).locator('[data-nooted-card="1"]')).toContainText(/Recording\d seconds?/)
   })
 
   test('Escape cancels the recording, and the page does not see it', async ({ page }) => {
@@ -362,10 +360,4 @@ test.describe('Record', () => {
     await page.locator('#fx-counter').click()
     expect(await count(page)).toBe('1')
   })
-})
-
-test('Screenshot and Record are not offered before the window is open', async ({ page }) => {
-  await setup(page)
-  await expect(pointButton(page)).toHaveCount(0)
-  await expect(recordButton(page)).toHaveCount(0)
 })

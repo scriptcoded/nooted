@@ -7,11 +7,13 @@ import { leavePreview, startPreview } from './auth/preview.ts'
 import { signOut } from './auth/sign-in.ts'
 import { setRelease } from './upload/config.ts'
 import { startRetry, stopRetry } from './upload/retry.ts'
+import { startDraftStore } from './draft-store.ts'
+import { showWaiting, startReport } from './report.ts'
 import { captureNonce } from './preview/load-replay.ts'
 import { guard, log } from './safe.ts'
 import { getState, setState } from './state.ts'
 import { installTestHooks } from './test-hook.ts'
-import { close, trigger } from './trigger.ts'
+import { close, loadHidden, refreshToken, trigger } from './trigger.ts'
 import { startKeyboard } from './triggers/keyboard.ts'
 import { startMotion, stopMotion } from './triggers/motion.ts'
 import { mount, unmount } from './ui/mount.tsx'
@@ -28,6 +30,8 @@ let options: RuntimeOptions = {}
 
 /** Stops the keyboard shortcut while running. */
 let stopKeyboard: (() => void) | undefined
+let stopReport: (() => void) | undefined
+let stopDraftStore: (() => void) | undefined
 /** Triggers, UI and retries are active. */
 let running = false
 /** While the loader's queue is replayed, start() waits until it is drained. */
@@ -78,8 +82,16 @@ function start(): void {
   running = true
   stopKeyboard = startKeyboard()
   startMotion(threshold)
+  loadHidden()
+  refreshToken()
+  stopReport = startReport()
   mount(threshold)
   startRetry()
+  void startDraftStore().then((stop) => {
+    if (!running) return stop()
+    stopDraftStore = stop
+    void showWaiting()
+  })
 }
 
 /**
@@ -93,6 +105,10 @@ export function turnOff(): void {
   stopKeyboard = undefined
   stopMotion()
   stopRetry()
+  stopReport?.()
+  stopReport = undefined
+  stopDraftStore?.()
+  stopDraftStore = undefined
   unmount()
 }
 

@@ -591,21 +591,21 @@ The project's allowed origins (settings page) must include the origin of your si
 import { nooted } from '@nooted/sdk'
 
 nooted.init({ release: '1.4.2', button: true }) // enable on this device and load the SDK
-nooted.open()     // open the report window
+nooted.open()     // open the drawer to write a request
 nooted.signOut()  // revoke the upload token and forget it on this device
 nooted.disable()  // turn Nooted off on this device
 ```
 
-- `init({ release, button })` enables Nooted on this device, loads the SDK and shows the floating button (`button: false` hides it). Call it from the app, for example only for admins. Calls before the SDK has loaded are queued.
-- `open()` opens the report window, the same as the other triggers.
+- `init({ release, button })` enables Nooted on this device, loads the SDK and shows the bar (`button: false` hides it until something is being written). Call it from the app, for example only for admins. Calls before the SDK has loaded are queued.
+- `open()` opens the bar's drawer, the same as the other triggers.
 - `signOut()` belongs in your app's logout. The next report asks the user to sign in again.
 - `disable()` clears the local flag, stops any capture in progress and removes Nooted's UI from the page.
 
 ### Enabling on a device
 
-Nooted only runs on devices where it is enabled. Only your app enables it: call `nooted.init()` (for example for signed-in staff, or behind a feature flag) and Nooted stays on for that device across reloads. Call `nooted.disable()` to turn it off again. Nothing in the URL or the report window turns it on for the device. The one exception is a preview link opened from Nooted (see [Feedback on a preview](#feedback-on-a-preview)), which turns it on for that one tab only.
+Nooted only runs on devices where it is enabled. Only your app enables it: call `nooted.init()` (for example for signed-in staff, or behind a feature flag) and Nooted stays on for that device across reloads. Call `nooted.disable()` to turn it off again. Nothing in the URL or the bar turns it on for the device. The one exception is a preview link opened from Nooted (see [Feedback on a preview](#feedback-on-a-preview)), which turns it on for that one tab only.
 
-Enabling only shows the floating button and turns on the triggers. Nooted records nothing in the background: nothing is recorded until a user starts a capture, and nothing is uploaded until a user writes a note and sends a report.
+Enabling only shows the bar and turns on the triggers. Nooted records nothing in the background: nothing is recorded until a user starts a capture, and nothing is uploaded until a user writes a note and sends a report.
 
 ### Feedback on a preview
 
@@ -613,7 +613,7 @@ A request can have a **preview**: a running copy of the change, at its own addre
 
 1. On the request page, press **Open preview and leave feedback**. It shows for a request that has an https preview and is New, In progress or Approved.
 2. Nooted opens the preview in a new tab at `<preview address>#nooted=<token>`. The token is a **preview token**: it is tied to you, to that request and to that one preview address, and it lasts **4 hours**.
-3. The loader on the page reads the token (it is in the part of the address after `#`, which is never sent to any server), keeps it for **that tab only**, removes it from the address bar and starts Nooted. You are not asked to sign in. The floating button is shown even if the app hides it, the shake and keyboard triggers work, and the report window says the report is added to the request you are reviewing.
+3. The loader on the page reads the token (it is in the part of the address after `#`, which is never sent to any server), keeps it for **that tab only**, removes it from the address bar and starts Nooted. You are not asked to sign in. The bar is shown even if the app hides it, the shake and keyboard triggers work, and the bar says that reports go to the request you are reviewing.
 4. A report you send becomes a **report comment** on the request, written by you, with its own captures. Its `[n]` references mean that comment's own captures. It leaves an approval in place, and the agent sees it like any comment from a person, so it starts another review round.
 
 What the token can and cannot do:
@@ -628,25 +628,31 @@ What the token can and cannot do:
 
 ### Triggers
 
-- **Shake** a phone. On iOS, the first tap of the floating button asks for motion permission. If it is denied, the button still works.
+- **Shake** a phone. On iOS, the first tap on the bar asks for motion permission. If it is denied, the bar still works.
 - **Ctrl+Shift+.** (Cmd+Shift+. on macOS).
-- **Floating button**. Drag it anywhere on the screen; it remembers its place on the device.
+- **The bar**, docked to an edge of the page.
 - **`nooted.open()`** from your own menu item or help link.
 
-### Report window
+### The bar
 
-The floating button is named **Request a change**. It opens a window with a note field, "What should change?". Describe the change in your own words, and add captures to show what you mean:
+A bar named **Request a change** is docked to an edge of the page. Press its title or arrow to open the drawer, and describe the change in your own words under "What should change?". The page keeps working next to it.
 
-- **Screenshot** hides the window and shows a bar. Tap or click the parts of the page you mean; tap a selected part again to deselect it. The bar counts them ("2 selected"). While taking a screenshot, taps and clicks don't reach the app, so buttons and links don't react. Scrolling still works. Choose **Done** to add the capture, or **Cancel** (or press Escape) to discard it. Choosing Done with nothing selected captures the whole page.
-- **Record** starts recording at once and hides the window. Use the page normally, for example to open a menu. Choose **Stop** to add the recording (it stops by itself after 60 seconds; the timer turns amber in the last 10). **Cancel** or Escape discards it.
+- **Moving it.** Drag it by the dots or the title to any of the four edges, and along them. With the keyboard, focus the dots and use the arrow keys. On a phone it is full width, at the top or bottom. It remembers its place on the device.
+- **Hiding it.** The ✕ leaves a small tab named nooted. Press the tab to get back what you hid. A pencil on the tab means that a draft is kept.
+- **Escape**, with focus in the drawer, closes it and keeps the draft.
 
-- **Minimize.** Tap or click outside the window (on the dimmed area) to minimize it into a round blue bubble, so you can go to another page and show more. The page works normally meanwhile. Drag the bubble anywhere; tap it to continue with the same note, captures and cursor position. The keyboard shortcut, shake and `nooted.open()` also bring the window back instead of starting a new report, and the bubble shows even if you passed `button: false`. Cancel in the restored window discards the draft as usual.
+Show what you mean with captures, from the drawer or straight from the closed bar:
 
-The draft is kept in memory only. It survives navigation inside the app (client-side routing), but is lost on a reload or a full page navigation, such as following a plain link that reloads the page.
+- **Screenshot.** Tap or click the parts of the page you mean; tap a marked part again to unmark it. The bar counts them ("2 marked"). Meanwhile taps and clicks don't reach the app, so buttons and links don't react. Scrolling still works. Choose **Done** to add the capture, or **Cancel** (or press Escape) to discard it. Choosing Done with nothing marked captures the whole page.
+- **Record** starts recording at once. Use the page normally, for example to open a menu. Choose **Stop** to add the recording (it stops by itself after 60 seconds, and what was recorded is kept). **Cancel** or Escape discards it.
+
+The draft and its captures are kept when you close the drawer, hide the bar, sign in, go to another page or reload, in the same tab. To discard a draft, clear the note and remove its captures.
+
+While a request is on its way the bar says what is happening, and offers the one thing to do: sign in, or try again. A request sent while offline, or while Nooted doesn't answer, is saved on the device and sent by itself later. Until then you can still edit it.
 
 Each capture puts a token such as `[1]` at your cursor in the note, so you can say "make [1] bigger". You can also type tokens by hand, but a note that mentions a capture that doesn't exist can't be sent.
 
-Captures appear as rows with a thumbnail, "Screenshot" plus the selected elements' names (or "Whole page"), or "Recording" with its length and the page it ends on. Select a row to see the capture large: screenshots zoom in on what you selected (**Show whole page** toggles), and recordings can be played back. The **×** on a row removes the capture and its tokens. A report holds up to 10 captures. Errors are recorded only while a recording runs.
+Captures appear as rows with a thumbnail, "Screenshot" plus the names of what you marked (or "Whole page"), or "Recording" with its length. Select a row to see the capture large: screenshots zoom in on what you marked (**Show whole page** toggles), and recordings can be played back. The **×** on a row removes the capture and its tokens. A report holds up to 10 captures. Errors are recorded only while a recording runs.
 
 **Known limitation:** some apps react to `pointerdown` or `touchstart` before Nooted can intercept them, so pointing at one of their elements may still trigger it. Use **Record** for those, or point at a nearby element instead.
 
@@ -768,8 +774,8 @@ Content-Encoding: gzip
 
 - `clientReportId`: UUID generated by the client (used for retries)
 - `note`: 1 to 10,000 characters
-- `url`: the page URL when the report window opened, `http` or `https`
-- `capturedAt`: positive integer, Unix timestamp in milliseconds when the report window opened
+- `url`: the page URL when the report was started, `http` or `https`
+- `capturedAt`: positive integer, Unix timestamp in milliseconds when the report was started
 - `release`: optional string, up to 200 characters
 - `device`: `{ userAgent, viewport: { width, height, devicePixelRatio } }`
 - `captures`: 0 to 10 captures, each with:

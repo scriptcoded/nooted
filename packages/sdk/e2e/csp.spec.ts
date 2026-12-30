@@ -68,13 +68,13 @@ test.describe('COOP popup', () => {
     await debugNooted(page)
     await page.goto('/?coop=same-origin')
     await waitForRuntime(page)
-    await page.locator('#nooted-host').getByRole('button', { name: 'Request a change' }).click()
+    await page.locator('#nooted-host').locator('.title').click()
     const popupPromise = context.waitForEvent('page')
-    await page.locator('#nooted-host').getByRole('button', { name: 'Sign in to Nooted' }).click()
+    await page.locator('#nooted-host').getByRole('button', { name: 'Sign in', exact: true }).click()
     const popup = await popupPromise
     await expect(popup.locator('#msg')).toContainText('Cross-Origin-Opener-Policy', { timeout: 15_000 })
     await expect(popup.locator('#msg')).toContainText('same-origin-allow-popups')
     // No token reached the opener.
-    await expect(page.locator('#nooted-host').getByRole('button', { name: 'Sign in to Nooted' })).toBeVisible()
+    await expect(page.locator('#nooted-host').getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
   })
 })

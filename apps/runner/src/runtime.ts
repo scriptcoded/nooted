@@ -9,6 +9,7 @@ import type { CloneManager, RepoLock } from './clones.ts'
 import { chromiumPathOf, defaultPaths, legacyOriginOf, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
 import * as gitOps from './git.ts'
+import { createGoAccess, goKeyFile, readGoKey } from './go.ts'
 import { createLogger, createRedactor } from './log.ts'
 import type { Logger, Redactor } from './log.ts'
 import { loadGuidance, loadManifest } from './manifest.ts'
@@ -107,7 +108,9 @@ export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 
   const dirs = resolveDirs(config, opts.env)
   const spawner = createSpawner()
   // The tokens of EVERY origin's auth file, re-read on every redaction: tokens rotate and origins come and go.
-  const redactor: Redactor = createRedactor(authSecrets(dirs.authDir, [dirs.authFile]))
+  const tokens = authSecrets(dirs.authDir, [dirs.authFile])
+  const keyFile = goKeyFile(defaultPaths(opts.env).configDir)
+  const redactor: Redactor = createRedactor(() => [...tokens(), readGoKey(keyFile) ?? ''])
   const logger: Logger = createLogger(dirs.logDir, redactor, opts.echo ? { echo: opts.echo } : {})
   const agent: AbortableAgentDriver = createAgentDriver({ spawner, log: logger, ...(opts.claude ? { binary: opts.claude } : {}) })
   const lock = createRepoLock()
@@ -115,12 +118,12 @@ export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 
   const worktrees: WorktreeManager = createWorktreeManager({ spawner, clones })
   const slots: SlotAllocator = createSlotAllocator({ portBase: config.portBase, portCount: config.portCount })
   const preview: PreviewRunner = createPreviewRunner({ spawner, log: logger })
-  return { dirs, spawner, logger, agent, lock, clones, worktrees, slots, preview }
+  return { dirs, spawner, logger, agent, lock, clones, worktrees, slots, preview, goKeyFile: keyFile }
 }
 
 /** Builds every real dependency of the orchestrator from the config. No business logic. */
 export async function createRuntime(config: Config, opts: RuntimeOptions): Promise<Runtime> {
-  const { dirs, spawner, logger, agent, lock, clones, worktrees, slots, preview } = createBasics(config, opts)
+  const { dirs, spawner, logger, agent, lock, clones, worktrees, slots, preview, goKeyFile: keyFile } = createBasics(config, opts)
   const trusted = trustedOrigins(config)
   // An old single auth.json belongs to the old config's `url`: move it to that origin's file (when trusted).
   adoptLegacyAuth({
@@ -245,6 +248,8 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
   mkdirSync(dirs.stateDir, { recursive: true })
   const usage = createUsageReader({ spawner, cwd: dirs.stateDir, env: agentEnv(), log: logger, ...(opts.claude ? { binary: opts.claude } : {}) })
 
+  const go = createGoAccess({ keyFile, configDir: join(dirs.stateDir, 'claude-go'), log: logger, ...(opts.fetch ? { fetch: opts.fetch } : {}) })
+
   const inner = createOrchestrator({
     config,
     state,
@@ -266,6 +271,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     release,
     deployments: createDeploymentChecker({ nootedFor, spawner, lock, logger }),
     usage,
+    go,
     logger,
     heartbeatFile: join(dirs.stateDir, 'heartbeat'),
     ...(opts.dryRun ? { dryRun: true } : {}),

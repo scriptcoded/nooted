@@ -9,10 +9,10 @@
 
 ## 2. Runner
 
-- [ ] 2.1 Go module: key file, usage reader, cost from tokens; verify in `go.test.ts`
-- [ ] 2.2 Environment, arguments and cost of a Go turn; verify in `agent.test.ts`, including that no Claude credential and no Claude model reaches a Go turn
-- [ ] 2.3 Provider per step, fallback without a key, sessions per provider, Go holds, reporting; verify in `orchestrator.test.ts`
-- [ ] 2.4 `nooted-runner go-key`; verify in `cli.test.ts`
+- [x] 2.1 Go module: key file, usage reader, cost from tokens; verify in `go.test.ts`
+- [x] 2.2 Environment, arguments and cost of a Go turn; verify in `agent.test.ts`, including that no Claude credential and no Claude model reaches a Go turn
+- [x] 2.3 Provider per step, fallback without a key, sessions per provider, Go holds, reporting; verify in `orchestrator.test.ts`
+- [x] 2.4 `nooted-runner go-key`; verify in `cli.test.ts`
 
 ## 3. Console
 

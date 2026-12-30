@@ -302,3 +302,55 @@ describe('abortAll', () => {
     assert.equal(!r.ok && r.message, 'aborted')
   })
 })
+
+describe('a turn on OpenCode Go', () => {
+  const go = { key: 'oc_sk_test', configDir: '/state/claude-go' }
+  const models = { triageModel: 'deepseek-v4.1-flash', workModel: 'deepseek-v4.1-flash' }
+  const claude = {
+    PATH: process.env.PATH,
+    ANTHROPIC_API_KEY: 'sk-ant-api',
+    ANTHROPIC_AUTH_TOKEN: 'sk-ant-auth',
+    ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5',
+    CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat',
+    CLAUDE_CONFIG_DIR: '/home/me/.claude',
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    AWS_SECRET_ACCESS_KEY: 'aws',
+  }
+  // Whatever a repo's manifest sets, too.
+  const extra = { ANTHROPIC_BASE_URL: 'https://elsewhere.example', NOOTED_PORT: '4901' }
+
+  it('gets the Go key, address and settings folder, and no Claude sign-in', async () => {
+    const s = stub(OK)
+    const driver = createAgentDriver({ spawner, binary: s.binary, baseEnv: claude })
+    for (const phase of ['triage', 'implementing'] as const) {
+      await driver.runTurn(input({ phase, cwd: tmpdir(), models, go, env: extra, budgetUsd: 3 }))
+      const { env, argv } = rec(s.record)
+      assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'oc_sk_test')
+      assert.equal(env.ANTHROPIC_BASE_URL, 'https://opencode.ai/inference/go/anthropic')
+      assert.equal(env.CLAUDE_CONFIG_DIR, '/state/claude-go')
+      assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1')
+      assert.equal(env.NOOTED_PORT, '4901')
+      for (const k of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'AWS_SECRET_ACCESS_KEY']) assert.equal(env[k], undefined, k)
+      // Every model anything could ask for is the Go model.
+      for (const [k, v] of Object.entries(env)) if (/_MODEL$/.test(k)) assert.equal(v, 'deepseek-v4.1-flash', k)
+      assert.equal(val(argv, '--model'), 'deepseek-v4.1-flash')
+      assert.ok(!argv.includes('--max-budget-usd'))
+      const settings = JSON.parse(val(argv, '--settings')) as { env: Record<string, string> }
+      assert.deepEqual([settings.env.ANTHROPIC_BASE_URL, settings.env.ANTHROPIC_API_KEY, settings.env.CLAUDE_CODE_OAUTH_TOKEN], ['https://opencode.ai/inference/go/anthropic', '', ''])
+      // The arguments are visible in the process list.
+      assert.ok(!argv.join(' ').includes('oc_sk_test'))
+      assert.equal(val(argv, '--disallowedTools'), toolPolicy(phase).disallowed.join(','))
+    }
+  })
+
+  it('counts the cost from the tokens, not from what Claude Code says, and keeps no usage figures', async () => {
+    const result = { type: 'result', subtype: 'success', is_error: false, result: 'hi', session_id: SID, total_cost_usd: 12, modelUsage: { 'deepseek-v4.1-flash': { inputTokens: 1_000_000, outputTokens: 1_000_000 } } }
+    const figures = { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.5, resetsAt: 1_900_000_000 } }
+    const s = stub(`console.log(${JSON.stringify(JSON.stringify(figures))}); console.log(${JSON.stringify(JSON.stringify(result))})`)
+    const driver = createAgentDriver({ spawner, binary: s.binary, now: () => Date.UTC(2026, 11, 30, 12) })
+    const turn = await driver.runTurn(input({ cwd: tmpdir(), models, go }))
+    assert.equal(turn.costUsd.toFixed(2), '0.75')
+    assert.equal(turn.usage, undefined)
+  })
+})

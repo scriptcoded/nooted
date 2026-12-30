@@ -31,8 +31,8 @@
 
 ## 5. Web
 
-- [ ] 5.1 "Waiting" group, held status box, Run anyway for admins and Approve after round 1; verify in `request-page.spec.ts` as admin and member, with the seeds it needs
-- [ ] 5.2 Agent page with bars, settings, unknown and old figures, and the links between it and the existing settings (for admins only), and what a member sees at its address; verify in a new browser test with keyboard use and touch at 390 px, and look at light and dark pictures from `SHOTS=<dir>`
+- [x] 5.1 "Waiting" group, held status box, Run anyway for admins and Approve after round 1; verify in `request-page.spec.ts` as admin and member, with the seeds it needs
+- [x] 5.2 Agent page with bars, settings, unknown and old figures, and the links between it and the existing settings (for admins only), and what a member sees at its address; verify in a new browser test with keyboard use and touch at 390 px, and look at light and dark pictures from `SHOTS=<dir>`
 
 ## 6. Together
 

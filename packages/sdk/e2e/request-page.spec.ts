@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { NOOTED_URL, STORAGE_STATE } from './env.ts'
+import { signInMember } from './member.ts'
 import { addSaid, discussion, MIN, PILE, round1, round2, seedRequest, started, withDb, type Said, type Seed } from './request-seeds.ts'
 
 // The request page in every situation. SHOTS=<dir> also saves a picture of each.
@@ -445,4 +446,69 @@ test('the old screens keep their look: Material UI’s styles are there and the 
   await expect(page.getByTestId('feedback-row').first()).toBeVisible()
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('Roboto')
   await page.close()
+})
+
+const heldRound: Seed = {
+  note: PILE,
+  status: 'in_progress',
+  history: [started],
+  said: [...discussion, ...round1, { ...round2[0]!, ago: 4 * MIN }],
+  activity: { state: 'held', reason: 'weekly', until: 26 * 60 * MIN },
+  preview: 'ready',
+}
+
+test('a held round says when and why, waits in its own group, and an admin can run it anyway', async () => {
+  const id = seed(heldRound)
+  const page = await open(id, 'held')
+  await expect(title(page)).toHaveText(/^Waiting until (tomorrow|\w+day), around \d\d:00$/)
+  const box = page.getByTestId('status-box')
+  await expect(box).toContainText('Round 2 starts by itself then. The agent has a weekly limit, and a lot of it is already used, so new work is being spread out. You can still comment.')
+  await expect(box).not.toContainText(/%|pace/)
+  await expect(page.getByTestId('comment-input')).toBeVisible()
+  await expect(page.getByTestId('open-preview')).toBeVisible()
+  await expect(page.getByTestId('approve-button')).toBeEnabled()
+  await expect(page.getByRole('complementary', { name: 'Request list' }).getByRole('region', { name: 'Waiting' }).locator('[aria-current=page]')).toBeVisible()
+
+  // Three buttons don't fit beside each other on a narrow phone.
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    const box = (await page.getByTestId('status-box').boundingBox())!
+    for (const button of ['run-anyway', 'approve-button', 'open-preview']) {
+      const at = (await page.getByTestId(button).boundingBox())!
+      expect(at.x).toBeGreaterThanOrEqual(box.x)
+      expect(at.x + at.width).toBeLessThanOrEqual(box.x + box.width)
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
+
+  await page.getByTestId('run-anyway').click()
+  await expect(title(page)).toHaveText('Starting now')
+  await expect(page.getByTestId('run-anyway')).toBeDisabled()
+  await shoot(page, 'held-run-anyway')
+  await page.close()
+})
+
+test('a held reply still offers Start work, and nothing to approve', async () => {
+  const id = seed({ note: PILE, said: [{ by: 'Josef', text: 'And on a tablet?', ago: MIN }], activity: { state: 'held', reason: 'five_hour', until: 90 * MIN } })
+  const page = await open(id, 'held-reply')
+  await expect(title(page)).toHaveText(/^Waiting until (tomorrow, )?around \d\d:\d\d$/)
+  await expect(page.getByTestId('status-box')).toContainText('The agent replies by itself then. The agent has a limit that resets every few hours')
+  await expect(page.getByTestId('start-work-button')).toBeVisible()
+  await expect(page.getByTestId('approve-button')).toHaveCount(0)
+  await page.close()
+})
+
+test('a member gets no Run anyway, is refused by the server, and can approve the round before', async ({ browser }) => {
+  const member = await signInMember(browser, projectId)
+  const id = seed(heldRound)
+  const page = await member.newPage()
+  await page.goto(url(id))
+  await expect(title(page)).toHaveText(/^Waiting until/)
+  await shoot(page, 'held-member')
+  await expect(page.getByTestId('run-anyway')).toHaveCount(0)
+  expect((await member.request.post(`${NOOTED_URL}/api/projects/${projectId}/feedback/${id}/run-anyway`)).status()).toBe(403)
+  await page.getByTestId('approve-button').click()
+  await expect(page.getByTestId('status-select')).toContainText('Approved')
+  await expect(title(page)).toHaveText('Approved')
+  await member.close()
 })

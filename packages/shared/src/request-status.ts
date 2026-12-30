@@ -63,6 +63,8 @@ export interface RequestStatusView {
   /** The one filled button. */
   main: RequestAction | null
   approve: 'offered' | 'blocked' | 'regardless' | null
+  /** For a held request: whether "Run anyway" can still be pressed. Only admins are shown it. */
+  runAnyway: 'offered' | 'pressed' | null
   /** The list the request belongs to; null for dismissed requests, which are only found by searching. */
   group: RequestGroup | null
 }
@@ -125,7 +127,7 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
   const nth = round ? `round ${round}` : 'the change'
   const next = round ? `round ${round + 1} starts` : 'the agent continues'
   const isNew = status === 'new'
-  const base = { hint: '', placeholder: 'Add a comment', main: null, approve: null } as const
+  const base = { hint: '', placeholder: 'Add a comment', main: null, approve: null, runAnyway: null } as const
 
   if (status === 'dismissed') {
     return { ...base, kind: 'dismissed', icon: null, title: 'Dismissed', text: 'Nobody is working on this.', group: null }
@@ -181,6 +183,7 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
       placeholder: 'Add something for the agent',
       main: isNew ? 'start' : input.previewUrl && input.previewStatus !== 'connecting' ? 'open_preview' : null,
       approve: approve ? 'offered' : null,
+      runAnyway: activity.runAnyway ? 'pressed' : 'offered',
       group: 'waiting',
     }
   }

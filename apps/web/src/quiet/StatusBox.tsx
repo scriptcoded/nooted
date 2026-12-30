@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import type { RequestKind, RequestStatusView } from '@nooted/shared/request-status'
 import { api } from '../api.ts'
-import { toApiError } from '../queries.ts'
+import { meQuery, toApiError } from '../queries.ts'
 import { useRequestActions } from './actions.ts'
 import { Button, cx, ErrorLine, Icon, SplitButton, StatusSign } from './ui.tsx'
 
@@ -59,6 +59,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
     setPicked(null)
   })
   const preview = useOpenPreview(projectId, itemId)
+  const isAdmin = useQuery(meQuery).data?.isAdmin === true
 
   // One line, growing with the text up to the height set in the class (8 lines).
   useEffect(() => {
@@ -179,7 +180,12 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
               Comment
             </Button>
           )}
-          <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:[&>button]:flex-1">
+          <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:flex-wrap max-[760px]:[&>button]:flex-1">
+            {isAdmin && view.runAnyway && (
+              <Button variant="outline" disabled={busy || view.runAnyway === 'pressed'} onClick={() => run({ do: 'run_anyway' })} className="disabled:opacity-60" data-testid="run-anyway">
+                Run anyway
+              </Button>
+            )}
             {view.approve === 'blocked' && (
               <Button blocked aria-describedby="status-hint" data-testid="approve-button">
                 Approve

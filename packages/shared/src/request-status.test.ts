@@ -154,7 +154,8 @@ describe('a held request', () => {
   it('past its time, run anyway, and a silent runner', () => {
     assert.equal(held(now - 1).title, 'Waiting, starting soon')
     const run = held(at(12, 31, 10), {}, { runAnyway: true })
-    assert.deepEqual([run.title, run.text], ['Starting now', 'Round 2 starts now.'])
+    assert.deepEqual([run.title, run.text, run.runAnyway], ['Starting now', 'Round 2 starts now.', 'pressed'])
+    assert.equal(held(at(12, 31, 10)).runAnyway, 'offered')
     const silent = held(at(12, 31, 10), {}, { stale: true })
     assert.equal(silent.title, 'Runner not responding')
     assert.doesNotMatch(silent.title + silent.text, /until/)

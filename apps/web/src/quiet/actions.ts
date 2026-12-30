@@ -10,6 +10,8 @@ export type Action =
   /** `answer` is sent as a comment first, so the agent has it when it begins. */
   | { do: 'start'; answer: string }
   | { do: 'approve' }
+  /** Admins: start the held step despite the usage limits. */
+  | { do: 'run_anyway' }
   | { do: 'status'; status: AgentStatus }
 
 export function useRequestActions(projectId: string, itemId: string, onCommentSent: () => void) {
@@ -42,6 +44,11 @@ export function useRequestActions(projectId: string, itemId: string, onCommentSe
           } catch (err) {
             throw action.answer ? new Error(`Your answer was sent, but the work didn’t start (${(err as Error).message}). Press Start work again.`) : err
           }
+        case 'run_anyway': {
+          const res = await item['run-anyway'].$post({ param })
+          if (!res.ok) throw await toApiError(res)
+          return
+        }
         case 'approve': {
           const res = await item.approve.$post({ param })
           if (!res.ok) throw await toApiError(res)

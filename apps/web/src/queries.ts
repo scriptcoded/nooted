@@ -90,6 +90,20 @@ export const feedbackItemQuery = (projectId: string, itemId: string) =>
     refetchIntervalInBackground: false,
   })
 
+/** A project's usage limits and the plan's usage, for admins. */
+export const agentQuery = (projectId: string) =>
+  queryOptions({
+    queryKey: ['agent', projectId],
+    queryFn: async () => {
+      const res = await api.projects[':id'].agent.$get({ param: { id: projectId } })
+      if (!res.ok) throw await toApiError(res)
+      return res.json()
+    },
+    retry: false,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  })
+
 export const oauthRequestQuery = (id: string) =>
   queryOptions({
     queryKey: ['oauth-request', id],

@@ -10,7 +10,7 @@ import { shortAge } from './time.ts'
 import { AlertSign, cx, ErrorLine, Icon, menuItem, menuPopup } from './ui.tsx'
 import { useNow } from './useNow.ts'
 
-const ORDER: RequestGroup[] = ['needs_you', 'agent', 'in_progress', 'dev_only', 'production', 'done']
+const ORDER: RequestGroup[] = ['needs_you', 'waiting', 'agent', 'in_progress', 'dev_only', 'production', 'done']
 /** Finished groups only grow, so they start short. */
 const SHORT = 6
 const isFinished = (g: RequestGroup) => g === 'done' || g === 'production'
@@ -38,7 +38,7 @@ function useRows(projectId: string) {
 }
 
 /** The request list: a column on wide screens, behind a button on narrow ones. */
-export function Sidebar({ projectId, itemId }: { projectId: string; itemId: string }) {
+export function Sidebar({ projectId, itemId }: { projectId: string; itemId?: string }) {
   const list = useRows(projectId)
   const project = useQuery(projectQuery(projectId))
   const [open, setOpen] = useState(false)
@@ -86,7 +86,7 @@ function SidebarContent({
 }: {
   projectId: string
   projectName: string | undefined
-  itemId: string
+  itemId: string | undefined
   list: ReturnType<typeof useRows>
   onNavigate: () => void
 }) {

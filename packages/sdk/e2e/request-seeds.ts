@@ -10,7 +10,8 @@ export interface Seed {
   status?: string
   said?: Said[]
   history?: { from: string; to: string; by: string; kind?: 'user' | 'agent'; ago: number; noPreview?: boolean }[]
-  activity?: { state: string; detail?: string; ago?: number; seenAgo?: number }
+  /** `until` is how long from now a held step is expected to start. */
+  activity?: { state: string; detail?: string; ago?: number; seenAgo?: number; reason?: 'five_hour' | 'weekly'; until?: number }
   preview?: 'ready' | 'connecting' | 'unreachable'
   ago?: number
 }
@@ -27,13 +28,15 @@ export function withDb<T>(fn: (db: DatabaseSync) => T): T {
 
 function setActivity(db: DatabaseSync, id: string, a: NonNullable<Seed['activity']>): void {
   const now = Date.now()
-  db.prepare('INSERT OR REPLACE INTO agent_activity (item_id, state, detail, since, heartbeat_at) VALUES (?, ?, ?, ?, ?)').run(
+  db.prepare('INSERT OR REPLACE INTO agent_activity (item_id, state, detail, since, heartbeat_at, hold_reason, hold_until) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     id,
     a.state,
     a.detail ?? null,
     now - (a.ago ?? 0),
     // In the future, so that it doesn't become stale while the test looks at it.
     a.seenAgo === undefined ? now + 10 * MIN : now - a.seenAgo,
+    a.reason ?? null,
+    a.until === undefined ? null : now + a.until,
   )
 }
 

@@ -1,7 +1,7 @@
 import { createFileRoute, Outlet, useMatchRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, CircularProgress, Tab, Tabs, Typography } from '@mui/material'
-import { ApiError, projectQuery } from '../../../queries.ts'
+import { ApiError, meQuery, projectQuery } from '../../../queries.ts'
 
 export const Route = createFileRoute('/_authed/projects/$projectId')({
   component: ProjectLayout,
@@ -10,6 +10,7 @@ export const Route = createFileRoute('/_authed/projects/$projectId')({
 function ProjectLayout() {
   const { projectId } = Route.useParams()
   const project = useQuery(projectQuery(projectId))
+  const me = useQuery(meQuery)
   const navigate = useNavigate()
   const matchRoute = useMatchRoute()
   const onSettings = Boolean(matchRoute({ to: '/projects/$projectId/settings', params: { projectId } }))
@@ -33,13 +34,16 @@ function ProjectLayout() {
           void navigate(
             value === 'settings'
               ? { to: '/projects/$projectId/settings', params: { projectId } }
-              : { to: '/projects/$projectId', params: { projectId } },
+              : value === 'agent'
+                ? { to: '/projects/$projectId/agent', params: { projectId } }
+                : { to: '/projects/$projectId', params: { projectId } },
           )
         }
         sx={{ mb: 3 }}
       >
         <Tab label="Feedback" value="feedback" />
         <Tab label="Settings" value="settings" />
+        {me.data?.isAdmin && <Tab label="Agent" value="agent" />}
       </Tabs>
       <Outlet />
     </>

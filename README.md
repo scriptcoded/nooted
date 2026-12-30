@@ -67,6 +67,8 @@ Set in `apps/server/.env` for `pnpm dev`, or in `docker-compose.yml` for the con
 
 Project members review reports in the console (`/projects/<id>`). Captures are visible to project members only: the item and capture endpoints answer `404` to everyone else, and the console shows nothing of them.
 
+A project's settings are for instance admins: the public key, allowed origins, members, retention and models. A member gets no Settings tab or link, the settings address shows them the requests instead, and the server sends them only the project's id and name.
+
 - **Feedback list.** One row per report with its note, page, reporter, status and a Captures column with the number of captures (a dash for reports sent before captures existed). Note references such as `[1]` are drawn as small chips. The list never loads capture data.
 - **Item page.** Click a row. Next to the thread (below it on narrow screens) are the reporter, page, time, device and viewport, and release. The thread has the composer first, then the comments, newest first. The original request is a comment like the others, so it is the last card, labelled "Original request", with its note and `[n]` chips (click one to scroll to that capture and highlight it) and its captures; a "Jump to original request" link under the title takes you there when the thread is long.
 - **Open preview and leave feedback.** When the request has an https preview, this button opens it in a new tab with a 4-hour preview token, so you can point at things on the preview and the feedback is added to this request. While the preview is ready it is the only way offered in; if the preview is still connecting, not responding or unchecked, the request is finished, or the token could not be created, the page also shows the plain preview link (which carries no token) with a short reason. See [Feedback on a preview](#feedback-on-a-preview).
@@ -111,11 +113,11 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `get_feedback` | One change request as a Markdown digest, with images of up to 4 captures. |
 | `get_capture_frames` | One capture as images: a recording as up to 6 captioned stills in time order. `commentId` (optional) names the report comment the capture belongs to; the default is the original request. Take it from the digest. |
 | `set_feedback_status` | Sets the status to `new`, `in_progress`, `done` or `dismissed`. Needs write access. Cannot set `approved`. |
-| `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. |
+| `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. The structured result also has `agent`: whether agent work is paused, and the project's two models. |
 | `upload_attachment` | Uploads a base64 PNG, JPEG or WebP of at most 2 MB for an item and returns an attachment id. Needs `feedback.collaborate`. |
 | `add_comment` | Posts a plain-text comment (1 to 4000 characters) on an item's thread, with up to 4 attachment ids. Refer to them as `[img1]` to `[img4]`, in order. A question can carry 2 to 4 suggested `answers` (one line, at most 60 characters each), shown as buttons on the request page. Needs `feedback.collaborate`. |
 | `set_preview_url` | Sets the item's preview URL (an `https` URL of at most 2048 characters), or clears it with an empty string, with an optional `status` (`connecting`, `ready` or `unreachable`) that the console shows next to the link. Setting only a different status for the same URL leaves approval and the activity feed alone. Needs `feedback.collaborate`. |
-| `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, `held`, or `clear`. Optional `detail` is plain text of at most 120 characters. `held` (the next step waits for a usage limit) also needs `reason` (`five_hour` or `weekly`) and `until`, the expected start in epoch milliseconds. Does not change the request. Needs `feedback.collaborate`. |
+| `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, `held`, or `clear`. Optional `detail` is plain text of at most 120 characters. `held` (the next step waits) also needs `reason`: `five_hour` or `weekly` for a usage limit, with `until`, the expected start in epoch milliseconds, or `paused`, without `until`. Does not change the request. Needs `feedback.collaborate`. |
 | `sync_usage` | For the agent runner: stores how much of its Claude plan is used (optional `usage`) and returns the project's usage limits and the items an admin has let run anyway. Does not change any request. Needs `feedback.collaborate` and an instance admin. |
 | `record_merge` | For the agent runner: stores the full hash of the commit a released item became on the default branch. The same commit again changes nothing; another one starts over. Does not change the request. Needs `feedback.collaborate`. |
 | `set_deployment` | For the agent runner: says how the project releases (`release`) and, optionally, whether dev (`devLive`) and production (`productionLive`) run the merge; a value left out stays as it was. Refused without a recorded merge or when the item is not Done. Does not change the request. Needs `feedback.collaborate`. |
@@ -185,6 +187,23 @@ The runner reads the usage with `claude -p /usage`, which costs nothing, and fro
 
 Update the server before the runner: an older server refuses the runner's waiting state.
 
+### Pausing agent work
+
+An instance admin can press **Pause agent work** at the foot of the request page's sidebar, or in the top bar of the other pages. It is for the whole instance and stays until an admin presses **Resume agent work**, also over restarts. While paused the runner starts no agent step: no first reply, no answer to a comment and no round of work. A step already running finishes, and tests, merging after **Approve** and starting a preview go on. Everyone sees that work is paused and by whom. A held request can't be started with **Run anyway**, and comments made meanwhile are all handled by the one step that starts after the resume, within a poll interval (usage limits still apply then).
+
+### Models
+
+An admin chooses two models per project under **Project settings > Agent**, each Sonnet or Opus:
+
+- **Before work starts** (default Sonnet): the first reply and the discussion.
+- **From In progress** (default Opus): the work, review rounds included.
+
+A change applies from the agent's next step. These settings win over `model` in `.nooted/runner.yml` and in the global config, which is no longer used (the runner logs that once); it only counts against an older server that sends no models.
+
+During work the agent may hand bounded parts to subagents, which always run on Sonnet, under the same denied commands. Nothing runs on Haiku: the runner never passes it, and it directs Claude Code's own background calls and the `haiku` name to Sonnet, over your user and repository settings (set `ANTHROPIC_DEFAULT_SONNET_MODEL` for the runner if your Sonnet has another id). It also turns off Claude Code's background tasks and forked subagents in its sessions.
+
+Update the server and the runner together: an older runner ignores the pause and the models.
+
 ### Seeing what the agent is doing
 
 While the runner works on a request, the request page shows a banner under the header and the list shows a chip on each request. The banner has the state's label, the detail line and the time: for working states a spinner and the elapsed time (for example `2m 14s`), for the others how long the state has lasted (for example `for 3m`). The chip has the label, with a spinner for working states.
@@ -221,7 +240,7 @@ The examples below use `nooted-runner`. From a checkout, `node apps/runner/src/c
 
 ### Configuration
 
-The global config file is `~/.config/nooted-runner/config.json` (under `$XDG_CONFIG_HOME` if set). `--config <path>` reads another file. It holds what is global to this workstation: the repos to watch, the Nooted servers you trust, and the limits. A project's own settings (which Nooted project it is, its model, cost limit, extra protected paths) live in its repository, in `.nooted/runner.yml`; see [Repo settings](#repo-settings). Unknown keys, relative repo paths, paths without a `.git` and addresses that contain a password or token are rejected at startup, with a message naming the problem. The config must list at least one repo in `repos` or one entry in `projects`.
+The global config file is `~/.config/nooted-runner/config.json` (under `$XDG_CONFIG_HOME` if set). `--config <path>` reads another file. It holds what is global to this workstation: the repos to watch, the Nooted servers you trust, and the limits. A project's own settings (which Nooted project it is, its cost limit, extra protected paths) live in its repository, in `.nooted/runner.yml`; see [Repo settings](#repo-settings). Unknown keys, relative repo paths, paths without a `.git` and addresses that contain a password or token are rejected at startup, with a message naming the problem. The config must list at least one repo in `repos` or one entry in `projects`.
 
 ```json
 {
@@ -300,7 +319,7 @@ Configs written before repo settings existed still work unchanged. They have one
 | `projects[].id` | required | Nooted project id. |
 | `projects[].name` | unset | Label for `status`, and a name you can use in `login`, `init` and `adopt`. |
 | `projects[].repo` | required | Absolute path of the main checkout. Must contain `.git`. |
-| `projects[].model` | Claude Code's default | Model for the agent, passed as `--model`. |
+| `projects[].model` | unset | Not used: the [models](#models) are chosen in Nooted. Only a server that sends none makes the runner use it (never a Haiku one). |
 | `projects[].costLimitUsd` | `10` | Cumulative agent spend per request, summed over its turns. Clamped to `maxCostLimitUsd`. |
 | `projects[].protectedPaths` | `[]` | Extra paths that release refuses to ship, on top of the built-in list (see [Safety model](#safety-model)). `*` matches within one path segment, `**` across segments, and a trailing `/` means the whole directory. |
 | `projects[].remote` | `origin` | Remote the runner fetches from and pushes to. Must exist in the repo. |
@@ -319,7 +338,8 @@ url: https://nooted.example.com
 # Required. The Nooted project id for this repository.
 project: 0b7c1f0e-5d3a-4c1e-9a55-2f6f7d1c9e10
 
-# Optional. Model for this repository's agent, passed as --model. Default: Claude Code's default.
+# Optional. Not used: the models are chosen in Nooted (see Models). Only a server that sends none
+# makes the runner use it, and never a Haiku one.
 model: sonnet
 
 # Optional. Cumulative agent spend per request. Default 10. Clamped to maxCostLimitUsd.
@@ -597,7 +617,7 @@ The runner is built so that the one irreversible step, releasing, can only happe
 - **Trusted manifest.** `.nooted/preview.yml` and `NOOTED.md` come from the main checkout. They are protected paths, so a change to them cannot be released by the runner.
 - **Scrubbed environment.** The agent's process gets no SSH agent socket, no `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` or `NPM_TOKEN`, and no other variable whose name contains `TOKEN`, `SECRET`, `PASSWORD` or `API_KEY`. Claude's own authentication variables are kept for the agent; the commands of a repo's preview (`install`, `setup`, `start`, `test`, `teardown` and checks) do not get them. Git is told to use no credential helper, no askpass and no SSH command, so an indirect `git push` fails for lack of credentials.
 - **No privileged tools.** The agent is started with `--strict-mcp-config`, so only the runner's own endpoint is loaded. It has three tools (`read_request`, `comment` and `screenshot`), all scoped to its request and reached with a secret unique to its session. It never holds the Nooted OAuth token, and no tool can set status, approve, set the preview URL or release.
-- **Phase limits.** In triage and discussion, the built-in tools are `Read`, `Grep`, `Glob` and `Bash`. Edits are not available, and shell commands are limited to read-only git commands, `ls` and `cat`. In implementation, `Edit` and `Write` are added, along with `pnpm`, `npm`, `node` and `npx`, and `git add`.
+- **Phase limits.** In triage and discussion, the built-in tools are `Read`, `Grep`, `Glob` and `Bash`. Edits are not available, and shell commands are limited to read-only git commands, `ls` and `cat`. In implementation, `Edit`, `Write` and `Agent` (subagents, under the same denials) are added, along with `pnpm`, `npm`, `node` and `npx`, and `git add`.
 - **Denied everywhere.** `git push`, `git remote`, `git config`, `wt`, `gh`, `ssh`, `scp`, `curl`, `wget`, package publish commands, `WebFetch` and `WebSearch`.
 - **Reviewed commit.** After each agent turn, the runner commits the worktree and records the commit. Release requires that the branch tip is still that commit, or that commit with only clean merges of the default branch on it (checked against git's own merge of the same parents), and that the worktree is clean. So anything else changed after review blocks the release.
 - **Human approval.** Only a signed-in project member can press Approve in the console.

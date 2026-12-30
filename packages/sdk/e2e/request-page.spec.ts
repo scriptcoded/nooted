@@ -613,3 +613,27 @@ test('a released request shows where it is live, and follows along without a rel
   }
   await page.close()
 })
+
+test('a request of a project on OpenCode Go can be continued with Claude, by an admin only', async ({ browser }) => {
+  const id = seed({ ...heldRound, activity: { state: 'held', reason: 'go_weekly', until: 3 * 24 * 60 * MIN } })
+  const member = await signInMember(browser, projectId)
+  const theirs = await member.newPage()
+  await theirs.goto(url(id))
+  await expect(title(theirs)).toHaveText(/^Waiting until/)
+  await expect(theirs.getByTestId('continue-with-claude')).toHaveCount(0)
+  expect((await member.request.post(`${NOOTED_URL}/api/projects/${projectId}/feedback/${id}/continue-with-claude`)).status()).toBe(403)
+
+  const page = await open(id)
+  await expect(page.getByTestId('status-box')).toContainText('The agent has a weekly limit, and it is nearly used up.')
+  await shoot(page, 'go-continue-offered')
+  await page.getByTestId('continue-with-claude').click()
+  await expect(page.getByTestId('on-claude')).toHaveText('This request continues with Claude.')
+  await expect(page.getByTestId('continue-with-claude')).toHaveCount(0)
+  await expect(page.locator('main')).toContainText('Continue with Claude.')
+  expect(bodies(id)).toContain('Continue with Claude.')
+  await shoot(page, 'go-continued')
+  await theirs.reload()
+  await expect(theirs.getByTestId('on-claude')).toBeVisible()
+  await member.close()
+  await page.close()
+})

@@ -11,7 +11,7 @@ export interface Seed {
   said?: Said[]
   history?: { from: string; to: string; by: string; kind?: 'user' | 'agent'; ago: number; noPreview?: boolean }[]
   /** `until` is how long from now a held step is expected to start. */
-  activity?: { state: string; detail?: string; ago?: number; seenAgo?: number; reason?: 'five_hour' | 'weekly' | 'paused'; until?: number }
+  activity?: { state: string; detail?: string; ago?: number; seenAgo?: number; reason?: 'five_hour' | 'weekly' | 'go_five_hour' | 'go_weekly' | 'go_monthly' | 'paused'; until?: number }
   preview?: 'ready' | 'connecting' | 'unreachable'
   /** What the runner has reported about a released request. */
   deployment?: { release: 'github_release' | 'push_to_main'; devLive?: boolean; productionLive?: boolean }

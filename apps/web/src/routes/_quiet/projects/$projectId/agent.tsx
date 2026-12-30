@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AGENT_MODELS, type AgentModel, type AgentModels } from '@nooted/shared/agent-settings'
-import { currentUsage, evenPace, weeklyMark, type Usage, type UsageSettings } from '@nooted/shared/usage'
+import { AGENT_MODELS, AGENT_PROVIDERS, GO_MODELS, type AgentModel, type AgentModels, type AgentProvider, type GoModel, type GoModels } from '@nooted/shared/agent-settings'
+import { currentUsage, evenPace, GO_MARK, weeklyMark, type GoKeyState, type GoUsage, type Usage, type UsageSettings } from '@nooted/shared/usage'
 import { api } from '../../../../api.ts'
 import { agentQuery, meQuery, projectQuery, toApiError } from '../../../../queries.ts'
 import { Sidebar } from '../../../../quiet/Sidebar.tsx'
@@ -40,10 +40,7 @@ function AgentPage() {
         </header>
         {me.data &&
           (me.data.isAdmin ? (
-            <>
-              <Limits projectId={projectId} />
-              <Models projectId={projectId} />
-            </>
+            <Settings projectId={projectId} />
           ) : (
             <p data-testid="agent-admins-only">Only admins can see the agent’s usage and limits.</p>
           ))}
@@ -52,7 +49,128 @@ function AgentPage() {
   )
 }
 
-function Limits({ projectId }: { projectId: string }) {
+function Settings({ projectId }: { projectId: string }) {
+  const project = useQuery(projectQuery(projectId))
+  const agent = useQuery(agentQuery(projectId))
+  if (!project.data?.canManage) return null
+  const { provider, triageModel, workModel, goTriageModel, goWorkModel } = project.data
+  const onGo = provider === 'opencode_go'
+  return (
+    <>
+      <ProviderForm projectId={projectId} provider={provider} />
+      {onGo && <GoSection report={agent.data?.go} />}
+      {onGo && <ModelForm projectId={projectId} title="Models" fields={GO_FIELDS} options={GO_OPTIONS} models={{ goTriageModel, goWorkModel }} testId="save-go-models" />}
+      <Limits projectId={projectId} onGo={onGo} />
+      <ModelForm projectId={projectId} title={onGo ? 'Claude models' : 'Models'} fields={MODEL_FIELDS} options={CLAUDE_OPTIONS} models={{ triageModel, workModel }} testId="save-models" />
+    </>
+  )
+}
+
+const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', opencode_go: 'OpenCode Go' }
+
+function ProviderForm({ projectId, provider }: { projectId: string; provider: AgentProvider }) {
+  const [draft, setDraft] = useState<AgentProvider | null>(null)
+  const { save, saved, setSaved } = useSaveProject(projectId, () => setDraft(null))
+  const value = draft ?? provider
+  return (
+    <Section title="Provider">
+      <form
+        className="flex flex-col gap-5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (value !== provider && !save.isPending) save.mutate({ provider: value })
+        }}
+      >
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="provider" className="font-medium">
+            The agent works on
+          </label>
+          <select
+            id="provider"
+            data-testid="provider"
+            value={value}
+            onChange={(e) => {
+              setSaved(false)
+              setDraft(e.target.value as AgentProvider)
+            }}
+            aria-describedby="provider-help"
+            className={SELECT}
+          >
+            {AGENT_PROVIDERS.map((p) => (
+              <option key={p} value={p}>
+                {PROVIDER_NAMES[p]}
+              </option>
+            ))}
+          </select>
+          <p id="provider-help" className="text-second text-muted-foreground">
+            The same agent either way, on a different plan. OpenCode Go needs its key on the runner’s computer.
+          </p>
+        </div>
+        {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
+        <div className="flex items-center gap-3">
+          <Button type="submit" variant="main" blocked={value === provider || save.isPending} data-testid="save-provider">
+            Save
+          </Button>
+          <span role="status" className="text-second text-muted-foreground">
+            {saved ? 'Saved. It applies from the agent’s next step.' : ''}
+          </span>
+        </div>
+      </form>
+    </Section>
+  )
+}
+
+const GO_WINDOWS = [
+  { key: 'fiveHour', name: '5-hour limit', testId: 'go-usage-five-hour' },
+  { key: 'weekly', name: 'Weekly limit', testId: 'go-usage-weekly' },
+  { key: 'monthly', name: 'Monthly limit', testId: 'go-usage-monthly' },
+] as const
+
+/** What the runner last said about OpenCode Go: its key, and how much of the plan is used. */
+function GoSection({ report }: { report: { key: GoKeyState; usage: GoUsage | null } | null | undefined }) {
+  const now = useNow(30_000)
+  if (report === undefined) return null
+  const usage = report?.usage
+  return (
+    <Section title="OpenCode Go usage">
+      {report?.key === 'missing' ? (
+        <div data-testid="go-key-missing">
+          <p className="font-medium">The runner has no OpenCode Go key, so it uses Claude</p>
+          <p className="text-muted-foreground">
+            Enter the key on the runner’s computer with <code>nooted-runner go-key</code>. It is never stored in nooted.
+          </p>
+        </div>
+      ) : report?.key === 'rejected' ? (
+        <div data-testid="go-key-rejected">
+          <p className="font-medium">OpenCode doesn’t take the runner’s key</p>
+          <p className="text-muted-foreground">
+            The agent’s steps fail until it is entered again with <code>nooted-runner go-key</code>.
+          </p>
+        </div>
+      ) : !usage ? (
+        <div data-testid="go-usage-unknown">
+          <p className="font-medium">Usage unknown</p>
+          <p className="text-muted-foreground">No runner has said how much of the plan is used, so nothing waits for it.</p>
+        </div>
+      ) : (
+        <>
+          {now - usage.readAt > OLD_MS && <p className="text-muted-foreground">These figures were read {when(usage.readAt, now)}. The runner hasn’t sent newer ones.</p>}
+          {GO_WINDOWS.map((w) => {
+            const open = usage[w.key] && usage[w.key]!.resetsAt > now ? usage[w.key]! : null
+            return (
+              <Meter key={w.key} name={w.name} testId={w.testId} used={open?.percent ?? 0} mark={GO_MARK}>
+                <Key sample={<Line />}>Waits at {GO_MARK}%</Key>
+                <span>{open ? `Resets ${resetTime(open.resetsAt, now)}` : 'No window is open'}</span>
+              </Meter>
+            )
+          })}
+        </>
+      )}
+    </Section>
+  )
+}
+
+function Limits({ projectId, onGo }: { projectId: string; onGo: boolean }) {
   const agent = useQuery(agentQuery(projectId))
   const now = useNow(30_000)
   if (agent.isPending) return <p role="status" className="text-muted-foreground">Loading…</p>
@@ -61,8 +179,9 @@ function Limits({ projectId }: { projectId: string }) {
   return (
     <>
       {agent.isError && <p role="status" className="text-second text-muted-foreground">nooted isn’t answering, so this may be out of date.</p>}
-      <UsageSection usage={usage} settings={settings} now={now} />
-      <SettingsForm projectId={projectId} settings={settings} />
+      <UsageSection title={onGo ? 'Claude usage' : 'Usage'} usage={usage} settings={settings} now={now} />
+      {onGo && <p className="text-second text-muted-foreground">Claude is used for requests continued with Claude, and while the runner has no OpenCode Go key.</p>}
+      <SettingsForm title={onGo ? 'Claude limits' : 'Limits'} projectId={projectId} settings={settings} />
     </>
   )
 }
@@ -75,10 +194,10 @@ function resetTime(ms: number, now: number): string {
   return `${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}, ${time}`
 }
 
-function UsageSection({ usage, settings, now }: { usage: Usage | null; settings: UsageSettings; now: number }) {
+function UsageSection({ title, usage, settings, now }: { title: string; usage: Usage | null; settings: UsageSettings; now: number }) {
   if (!usage) {
     return (
-      <Section title="Usage">
+      <Section title={title}>
         <div data-testid="usage-unknown">
           <p className="font-medium">Usage unknown</p>
           <p className="text-muted-foreground">No runner has said how much of the plan is used, so nothing waits for it.</p>
@@ -90,7 +209,7 @@ function UsageSection({ usage, settings, now }: { usage: Usage | null; settings:
   const pace = weekly ? evenPace(now, weekly.resetsAt) : 0
   const mark = weekly ? weeklyMark(now, weekly.resetsAt, settings.aheadOfPace) : 0
   return (
-    <Section title="Usage">
+    <Section title={title}>
       {now - usage.readAt > OLD_MS && (
         <p data-testid="usage-old" className="text-muted-foreground">
           These figures were read {when(usage.readAt, now)}. The runner hasn’t sent newer ones.
@@ -165,7 +284,7 @@ const FIELDS = [
   { key: 'aheadOfPace', label: 'Ahead of pace by at most', unit: '%', min: 0, max: 100, help: 'How far weekly usage may be ahead of the share of the week that has passed. Never above 95% in total.' },
 ] as const
 
-function SettingsForm({ projectId, settings }: { projectId: string; settings: UsageSettings }) {
+function SettingsForm({ title, projectId, settings }: { title: string; projectId: string; settings: UsageSettings }) {
   const queryClient = useQueryClient()
   // Only what was typed; the rest follows the server.
   const [draft, setDraft] = useState<Partial<Record<keyof UsageSettings, string>>>({})
@@ -190,7 +309,7 @@ function SettingsForm({ projectId, settings }: { projectId: string; settings: Us
   const nothing = Object.keys(changed).length === 0
 
   return (
-    <Section title="Limits">
+    <Section title={title}>
       <form
         noValidate
         className="flex flex-col gap-5"
@@ -251,36 +370,62 @@ const MODEL_FIELDS = [
   { key: 'workModel', label: 'From In progress', help: 'Makes the change. What it hands to subagents runs on Sonnet.' },
 ] as const
 
+const GO_FIELDS = [
+  { key: 'goTriageModel', label: 'Before work starts', help: 'Reads the request, asks and plans.' },
+  { key: 'goWorkModel', label: 'From In progress', help: 'Makes the change, subagents included.' },
+] as const
+
 const MODEL_NAMES: Record<AgentModel, string> = { sonnet: 'Sonnet', opus: 'Opus' }
+const CLAUDE_OPTIONS = AGENT_MODELS.map((id) => ({ id, name: MODEL_NAMES[id] }))
+const GO_OPTIONS = GO_MODELS.map(({ id, name }) => ({ id, name }))
 
-function Models({ projectId }: { projectId: string }) {
-  const project = useQuery(projectQuery(projectId))
-  if (!project.data?.canManage) return null
-  const { triageModel, workModel } = project.data
-  return <ModelForm projectId={projectId} models={{ triageModel, workModel }} />
-}
+const SELECT = 'min-h-control w-60 max-w-full rounded-option border border-solid border-muted-foreground bg-card px-3!'
 
-function ModelForm({ projectId, models }: { projectId: string; models: AgentModels }) {
+type ProjectPatch = Partial<AgentModels & GoModels & { provider: AgentProvider }>
+
+/** Saves part of a project and reads it again. */
+function useSaveProject(projectId: string, onSaved: () => void) {
   const queryClient = useQueryClient()
-  // Only what was chosen; the rest follows the server.
-  const [draft, setDraft] = useState<Partial<AgentModels>>({})
   const [saved, setSaved] = useState(false)
   const save = useMutation({
-    mutationFn: async (json: Partial<AgentModels>) => {
+    mutationFn: async (json: ProjectPatch) => {
       const res = await api.projects[':id'].$patch({ param: { id: projectId }, json })
       if (!res.ok) throw await toApiError(res)
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
-      setDraft({})
+      onSaved()
       setSaved(true)
     },
   })
-  const changed = Object.fromEntries(MODEL_FIELDS.flatMap((f) => (draft[f.key] && draft[f.key] !== models[f.key] ? [[f.key, draft[f.key]]] : [])))
+  return { save, saved, setSaved }
+}
+
+type ModelKey = keyof AgentModels | keyof GoModels
+
+function ModelForm({
+  projectId,
+  title,
+  fields,
+  options,
+  models,
+  testId,
+}: {
+  projectId: string
+  title: string
+  fields: readonly { key: ModelKey; label: string; help: string }[]
+  options: { id: AgentModel | GoModel; name: string }[]
+  models: ProjectPatch
+  testId: string
+}) {
+  // Only what was chosen; the rest follows the server.
+  const [draft, setDraft] = useState<ProjectPatch>({})
+  const { save, saved, setSaved } = useSaveProject(projectId, () => setDraft({}))
+  const changed = Object.fromEntries(fields.flatMap((f) => (draft[f.key] && draft[f.key] !== models[f.key] ? [[f.key, draft[f.key]]] : [])))
   const nothing = Object.keys(changed).length === 0
 
   return (
-    <Section title="Models">
+    <Section title={title}>
       <form
         className="flex flex-col gap-5"
         onSubmit={(e) => {
@@ -288,7 +433,7 @@ function ModelForm({ projectId, models }: { projectId: string; models: AgentMode
           if (!nothing && !save.isPending) save.mutate(changed)
         }}
       >
-        {MODEL_FIELDS.map((f) => (
+        {fields.map((f) => (
           <div key={f.key} className="flex flex-col gap-1.5">
             <label htmlFor={f.key} className="font-medium">
               {f.label}
@@ -299,14 +444,14 @@ function ModelForm({ projectId, models }: { projectId: string; models: AgentMode
               value={draft[f.key] ?? models[f.key]}
               onChange={(e) => {
                 setSaved(false)
-                setDraft({ ...draft, [f.key]: e.target.value as AgentModel })
+                setDraft({ ...draft, [f.key]: e.target.value })
               }}
               aria-describedby={`${f.key}-help`}
-              className="min-h-control w-40 rounded-option border border-solid border-muted-foreground bg-card px-3!"
+              className={SELECT}
             >
-              {AGENT_MODELS.map((m) => (
-                <option key={m} value={m}>
-                  {MODEL_NAMES[m]}
+              {options.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
                 </option>
               ))}
             </select>
@@ -317,7 +462,7 @@ function ModelForm({ projectId, models }: { projectId: string; models: AgentMode
         ))}
         {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
         <div className="flex items-center gap-3">
-          <Button type="submit" variant="main" blocked={nothing || save.isPending} data-testid="save-models">
+          <Button type="submit" variant="main" blocked={nothing || save.isPending} data-testid={testId}>
             Save
           </Button>
           <span role="status" className="text-second text-muted-foreground">

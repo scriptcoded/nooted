@@ -7,6 +7,7 @@ import { summarizeUserAgent } from '@nooted/shared/ua'
 import { ApiError, feedbackItemQuery } from '../../../../../queries.ts'
 import { absoluteTime, isHttpUrl, pageLabel } from '../../../../../format.ts'
 import { Sidebar } from '../../../../../quiet/Sidebar.tsx'
+import { ContinueWithClaude } from '../../../../../quiet/ContinueWithClaude.tsx'
 import { StatusBox } from '../../../../../quiet/StatusBox.tsx'
 import { StatusMenu } from '../../../../../quiet/StatusMenu.tsx'
 import { Thread } from '../../../../../quiet/Thread.tsx'
@@ -83,6 +84,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
         answers={last?.authorKind === 'agent' && last.answers ? { commentId: last.id, list: last.answers } : null}
         canOpenPreview={openable}
       />
+      <ContinueWithClaude projectId={projectId} itemId={itemId} claude={data.claude} />
       <Thread projectId={projectId} itemId={itemId} thread={thread} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />
     </>
   )

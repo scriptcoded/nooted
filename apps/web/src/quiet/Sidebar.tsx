@@ -30,7 +30,7 @@ function useRows(projectId: string) {
   const rows = useMemo<Row[] | undefined>(
     () =>
       items.data?.items
-        .map((i) => ({ id: i.id, title: requestTitle(i.note), note: i.note, updatedAt: i.updatedAt, view: requestStatus({ status: i.status, activity: i.activity, now }) }))
+        .map((i) => ({ id: i.id, title: requestTitle(i.note), note: i.note, updatedAt: i.updatedAt, view: requestStatus({ status: i.status, activity: i.activity, deployment: i.deployment ?? undefined, now }) }))
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [items.data, now],
   )

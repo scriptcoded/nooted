@@ -87,6 +87,23 @@ describe('requestStatus', () => {
     assert.deepEqual([dep('push_to_main', true, true).title, dep('github_release', true, true).group], ['Live in production', 'production'])
   })
 
+  it('done: words and groups every release model and value', () => {
+    const rows = [
+      ['github_release', false, false, 'Merged', 'done'],
+      ['github_release', true, false, 'Merged and live on dev', 'dev_only'],
+      ['github_release', false, true, 'Live in production', 'production'],
+      ['github_release', true, true, 'Live in production', 'production'],
+      ['push_to_main', false, false, 'Merged, releasing to production', 'done'],
+      ['push_to_main', true, false, 'Merged, releasing to production', 'done'],
+      ['push_to_main', false, true, 'Live in production', 'production'],
+      ['push_to_main', true, true, 'Live in production', 'production'],
+    ] as const
+    for (const [release, devLive, productionLive, title, group] of rows) {
+      const v = view({ status: 'done', merged: true, deployment: { release, devLive, productionLive } })
+      assert.deepEqual([v.title, v.group], [title, group], `${release} ${devLive} ${productionLive}`)
+    }
+  })
+
   it('uses yellow only for a turn and the alert only when something is wrong', () => {
     for (const status of ['new', 'in_progress', 'approved', 'done', 'dismissed']) {
       for (const activity of [null, ...ACTIVITY_STATES.map((s) => act(s))]) {

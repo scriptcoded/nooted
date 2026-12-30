@@ -16,8 +16,8 @@
 
 ## 3. Console and docs
 
-- [ ] 3.1 Pass `deployment` to `requestStatus` in the sidebar and request page. Verify: `request-status` tests for the combinations of release model and values; Playwright seeds a dev-only and a production request and finds both groups and titles, and a change shows without reload.
-- [ ] 3.2 README: the `deploy` settings, what an app must serve, the three tools, the update order, where check errors are logged. Verify: the example parses with the settings schema.
+- [x] 3.1 Pass `deployment` to `requestStatus` in the sidebar and request page. Verify: `request-status` tests for the combinations of release model and values; Playwright seeds a dev-only and a production request and finds both groups and titles, and a change shows without reload.
+- [x] 3.2 README: the `deploy` settings, what an app must serve, the three tools, the update order, where check errors are logged. Verify: the example parses with the settings schema.
 
 ## 4. Check
 

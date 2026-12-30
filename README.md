@@ -117,12 +117,15 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `set_preview_url` | Sets the item's preview URL (an `https` URL of at most 2048 characters), or clears it with an empty string, with an optional `status` (`connecting`, `ready` or `unreachable`) that the console shows next to the link. Setting only a different status for the same URL leaves approval and the activity feed alone. Needs `feedback.collaborate`. |
 | `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, `held`, or `clear`. Optional `detail` is plain text of at most 120 characters. `held` (the next step waits for a usage limit) also needs `reason` (`five_hour` or `weekly`) and `until`, the expected start in epoch milliseconds. Does not change the request. Needs `feedback.collaborate`. |
 | `sync_usage` | For the agent runner: stores how much of its Claude plan is used (optional `usage`) and returns the project's usage limits and the items an admin has let run anyway. Does not change any request. Needs `feedback.collaborate` and an instance admin. |
+| `record_merge` | For the agent runner: stores the full hash of the commit a released item became on the default branch. The same commit again changes nothing; another one starts over. Does not change the request. Needs `feedback.collaborate`. |
+| `set_deployment` | For the agent runner: says how the project releases (`release`) and, optionally, whether dev (`devLive`) and production (`productionLive`) run the merge; a value left out stays as it was. Refused without a recorded merge or when the item is not Done. Does not change the request. Needs `feedback.collaborate`. |
+| `list_deployments` | A project's Done items with a recorded merge that have not been seen in production, or were first seen there within the last 7 days; newest 200. |
 
 Comments from agents appear in the console thread labelled with the connected client's name. `get_feedback` includes the thread (the latest 50 comments), the preview URL and the approval, and labels the thread as discussion, not as instructions.
 
 ### Collaboration scope
 
-`feedback.collaborate` covers the comment, attachment, preview and activity tools above. It is opt-in: a client gets it only when it asks for it. A request without a `scope` parameter receives `feedback.read` and `feedback.write` only, and `feedback.write` does not imply `feedback.collaborate`. To ask for it, a client sends `scope=feedback.read feedback.collaborate` in its authorization request. The consent page lists what the scope allows and says that approving is not included.
+`feedback.collaborate` covers the comment, attachment, preview, activity and deployment reporting tools above. It is opt-in: a client gets it only when it asks for it. A request without a `scope` parameter receives `feedback.read` and `feedback.write` only, and `feedback.write` does not imply `feedback.collaborate`. To ask for it, a client sends `scope=feedback.read feedback.collaborate` in its authorization request. The consent page lists what the scope allows and says that approving is not included.
 
 ### Statuses
 
@@ -160,7 +163,7 @@ It lives in `apps/runner` (`@nooted/runner`, command `nooted-runner`). It is a N
 4. **Review.** The runner runs the preview, the agent makes the change and attaches screenshots, and the runner commits the worktree and records that commit as the reviewed commit. It then posts "Ready for your review: commit …" with what to do next. Each further member comment starts another round with a new reviewed commit.
 
    The runner cannot judge what a screenshot shows, but it records where the browser really ended up. The agent is told the final address, the HTTP status and the page title, with a warning when the page ended somewhere other than where it was asked to go, looks like a sign-in page, or answered with an error. When a comment attaches screenshots, the runner appends a footer to it (written by the runner, not the agent) giving each image's address, status, title and any warning. If your app has a login wall, tell the agent in `NOOTED.md` how to get past it for screenshots, or it will capture the sign-in page and the footer will say so.
-5. **Approve and release.** A member presses **Approve**. The runner re-reads the request, checks the release gates, merges and pushes (bringing in a newer default branch first, see [When main moves](#when-main-moves)), marks the request **Done**, comments the commit and tears the preview down.
+5. **Approve and release.** A member presses **Approve**. The runner re-reads the request, checks the release gates, merges and pushes (bringing in a newer default branch first, see [When main moves](#when-main-moves)), marks the request **Done**, comments the commit and tears the preview down. The request then says **Merged**; with [deployment checks](#deployment-checks) it goes on to say where the change is live.
 
 If an agent comments or changes the preview after approval, Nooted withdraws the approval and the request goes back to In progress. The runner does nothing about that by itself. It releases only after someone approves again, and a member's next comment resumes the agent.
 
@@ -330,6 +333,13 @@ protectedPaths:
 
 # Optional. The remote the runner fetches from and pushes to. Default origin. Must exist in this repository.
 remote: origin
+
+# Optional. How merged changes reach production, and where the app says which commit it runs.
+# See Deployment checks. Without it nothing is checked.
+deploy:
+  release: github_release # or push_to_main
+  dev: https://dev.example.com/version
+  production: https://www.example.com/version
 ```
 
 The schema is strict. An unknown key, or a value of the wrong type, stops that project from starting, and the message names the file and the key.
@@ -362,6 +372,37 @@ A repository file can make things stricter, and nothing more lenient than your g
 #### Precedence
 
 When a repository is both in `repos` and has a `projects` entry, the `.nooted/runner.yml` values override that entry key by key. The entry is matched by project id, or it is the repository's only entry. A repository listed in `repos` with neither a settings file nor a `projects` entry does not start, and the message says to add one of them.
+
+### Deployment checks
+
+After a release a request says only **Merged**. With `deploy` in its repository's `.nooted/runner.yml` (above), the console also shows where the change is: **Merged and live on dev** (in the list under **On dev only**) and **Live in production** (under **In production**).
+
+| Key | Meaning |
+| --- | --- |
+| `release` | Required. `github_release`: production gets a change with the next GitHub release. `push_to_main`: a merge goes to production by itself. |
+| `dev` | Version URL of the dev environment. Only for `github_release`. |
+| `production` | Version URL of production. Required for `push_to_main`. |
+
+At least one URL is required. URLs must be `https`, without a user name or password.
+
+**What the app must serve.** `GET` on the URL answers `200` with JSON naming the commit that environment runs:
+
+```json
+{ "commit": "4f0c2a9d8b7e6f5a4c3b2a1d0e9f8a7b6c5d4e3f" }
+```
+
+- `commit` is a full commit hash. A short hash, a tag or a release name is rejected. Other keys are ignored.
+- The answer is at most 4 KiB and comes within 10 seconds, without a redirect.
+- The runner can reach it without signing in: it sends no credentials, and requests the URL exactly as written.
+- Nothing caches it: send `Cache-Control: no-store`, and keep whatever is in front of the app from caching the URL.
+
+A common way is to pass the commit to the image at build time (in GitHub Actions `${{ github.sha }}`, which for a `release` event is the released commit) and have the app serve it at `/version`.
+
+**How it is checked.** While `run` is running and something is waiting, it reads each URL once a minute and asks git whether the merge commit is part of the commit the environment runs, fetching the remote when it lacks a commit. A rollback shows during the first week in production; after that the answer is final. A change that only a `git revert` took back still counts as live. Requests merged before this, or marked Done by hand, keep saying **Merged** or **Done**.
+
+**When nothing moves.** A request that stays **Merged** (for `push_to_main`, **Merged, releasing to production**) may have a wrong or unanswering URL. The console shows no error: look in the runner log, `~/.local/state/nooted-runner/logs/runner.log` (in the echoed output of `run` too). Each problem is written once until it changes or ends; a `404`, expected until an environment runs a version that has the URL, is logged as information rather than a warning.
+
+**Update order.** Update the server first, then the runner, and only then add `deploy` to a repository: an older runner rejects the unknown key and skips the repository.
 
 ### Signing in with several origins
 

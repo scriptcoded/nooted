@@ -13,6 +13,8 @@ export interface Seed {
   /** `until` is how long from now a held step is expected to start. */
   activity?: { state: string; detail?: string; ago?: number; seenAgo?: number; reason?: 'five_hour' | 'weekly'; until?: number }
   preview?: 'ready' | 'connecting' | 'unreachable'
+  /** What the runner has reported about a released request. */
+  deployment?: { release: 'github_release' | 'push_to_main'; devLive?: boolean; productionLive?: boolean }
   ago?: number
 }
 
@@ -49,6 +51,11 @@ function say(db: DatabaseSync, itemId: string, userId: string, c: Said): void {
   db.prepare(COMMENT).run(randomUUID(), itemId, agent ? 'agent' : 'user', userId, agent ? 'Claude Code' : c.by, c.text, at, c.report ? 'report' : 'comment', c.report ? 'https://preview.example.com/play' : null, c.report ? at : null, c.report ? randomUUID() : null, c.answers ? JSON.stringify(c.answers) : null)
 }
 
+/** What the runner reports later, while a page is open. */
+export function setLive(itemId: string, live: { devLive: boolean; productionLive: boolean }): void {
+  withDb((db) => db.prepare('UPDATE deployments SET dev_live = ?, production_live = ? WHERE item_id = ?').run(Number(live.devLive), Number(live.productionLive), itemId))
+}
+
 /** A comment that arrives while the page is open. */
 export function addSaid(itemId: string, c: Said): void {
   withDb((db) => say(db, itemId, (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id, c))
@@ -71,6 +78,11 @@ export function seedRequest(projectId: string, s: Seed): string {
       db.prepare('INSERT INTO status_events (item_id, from_status, to_status, actor_kind, actor_label, no_preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, h.from, h.to, h.kind ?? 'user', h.by, h.noPreview ? 1 : 0, now - h.ago)
     }
     if (s.activity) setActivity(db, id, s.activity)
+    const d = s.deployment
+    if (d) {
+      db.prepare('INSERT INTO deployments (item_id, merge_commit, merged_at, release, dev_live, production_live) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, 'a'.repeat(40), now - 10 * MIN, d.release, Number(d.devLive ?? false), Number(d.productionLive ?? false))
+    }
     return id
   })
 }

@@ -56,7 +56,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
   // An approval that ended without a release (a conflict, a failed test), with nothing written since.
   const bounced = data.history.findLast((h) => h.from === 'approved' && h.to === 'in_progress' && h.byKind === 'agent')
   const releaseFailed = !!bounced && !comments!.some((c) => c.authorKind !== 'agent' && c.createdAt > bounced.at)
-  const view = requestStatus({ ...data, round, now, releaseFailed, merged: data.history.findLast((h) => h.to === 'done')?.from === 'approved' })
+  const view = requestStatus({ ...data, deployment: data.deployment ?? undefined, round, now, releaseFailed, merged: data.history.findLast((h) => h.to === 'done')?.from === 'approved' })
   const last = comments!.at(-1)
   const facts = [previewFact(data), data.status === 'new' ? 'Nothing changed yet' : null].filter((f) => f !== null)
   const openable = ['new', 'in_progress', 'approved'].includes(data.status) && isHttps(data.previewUrl) && (data.previewStatus === 'ready' || data.previewStatus === null)

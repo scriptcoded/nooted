@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { NOOTED_URL, STORAGE_STATE } from './env.ts'
 import { signInMember } from './member.ts'
-import { addSaid, discussion, MIN, PILE, round1, round2, seedRequest, started, withDb, type Said, type Seed } from './request-seeds.ts'
+import { addSaid, discussion, MIN, PILE, round1, round2, seedRequest, setLive, started, withDb, type Said, type Seed } from './request-seeds.ts'
 
 // The request page in every situation. SHOTS=<dir> also saves a picture of each.
 
@@ -511,4 +511,51 @@ test('a member gets no Run anyway, is refused by the server, and can approve the
   await expect(page.getByTestId('status-select')).toContainText('Approved')
   await expect(title(page)).toHaveText('Approved')
   await member.close()
+})
+
+test('a released request shows where it is live, and follows along without a reload', async () => {
+  // Two waits for the console to look again, 15 s apart.
+  test.setTimeout(90_000)
+  const history = [started, { from: 'in_progress', to: 'approved', by: 'Malcolm', ago: 15 * MIN }, { from: 'approved', to: 'done', by: 'Claude Code', kind: 'agent' as const, ago: 10 * MIN }]
+  const released = (note: string, deployment: Seed['deployment']) => seed({ note, status: 'done', history, said: [...discussion, ...round1], deployment })
+  const dev = released('Show the discard pile on dev', { release: 'github_release', devLive: true })
+  const prod = released('Count the cards in production', { release: 'github_release', devLive: true, productionLive: true })
+  const page = await open(dev, 'dev-only')
+  const group = (name: string) => page.getByRole('region', { name, exact: true })
+  await expect(title(page)).toHaveText('Merged and live on dev')
+  await expect(group('On dev only')).toContainText('Show the discard pile on dev')
+  await expect(group('In production')).toContainText('Count the cards in production')
+
+  setLive(dev, { devLive: true, productionLive: true })
+  await expect(title(page)).toHaveText('Live in production', { timeout: 25_000 })
+  await expect(group('In production')).toContainText('Show the discard pile on dev', { timeout: 25_000 })
+  await expect(group('On dev only')).toHaveCount(0)
+
+  await page.goto(url(prod))
+  await expect(title(page)).toHaveText('Live in production')
+  await shoot(page, 'production')
+  // A rollback.
+  setLive(prod, { devLive: true, productionLive: false })
+  await expect(title(page)).toHaveText('Merged and live on dev', { timeout: 25_000 })
+  await expect(group('On dev only')).toContainText('Count the cards in production', { timeout: 25_000 })
+  setLive(prod, { devLive: true, productionLive: true })
+
+  // The two groups, which are further down the list than a picture of the page reaches.
+  const dir = process.env.SHOTS
+  if (dir) {
+    setLive(dev, { devLive: true, productionLive: false })
+    await page.reload()
+    for (const scheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      for (const [size, viewport] of [['wide', { width: 1280, height: 1000 }], ['phone', { width: 390, height: 844 }]] as const) {
+        await page.setViewportSize(viewport)
+        if (size === 'phone') await page.getByTestId('open-request-list').click()
+        await group('In production').scrollIntoViewIfNeeded()
+        await expect(group('On dev only')).toBeVisible()
+        await page.screenshot({ path: join(dir, `groups-${scheme}-${size}.png`) })
+        if (size === 'phone') await page.keyboard.press('Escape')
+      }
+    }
+  }
+  await page.close()
 })

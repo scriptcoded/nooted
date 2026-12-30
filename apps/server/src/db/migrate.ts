@@ -15,12 +15,12 @@ import * as m011 from './migrations/011_comment_answers.ts'
 import * as m012 from './migrations/012_usage_limits.ts'
 import * as m013 from './migrations/013_deployments.ts'
 import * as m014 from './migrations/014_pause_and_models.ts'
-import * as m015 from './migrations/015_reply_fields.ts'
+import * as m016 from './migrations/016_reply_fields.ts'
 
 // Explicit list so ordering is visible and nothing is read from the filesystem.
 const provider: MigrationProvider = {
   async getMigrations() {
-    return { '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006, '007_report_comments': m007, '008_preview_tokens': m008, '009_preview_status': m009, '010_status_events': m010, '011_comment_answers': m011, '012_usage_limits': m012, '013_deployments': m013, '014_pause_and_models': m014, '015_reply_fields': m015 }
+    return { '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006, '007_report_comments': m007, '008_preview_tokens': m008, '009_preview_status': m009, '010_status_events': m010, '011_comment_answers': m011, '012_usage_limits': m012, '013_deployments': m013, '014_pause_and_models': m014, '016_reply_fields': m016 }
   },
 }
 

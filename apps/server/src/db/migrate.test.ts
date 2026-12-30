@@ -422,7 +422,7 @@ describe('migrations', () => {
     assert.deepEqual(await db.selectFrom('deployments').selectAll().execute(), [])
   })
 
-  it('015 keeps existing comments and answers, with the reply fields empty', async () => {
+  it('016 keeps existing comments and answers, with the reply fields empty', async () => {
     const db = createKysely<DB>(openDatabase(':memory:'))
     await migrateToLatest(db)
     await db.insertInto('projects').values({ id: 'p1', name: 'p', public_key: 'pk', retention_days: 90, created_at: 1 }).execute()

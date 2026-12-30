@@ -6,7 +6,7 @@ See `proposal.md`. The box used to show the latest comment's text, clamped. The 
 
 ## Decisions
 
-**The fields are columns.** Migration `015_reply_fields` adds `feedback_items.title` and `feedback_comments.question`, `options` (JSON), `summary`, `agent` and `model`, all nullable. `body` stays the reply. The title belongs to the request; the latest one wins.
+**The fields are columns.** Migration `016_reply_fields` adds `feedback_items.title` and `feedback_comments.question`, `options` (JSON), `summary`, `agent` and `model`, all nullable. `body` stays the reply. The title belongs to the request; the latest one wins.
 
 **One definition of the limits** in `@nooted/shared/agent-reply`, used by the server's `add_comment` and the runner's `comment`: title 80, question 300, summary 160, option label 60 and note 140 characters, all one line; 2 to 4 options with different labels, at most one recommended, and only with a question. The runner's tool calls the reply `reply`; `add_comment` keeps `body`.
 

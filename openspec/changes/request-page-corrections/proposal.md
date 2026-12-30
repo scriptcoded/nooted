@@ -33,7 +33,7 @@ None.
 
 ## Impact
 
-- `apps/server`: migration `015_reply_fields`, comment repo and routes, attachment upload route, `add_comment`, digest.
+- `apps/server`: migration `016_reply_fields`, comment repo and routes, attachment upload route, `add_comment`, digest.
 - `apps/runner`: `comment` tool, Nooted client, system prompt, the fake Nooted.
 - `apps/web`: request page. New dependency `mdast-util-from-markdown` (a Markdown parser; the page builds the elements itself).
 - `packages/shared`: the field limits, the current reply of a thread, the box's wording.

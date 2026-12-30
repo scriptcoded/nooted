@@ -2,7 +2,7 @@
 
 ## 1. Server
 
-- [x] 1.1 Migration `015_reply_fields`; verify in `migrate.test.ts` that old comments survive
+- [x] 1.1 Migration `016_reply_fields`; verify in `migrate.test.ts` that old comments survive
 - [x] 1.2 Field limits in `@nooted/shared/agent-reply`; `addComment` stores the fields for agents only and the title on the request; old `answers` read as options; verify in `agent-reply.test.ts` and `repo.test.ts`
 - [x] 1.3 `add_comment` takes and checks the fields; the digest lists question and options; comment, detail and list routes return them; README tool table; verify in `mcp.test.ts`, `digest.test.ts` and `routes.test.ts`
 
@@ -28,6 +28,6 @@
 
 ## 5. Together
 
-- [ ] 5.1 `pnpm typecheck`, all unit tests and all browser tests pass
-- [ ] 5.2 Pictures of the two "A long reply" frames next to the built page, desktop and phone, light and dark
+- [x] 5.1 `pnpm typecheck`, all unit tests and all browser tests pass
+- [x] 5.2 Pictures of the two "A long reply" frames next to the built page, desktop and phone, light and dark
 - [ ] 5.3 With the user's server and runner restarted by the user, one real request where the agent sends title, question and options and gets an answer

@@ -56,7 +56,7 @@ const TUNNEL_URL = 'https://e2e-stub-demo.trycloudflare.com'
 
 type HarnessOptions = {
   dryRun?: boolean
-  mode?: 'normal' | 'workflow'
+  mode?: 'normal' | 'workflow' | 'clash'
   wtShim?: boolean
   /** Real activity heartbeat period (the injected timer); omitted keeps the orchestrator default. */
   heartbeatMs?: number
@@ -614,6 +614,43 @@ describe('end to end', () => {
       assert.equal(h.item.status, 'in_progress')
       assert.ok(!h.item.comments.some((c) => /Released/.test(c.body)))
       assert.notEqual(h.tracked()?.phase, 'done')
+    })
+  })
+
+  it('two requests change the same line and are approved together: one is released, the other after a conflict round', { skip: needWt }, async () => {
+    await withHarness({ mode: 'clash' }, async (h) => {
+      const before = h.remoteMain()
+      const other = h.world.addItem('req00002', { projectId: PROJECT, status: 'new' })
+      const items = [ITEM, 'req00002']
+      await h.step()
+      for (const id of items) h.world.setStatus(id, 'in_progress')
+      await h.step()
+      assert.deepEqual(h.orchestrator.status().map((r) => r.phase), ['review', 'review'])
+
+      for (const id of items) h.world.approve(id)
+      await h.step()
+      const first = h.remoteMain()
+      assert.equal(git(h.remote, 'rev-parse', 'main~1'), before)
+      assert.equal(h.orchestrator.status().length, 1, 'one of the two is released')
+      const [left] = h.orchestrator.status()
+      assert.equal(left!.phase, 'review', 'the other has had its conflict round')
+      const item = left!.itemId === ITEM ? h.item : other
+      assert.notEqual(item.status, 'approved')
+      assert.ok(item.comments.some((c) => /approval no longer holds.*index\.html/.test(c.body)))
+      assert.match(item.comments.at(-1)!.body, /check those files/)
+      assert.match(readFileSync(join(left!.worktreePath!, 'index.html'), 'utf8'), /New heading of both/)
+      await h.step(2)
+      assert.equal(h.remoteMain(), first, 'nothing more is released without a new approval')
+
+      h.world.approve(left!.itemId)
+      await h.step()
+      assert.equal(item.status, 'done', item.comments.at(-1)!.body)
+      assert.equal(git(h.remote, 'rev-parse', 'main~1'), first)
+      assert.match(git(h.remote, 'show', 'main:index.html'), /New heading of both/)
+      assert.deepEqual(h.orchestrator.status(), [])
+      assert.deepEqual(h.slotsInUse(), [])
+      assert.equal(git(h.repo, 'branch', '--list', 'nooted/*'), '')
+      assert.deepEqual(h.failures(), [])
     })
   })
 

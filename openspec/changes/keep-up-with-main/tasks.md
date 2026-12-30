@@ -25,6 +25,6 @@ Tests use real repositories, as `git.test.ts` does.
 
 ## 4. Whole flow
 
-- [ ] 4.1 In `e2e.test.ts`: two requests change the same line and are approved together; the first is released, the second goes through a conflict round and is released after a new approval
+- [x] 4.1 In `e2e.test.ts`: two requests change the same line and are approved together; the first is released, the second goes through a conflict round and is released after a new approval
 - [x] 4.2 Recovery after a kill with a conflict open, during `install`, after the merge of `main` and after the squash; verify in `orchestrator.test.ts` by building each state and starting a new orchestrator
-- [ ] 4.3 README: what the runner does when `main` moves, and that `install` must be repeatable and must not rewrite tracked files; verify by reading it against the spec
+- [x] 4.3 README: what the runner does when `main` moves, and that `install` must be repeatable and must not rewrite tracked files; verify by reading it against the spec

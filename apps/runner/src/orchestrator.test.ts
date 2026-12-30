@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, before, describe, it } from 'node:test'
 import type { TurnInput, TurnResult } from './agent.ts'
 import { NeedsLoginError } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
+import { bindGit } from './git.ts'
 import { parseManifest, type PreviewManifest } from './manifest.ts'
 import type { ChangeEntry, NootedClient } from './nooted-client.ts'
 import { createRepoLock } from './clones.ts'
@@ -13,6 +15,9 @@ import { createOrchestrator, NoUsableOriginError, type Orchestrator, type Orches
 import { sameOrigin } from './origin.ts'
 import { createSlotAllocator } from './procs.ts'
 import type { FailedCheck } from './procs.ts'
+import { createReleaser } from './release.ts'
+import { createSpawner } from './spawn.ts'
+import { createWorktreeManager } from './worktree.ts'
 import type { ResolvedProject } from './projects.ts'
 import type { ReleaseOptions, ReleaseOutcome } from './release-types.ts'
 import { createStateStore, projectKey, requestKey, type RequestPhase, type TrackedRequest } from './state.ts'
@@ -43,8 +48,8 @@ type Opts = {
   /** Settings of the default project (p1 on ORIGIN). */
   project?: Partial<ResolvedProject>
   previewDomain?: string
-  /** Extra orchestrator dependencies (lock, clones). */
-  deps?: Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones'>
+  /** Extra orchestrator dependencies, replacing the fakes (lock, clones, or real git). */
+  deps?: Partial<Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'git' | 'worktrees' | 'pathExists' | 'release'>>
 }
 
 function harness(o: Opts = {}) {
@@ -210,6 +215,13 @@ function harness(o: Opts = {}) {
   }
   const git = {
     snapshots,
+    // The default branch never moves here; see the tests with real repositories below.
+    bringIn: async () => ({ kind: 'none' as const }),
+    mergeInProgress: async () => false,
+    unmergedPaths: async () => [],
+    unresolvedPaths: async () => [],
+    abortMerge: async () => {},
+    restoreBranch: async () => true,
     saveWork: async (a: { branch: string; kind: string; worktree: string }) => {
       events.push('save')
       saveCtl.calls.push({ branch: a.branch, kind: a.kind, worktree: a.worktree })
@@ -321,7 +333,7 @@ function harness(o: Opts = {}) {
   const releaseCalls: { itemId: string; opts: ReleaseOptions }[] = []
   const releaseCtl: { outcome: ReleaseOutcome; stages: ('testing' | 'releasing')[] } = { stages: [], outcome: { kind: 'released', commit: 'deadbeefcafe', message: 'Merged.' } }
   const release = async (r: TrackedRequest, opts: ReleaseOptions) => {
-    const { onStage, ...plain } = opts
+    const { onStage, stopServer, ...plain } = opts
     releaseCalls.push({ itemId: r.itemId, opts: plain })
     for (const stage of releaseCtl.stages) onStage?.(stage)
     return releaseCtl.outcome
@@ -2239,5 +2251,425 @@ describe('preview domain', () => {
       if (before === undefined) delete process.env.NOOTED_PREVIEW_HOST
       else process.env.NOOTED_PREVIEW_HOST = before
     }
+  })
+})
+
+// --- keeping up with the default branch: real git, fake agent and Nooted ----------------------------
+
+const lines = (first: string, last = 'four') => `${first}\ntwo\nthree\n${last}\n`
+const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+function commit(cwd: string, files: Record<string, string>) {
+  for (const [f, c] of Object.entries(files)) {
+    execFileSync('mkdir', ['-p', join(cwd, f, '..')])
+    writeFileSync(join(cwd, f), c)
+  }
+  g(cwd, 'add', '-A')
+  g(cwd, 'commit', '-qm', Object.keys(files).join(' '))
+  return g(cwd, 'rev-parse', 'HEAD')
+}
+
+const hasWt = (() => {
+  try {
+    execFileSync('wt', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+/** A bare remote, a checkout listed by path, and a harness whose git and worktrees are real. */
+function realHarness(o: Opts & { release?: 'real' } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orch-git-')))
+  dirs.push(root)
+  const remote = join(root, 'remote.git')
+  const repo = join(root, 'repo')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote])
+  execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'ignore' })
+  g(repo, 'config', 'user.name', 't')
+  g(repo, 'config', 'user.email', 't@t')
+  commit(repo, { 'a.txt': lines('one') })
+  g(repo, 'push', '-q', 'origin', 'main')
+  g(repo, 'remote', 'set-head', 'origin', 'main')
+
+  const spawner = createSpawner()
+  const manager = createWorktreeManager({ spawner })
+  const worktrees = {
+    prepareRepo: manager.prepareRepo,
+    uniqueBranch: manager.uniqueBranch,
+    create: async ({ branch }: { repo: string; branch: string }) => {
+      const path = join(root, branch.replace('/', '-'))
+      g(repo, 'worktree', 'add', '-q', '-b', branch, path)
+      return { path }
+    },
+    remove: async ({ branch }: { repo: string; branch: string }) => {
+      g(repo, 'worktree', 'remove', '--force', join(root, branch.replace('/', '-')))
+      g(repo, 'branch', '-qD', branch)
+    },
+  }
+  let h!: ReturnType<typeof harness>
+  const releaser = createReleaser({
+    spawner,
+    worktrees: manager,
+    readStatus: async (r) => h.nooted.getStatus(r.itemId),
+    isAgentTurnRunning: () => false,
+    manifest: () => null,
+    isolationEnv: () => ({}),
+    previewRunner: { runStep: async () => ({ code: 0, stdout: '', stderr: '', signal: null, timedOut: false }) },
+    log: () => ({ write() {} }),
+    record: (r, patch) => void h.state.update(requestKey(r.origin, r.itemId), patch),
+  })
+  h = harness({
+    ...o,
+    project: { repo },
+    deps: { git: bindGit(spawner), worktrees, pathExists: existsSync, ...(o.release ? { release: releaser } : {}) },
+  })
+
+  return {
+    ...h,
+    repo,
+    remote,
+    root,
+    /** Someone else's work lands on main. */
+    push(files: Record<string, string>) {
+      commit(repo, files)
+      g(repo, 'push', '-q', 'origin', 'main')
+    },
+    wt: (id = 'r1') => h.req(id)!.worktreePath!,
+    read: (file: string, id = 'r1') => readFileSync(join(h.req(id)!.worktreePath!, file), 'utf8'),
+    /** What the next agent turns do in the worktree. */
+    agentDoes(fn: (cwd: string, turn: TurnInput) => void, result?: Partial<TurnResult>) {
+      h.agentCtl.behave = (i) => {
+        fn(i.cwd, i)
+        const id = i.env?.NOOTED_ITEM ?? ''
+        h.agentComments.set(id, (h.agentComments.get(id) ?? 0) + 1)
+        return { ok: true, text: 'final', costUsd: 0.1, sessionId: i.sessionId, ...result } as TurnResult
+      }
+    },
+  }
+}
+type Real = ReturnType<typeof realHarness>
+
+/** A request in review whose commit changed the first line of a.txt. */
+async function realReview(h: Real) {
+  h.agentDoes((cwd, i) => {
+    if (i.phase === 'implementing') writeFileSync(join(cwd, 'a.txt'), lines('mine'))
+  })
+  await toReview(h)
+}
+
+/** One more round, asked for by a comment; returns the last comment. */
+async function round(h: Real): Promise<string> {
+  h.humanComment('r1')
+  await h.settle()
+  return h.bodies().at(-1)!
+}
+
+describe('keeping up with the default branch', () => {
+  before(() => {
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  })
+
+  it('brings main in before the agent works, installs again and keeps the preview address', async () => {
+    const h = realHarness()
+    await realReview(h)
+    const url = h.req('r1')!.previewUrl
+    h.preview.steps.length = 0
+    h.push({ 'dependency.txt': 'new package' })
+    let seen = ''
+    h.agentDoes(() => {
+      seen = h.read('dependency.txt')
+      assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'], 'installed before the turn')
+    })
+    const body = await round(h)
+    assert.equal(seen, 'new package')
+    assert.match(body, /Brought in 1 commit from `main`\./)
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(h.req('r1')!.needsInstall, false)
+    assert.equal(h.req('r1')!.previewUrl, url)
+    assert.equal(h.preview.servers.length, 2)
+    assert.equal(h.preview.servers[0]!.killed, true)
+    assert.equal(h.tunnels.tunnelHandles.length, 1)
+    assert.equal(h.tunnels.tunnelHandles[0]!.closed, false)
+  })
+
+  it('does nothing and says nothing when main has not moved', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.preview.steps.length = 0
+    const tip = h.req('r1')!.reviewedSha
+    const body = await round(h)
+    assert.equal(h.req('r1')!.reviewedSha, tip)
+    assert.doesNotMatch(body, /Brought in|brought in|main/)
+    assert.deepEqual(h.preview.steps, [])
+    assert.equal(h.preview.servers.length, 1)
+  })
+
+  it('commits what a failed turn left behind before merging', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.agentDoes((cwd) => writeFileSync(join(cwd, 'half.txt'), 'half'), { ok: false, reason: 'error', message: 'boom' } as never)
+    await round(h)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    h.push({ 'other.txt': 'o' })
+    h.agentDoes(() => {})
+    await round(h)
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(h.read('half.txt'), 'half')
+    assert.match(g(h.wt(), 'log', '--format=%s', 'HEAD^1', '-1'), /work from an earlier turn/)
+  })
+
+  it('works on the branch as it is when main cannot be fetched, and says so', async () => {
+    const h = realHarness()
+    await realReview(h)
+    renameSync(h.remote, `${h.remote}.gone`)
+    const turns = h.turns.length
+    const body = await round(h)
+    assert.equal(h.turns.length, turns + 1)
+    assert.match(body, /The default branch was not brought in: git fetch origin failed/)
+    assert.equal(h.phase('r1'), 'review')
+  })
+
+  it('has the agent resolve a conflict, commits the merge and then installs', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.preview.steps.length = 0
+    h.push({ 'a.txt': lines('theirs') })
+    const main = g(h.repo, 'rev-parse', 'main')
+    h.agentDoes((cwd, i) => {
+      assert.match(i.prompt, /git found conflicts in these files:\n- "a\.txt"/)
+      assert.deepEqual(h.preview.steps, [], 'nothing is installed or restarted on an open merge')
+      assert.equal(h.preview.servers[0]!.killed, false)
+      assert.match(h.read('a.txt'), /^<<<<<<< /m)
+      writeFileSync(join(cwd, 'a.txt'), lines('both'))
+    })
+    const body = await round(h)
+    assert.match(body, /conflicted with this change in a\.txt\. The conflicts were resolved.*check those files/)
+    assert.equal(g(h.wt(), 'rev-parse', 'HEAD^2'), main)
+    assert.equal(h.req('r1')!.reviewedSha, g(h.wt(), 'rev-parse', 'HEAD'))
+    assert.equal(h.req('r1')!.conflictPaths, null)
+    assert.equal(h.req('r1')!.needsInstall, false)
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+    assert.equal(h.preview.servers.length, 2)
+    assert.equal(h.tunnels.tunnelHandles.length, 1)
+  })
+
+  it('names the resolved files also when the preview then fails', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.push({ 'a.txt': lines('theirs') })
+    h.agentDoes((cwd) => writeFileSync(join(cwd, 'a.txt'), lines('both')))
+    h.previewCtl.notReady = true
+    await round(h)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.match(h.bodies().at(-1)!, /conflicted with this change in a\.txt.*check those files/)
+  })
+
+  it('keeps an unresolved merge open and continues it on the next comment', async () => {
+    const h = realHarness()
+    await realReview(h)
+    const reviewed = h.req('r1')!.reviewedSha
+    h.push({ 'a.txt': lines('theirs') })
+    h.agentDoes(() => {})
+    const body = await round(h)
+    assert.match(body, /not resolved: a\.txt still has conflict markers/)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.equal(h.req('r1')!.reviewedSha, reviewed)
+    assert.equal(g(h.wt(), 'rev-parse', 'HEAD'), reviewed)
+    assert.deepEqual(h.req('r1')!.conflictPaths, ['a.txt'])
+
+    // Main moves again meanwhile: the open merge is finished first, no other is started.
+    h.push({ 'later.txt': 'l' })
+    h.agentDoes((cwd, i) => {
+      assert.match(i.prompt, /found conflicts/)
+      writeFileSync(join(cwd, 'a.txt'), lines('both'))
+    })
+    await round(h)
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(existsSync(join(h.wt(), 'later.txt')), false)
+    assert.equal(h.read('a.txt'), lines('both'))
+  })
+
+  it('does not give the agent a conflict in a protected file', async () => {
+    const h = realHarness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.agentDoes((cwd) => commit(cwd, { '.github/workflows/ci.yml': 'mine\n' }))
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.settle()
+    const tip = g(h.wt(), 'rev-parse', 'HEAD')
+    h.push({ '.github/workflows/ci.yml': 'theirs\n' })
+    const turns = h.turns.length
+    const body = await round(h)
+    assert.equal(h.turns.length, turns)
+    assert.match(body, /protected files \(\.github\/workflows\/ci\.yml\)[\s\S]*outside the runner/)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.equal(g(h.wt(), 'rev-parse', 'HEAD'), tip)
+    assert.equal(g(h.wt(), 'status', '--porcelain'), '')
+    assert.throws(() => g(h.wt(), 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD'))
+    assert.equal(h.req('r1')!.conflictPaths, null)
+  })
+
+  it('treats a failing install after a merge as a failed preview, and tries again', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.push({ 'other.txt': 'o' })
+    const runStep = h.preview.runStep
+    h.preview.runStep = async (cmd, cwd, env) => ({ ...(await runStep(cmd, cwd, env)), code: cmd === 'pnpm i' ? 1 : 0 })
+    const turns = h.turns.length
+    const body = await round(h)
+    assert.match(body, /The install step failed/)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.equal(h.turns.length, turns)
+    assert.equal(h.req('r1')!.needsInstall, true)
+    h.preview.runStep = runStep
+    h.preview.steps.length = 0
+    await round(h)
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+    assert.equal(h.phase('r1'), 'review')
+  })
+
+  it('a conflict at release withdraws the approval and starts a round by itself; approving again releases', { skip: hasWt ? false : 'wt is not on PATH' }, async () => {
+    const h = realHarness({ release: 'real' })
+    await realReview(h)
+    h.push({ 'a.txt': lines('theirs') })
+    const main = g(h.remote, 'rev-parse', 'main')
+    h.agentDoes((cwd, i) => {
+      assert.match(i.prompt, /found conflicts/)
+      writeFileSync(join(cwd, 'a.txt'), lines('both'))
+    })
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(g(h.remote, 'rev-parse', 'main'), main, 'nothing released')
+    assert.deepEqual(h.nooted.statusCalls, [{ id: 'r1', status: 'in_progress' }])
+    assert.ok(h.bodies().some((b) => /approval no longer holds.*a\.txt.*resolving the conflicts/.test(b)))
+    assert.match(h.bodies().at(-1)!, /Ready for your review[\s\S]*check those files/)
+    assert.equal(h.phase('r1'), 'review')
+    await h.settle()
+    assert.equal(g(h.remote, 'rev-parse', 'main'), main)
+
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(g(h.remote, 'show', 'main:a.txt'), lines('both').trim())
+    assert.equal(g(h.remote, 'rev-parse', 'main^'), main)
+    assert.equal(h.req('r1'), undefined, 'torn down')
+  })
+
+  it('stops only the dev server for a release\'s install, and starts it again after a dry run', async () => {
+    const h = harness({
+      dryRun: true,
+      deps: {
+        release: async (_r, opts) => {
+          await opts.stopServer?.()
+          return { kind: 'dry_run', message: 'ok' }
+        },
+      },
+    })
+    await toReview(h)
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(h.preview.servers[0]!.killed, true)
+    assert.equal(h.preview.servers.length, 2)
+    assert.equal(h.tunnels.tunnelHandles.length, 1)
+    assert.equal(h.tunnels.tunnelHandles[0]!.closed, false)
+  })
+})
+
+describe('after a restart halfway', () => {
+  before(() => {
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  })
+
+  /** What a killed runner leaves: a worktree with a reviewed commit, and the state file\'s record. */
+  function killed(h: Real, record: Partial<TrackedRequest>, entry: Partial<ChangeEntry> = {}) {
+    const wt = join(h.root, 'nooted-r1')
+    g(h.repo, 'worktree', 'add', '-q', '-b', 'nooted/r1', wt)
+    const reviewed = commit(wt, { 'a.txt': lines('mine') })
+    h.state.put({
+      origin: ORIGIN,
+      itemId: 'r1',
+      projectId: 'p1',
+      phase: 'implementing',
+      branch: 'nooted/r1',
+      worktreePath: wt,
+      sessionId: '00000000-0000-4000-8000-000000000099',
+      slot: null,
+      previewUrl: null,
+      reviewedSha: reviewed,
+      handledCommentAt: 0,
+      costUsd: 0,
+      lastError: null,
+      attentionReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+      sessionStarted: true,
+      settings: { repo: h.repo, costLimitUsd: 10, protectedPaths: [], remote: 'origin' },
+      ...record,
+    })
+    h.add('r1', { status: 'in_progress', ...entry })
+    return { wt, reviewed }
+  }
+  const approvedEntry = { status: 'approved', approved: true }
+
+  it('continues an open merge and does not start another', async () => {
+    const h = realHarness()
+    const { wt } = killed(h, { conflictPaths: ['a.txt'], needsInstall: true })
+    h.push({ 'a.txt': lines('theirs') })
+    const theirs = g(h.repo, 'rev-parse', 'main')
+    assert.throws(() => execFileSync('git', ['merge', 'main'], { cwd: wt, stdio: 'ignore' }))
+    h.push({ 'later.txt': 'l' })
+    h.agentDoes((cwd) => writeFileSync(join(cwd, 'a.txt'), lines('both')))
+    await h.settle()
+    assert.equal(g(wt, 'rev-parse', 'HEAD^2'), theirs)
+    assert.equal(h.phase('r1'), 'review')
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+  })
+
+  it('installs again before the preview when it was killed during install', async () => {
+    const h = realHarness()
+    killed(h, { phase: 'review', needsInstall: true })
+    await h.settle()
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+    assert.equal(h.req('r1')!.needsInstall, false)
+    assert.equal(h.preview.servers.length, 1)
+  })
+
+  it('accepts, tests and releases a branch it had merged main into', { skip: hasWt ? false : 'wt is not on PATH' }, async () => {
+    const h = realHarness({ release: 'real' })
+    const { wt } = killed(h, { phase: 'releasing', needsInstall: true }, approvedEntry)
+    h.push({ 'other.txt': 'o' })
+    g(wt, 'merge', '-q', '--no-ff', '--no-edit', 'main')
+    await h.settle()
+    assert.equal(g(h.remote, 'show', 'main:a.txt'), lines('mine').trim(), h.bodies().join('\n'))
+    assert.equal(g(h.remote, 'show', 'main:other.txt'), 'o')
+  })
+
+  it('puts a squashed branch back and releases again', { skip: hasWt ? false : 'wt is not on PATH' }, async () => {
+    const h = realHarness({ release: 'real' })
+    const { wt, reviewed } = killed(h, { phase: 'releasing' }, approvedEntry)
+    h.state.update(requestKey(ORIGIN, 'r1'), { preMergeTip: reviewed })
+    g(wt, 'commit', '-q', '--amend', '-m', 'squashed')
+    await h.settle()
+    assert.equal(g(h.remote, 'show', 'main:a.txt'), lines('mine').trim(), h.bodies().join('\n'))
+  })
+
+  it('cleans up after a release that it was killed before tearing down', async () => {
+    const h = realHarness()
+    const { wt } = killed(h, { phase: 'done', slot: 0 }, { status: 'done' })
+    await h.settle()
+    await h.settle()
+    assert.equal(existsSync(wt), false)
+    assert.equal(h.req('r1'), undefined)
+    assert.deepEqual(h.slots.inUse(), [])
+  })
+
+  it('puts a squashed branch back when the release is not going to be finished', async () => {
+    const h = realHarness()
+    const { wt, reviewed } = killed(h, { phase: 'releasing' })
+    h.state.update(requestKey(ORIGIN, 'r1'), { preMergeTip: reviewed })
+    g(wt, 'commit', '-q', '--amend', '-m', 'squashed')
+    await h.settle()
+    assert.equal(g(wt, 'rev-parse', 'HEAD'), reviewed)
+    assert.equal(h.req('r1')!.preMergeTip, null)
   })
 })

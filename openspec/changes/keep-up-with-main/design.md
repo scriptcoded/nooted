@@ -25,6 +25,8 @@ See `proposal.md`. What the code does today:
 
 **The gate is derived, not remembered.** Walking first parents from the tip to `reviewedSha`, each commit must have two parents, the second an ancestor of the default branch, and the tree of `git merge-tree --write-tree <p1> <p2>`. `reviewedSha` is not moved by a release. So a killed release needs no record, and a hand-edited merge cannot pass. A merge with a resolved conflict fails this check and passes only as the reviewed commit of its own round.
 
+**The merge and its check are made to agree (tried on git 2.56.1).** A comparison with `merge-tree` recognises an untouched clean merge, also with renames on either side, a second merge and a criss-cross history, and rejects an added edit, a dropped side and a resolved conflict. Two things could make the two differ, and both are fixed: the merge always uses `--strategy=ort` (`pull.twohead` can pick another), and `merge-tree` runs with `--attr-source=<first parent>`, because a merge reads `.gitattributes` from what was checked out, not from the result. Both also run with `merge.renormalize=false`. git before 2.41 has no `--attr-source` (the planned container image has 2.39); there the check reads the worktree's attributes, which only differs when a merge changed `.gitattributes`. Run on 2.39.5, the git tests pass except one: after `main` removes a `merge=union` attribute, the runner's own clean merge is refused. Every difference found makes the gate refuse a merge, never accept an edited one.
+
 **A clean merge keeps the approval (owner to confirm).** This is the agreed rule. The protection is the test run on the merged result, plus the gate above. It holds too when there is no `test` command and when both sides changed the same file; the release comment then says that the combination was not tested, or names the shared files.
 
 **A conflict at release starts its round by itself (confirmed 2026-12-30).** The person asked for a release, so stopping to ask whether to resolve would only add a step. It costs an agent turn, under the usual cost limit. The release first tests with `merge-tree`, so a conflict never leaves the worktree half merged. The orchestrator gets a new release outcome `conflict`, sets the phase to implementing, comments and sets In progress. Test or install failures start no round: as today, a comment does.
@@ -38,6 +40,14 @@ See `proposal.md`. What the code does today:
 **Keep the worktree until the push succeeds.** `wt merge --no-remove`; teardown already removes worktree and branch. The branch tip is saved as `preMergeTip` before `wt merge` squashes it. After a conflict, a rejected push or a kill, the branch is reset to it (only with a clean worktree). A rejected push otherwise behaves as `runner-managed-clones` says, and approving again now works. In a checkout listed by path, local `main` keeps the commit, as today.
 
 **Other changes.** A conflict round is an agent turn like any other: pause and usage limits (`pause-and-models`, `usage-limits`) hold it, and `main` is merged only once the turn may start. With `preview-server-status`, the reinstall runs in its per-request preview queue, and its crash detection must not restart a dev server stopped for it. Whichever is built second adjusts.
+
+**A release killed between the squash and the end** is settled first: when the branch is clean, holds exactly the content of `preMergeTip` and its tip is on the remote's default branch, the change was pushed and the request is released; otherwise the branch is put back. "Put back" happens only when the index and the files are exactly `preMergeTip`'s content, which also covers a kill halfway through the squash.
+
+**The approval is read again before merging.** Three test runs can take half an hour, so a person's withdrawal in that time counts.
+
+**A conflicted round with no server running** (after a restart) starts none before the turn, as the files hold markers; the agent then works without a preview, and it starts after the commit.
+
+**A release killed before its clean-up** used to leave nothing behind, as `wt` had removed the worktree. Now a `done` request that still has one is torn down.
 
 **Dry run** brings `main` in and tests, like a release, and merges and pushes nothing.
 

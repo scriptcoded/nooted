@@ -157,11 +157,11 @@ It lives in `apps/runner` (`@nooted/runner`, command `nooted-runner`). It is a N
 4. **Review.** The runner runs the preview, the agent makes the change and attaches screenshots, and the runner commits the worktree and records that commit as the reviewed commit. It then posts "Ready for your review: commit …" with what to do next. Each further member comment starts another round with a new reviewed commit.
 
    The runner cannot judge what a screenshot shows, but it records where the browser really ended up. The agent is told the final address, the HTTP status and the page title, with a warning when the page ended somewhere other than where it was asked to go, looks like a sign-in page, or answered with an error. When a comment attaches screenshots, the runner appends a footer to it (written by the runner, not the agent) giving each image's address, status, title and any warning. If your app has a login wall, tell the agent in `NOOTED.md` how to get past it for screenshots, or it will capture the sign-in page and the footer will say so.
-5. **Approve and release.** A member presses **Approve**. The runner re-reads the request, checks the release gates, merges and pushes, marks the request **Done**, comments the commit and tears the preview down.
+5. **Approve and release.** A member presses **Approve**. The runner re-reads the request, checks the release gates, merges and pushes (bringing in a newer default branch first, see [When main moves](#when-main-moves)), marks the request **Done**, comments the commit and tears the preview down.
 
 If an agent comments or changes the preview after approval, Nooted withdraws the approval and the request goes back to In progress. The runner does nothing about that by itself. It releases only after someone approves again, and a member's next comment resumes the agent.
 
-**Needs attention.** When a step fails in a way the runner cannot fix (a turn fails or times out, the cost limit is reached, the preview does not become ready, a merge conflicts, a push is rejected), it comments what happened and what to do, then stops. It resumes when a member comments or changes the status. `nooted-runner status` shows the reason.
+**Needs attention.** When a step fails in a way the runner cannot fix (a turn fails or times out, the cost limit is reached, the preview does not become ready, a conflict in a protected file, a push is rejected), it comments what happened and what to do, then stops. It resumes when a member comments or changes the status. `nooted-runner status` shows the reason.
 
 ### Seeing what the agent is doing
 
@@ -401,8 +401,8 @@ Each repository can describe how to run its app in `.nooted/preview.yml`. The ru
 | Field | Required | Description |
 | --- | --- | --- |
 | `version` | no | Must be `1` if present. |
-| `install` | no | Shell command run once per worktree. |
-| `setup` | no | Shell command run per worktree after `install`, for example to create a database. |
+| `install` | no | Shell command run once per worktree, and again after the default branch is merged in. It must be repeatable and must not rewrite tracked files (use `pnpm install --frozen-lockfile` or `npm ci`). |
+| `setup` | no | Shell command run per worktree after `install`, for example to create a database. It runs again when the preview restarts and after a merge, so it must be repeatable and must not rewrite tracked files. |
 | `teardown` | no | Shell command run when the request ends. Its failure is logged, not fatal. |
 | `start` | yes | The dev server command. The runner runs it as a process group and kills the whole group when the preview stops. |
 | `ready.path` | no (`/`) | Path that must answer on the request's port before the tunnel opens. |
@@ -424,7 +424,7 @@ Use them to give each worktree its own port and database. A sample for a Vite ap
 # .nooted/preview.yml
 version: 1
 
-# Once per worktree
+# Once per worktree, and again after main is merged in
 install: pnpm install --frozen-lockfile
 
 # Once per worktree, after install: a database per slot
@@ -538,21 +538,32 @@ The runner is built so that the one irreversible step, releasing, can only happe
 - **No privileged tools.** The agent is started with `--strict-mcp-config`, so only the runner's own endpoint is loaded. It has three tools (`read_request`, `comment` and `screenshot`), all scoped to its request and reached with a secret unique to its session. It never holds the Nooted OAuth token, and no tool can set status, approve, set the preview URL or release.
 - **Phase limits.** In triage and discussion, the built-in tools are `Read`, `Grep`, `Glob` and `Bash`. Edits are not available, and shell commands are limited to read-only git commands, `ls` and `cat`. In implementation, `Edit` and `Write` are added, along with `pnpm`, `npm`, `node` and `npx`, and `git add`.
 - **Denied everywhere.** `git push`, `git remote`, `git config`, `wt`, `gh`, `ssh`, `scp`, `curl`, `wget`, package publish commands, `WebFetch` and `WebSearch`.
-- **Reviewed commit.** After each agent turn, the runner commits the worktree and records the commit. Release requires that the branch tip is still that commit and the worktree is clean, so anything changed after review blocks the release.
+- **Reviewed commit.** After each agent turn, the runner commits the worktree and records the commit. Release requires that the branch tip is still that commit, or that commit with only clean merges of the default branch on it (checked against git's own merge of the same parents), and that the worktree is clean. So anything else changed after review blocks the release.
 - **Human approval.** Only a signed-in project member can press Approve in the console.
 
 Deny rules match command prefixes, and `node`, `pnpm` and `npx` can run arbitrary code. A determined or manipulated agent can therefore still do a lot as your user. What holds is the scrubbed environment, the runner-only release and the human approval, not the deny list.
 
 Release runs in the runner, after a fresh read of the request from Nooted:
 
-1. The request must be Approved, no agent turn may be running for it, the branch tip must equal the reviewed commit, and the worktree must be clean. A failed gate comments the reason and sets the request back to In progress.
-2. Changes against the merge base must not touch protected paths. The built-in list is `.nooted/`, `NOOTED.md`, `.config/wt.toml`, `.claude/`, `.github/workflows/` and top-level `.git*` files, plus any `protectedPaths`. The runner names the files and stops. That change needs normal review outside the runner.
-3. The manifest's `test` command runs in the worktree and must pass.
-4. `wt merge --no-hooks` squashes the branch, rebases it onto the default branch, fast-forwards the local default branch and removes the worktree. Nothing is pushed yet. A conflict stops here, and the request needs attention.
-5. `git push <remote> <default>` runs as a plain fast-forward push. It is never forced, and a transient failure is retried once. A rejected push needs attention (see [Repositories](#repositories) for what happens to a clone of the runner's own). If the push still fails, the merge stays local and the runner retries only the push, every 30 seconds. The push is ordinary git, so a repository's `pre-push` hook still runs.
-6. The request is marked Done, the commit is commented, and the worktree, processes and tunnel are torn down.
+1. The request must be Approved, no agent turn may be running for it, the worktree must be clean, and the branch tip must be the reviewed commit, or that commit with only clean merges of the default branch on it. A failed gate comments the reason and sets the request back to In progress.
+2. The runner fetches and merges the default branch into the request's branch (see [When main moves](#when-main-moves)). A conflict stops here, with nothing changed in the worktree.
+3. Changes compared with the default branch commit that was merged in must not touch protected paths. The built-in list is `.nooted/`, `NOOTED.md`, `.config/wt.toml`, `.claude/`, `.github/workflows/` and top-level `.git*` files, plus any `protectedPaths`. The runner names the files and stops. That change needs normal review outside the runner. A protected file that changed only on the default branch does not stop a release.
+4. If the merge brought something in, `install` and `setup` run again. Then the manifest's `test` command runs in the worktree and must pass. Neither may leave a tracked file changed or an untracked file behind.
+5. The runner fetches again. If the default branch has moved, it goes back to step 2, at most three times in one release. Then `wt merge --no-hooks --no-remove` squashes the branch into one commit on the local default branch. Nothing is pushed yet, and the worktree is kept.
+6. `git push <remote> <default>` runs as a plain fast-forward push. It is never forced, and a transient failure is retried once. A rejected push needs attention (see [Repositories](#repositories) for what happens to a clone of the runner's own); the branch is put back as it was, so approving again works. If the push still fails, the merge stays local and the runner retries only the push, every 30 seconds. The push is ordinary git, so a repository's `pre-push` hook still runs.
+7. The request is marked Done, the commit is commented, and the worktree, processes and tunnel are torn down.
 
-`--dry-run` stops after step 3.
+Releases of one repository run one at a time. `--dry-run` does steps 1 to 4, so it does merge the default branch into the request's branch, and merges and pushes nothing to the default branch.
+
+#### When main moves
+
+A request's branch is made from the default branch once. Before each implementation round and before releasing, the runner merges the newer default branch into it (a merge, not a rebase, with git hooks and rerere off), committing any leftover work first.
+
+- **In a round**, the comment says how many commits came in. If the default branch cannot be updated (no network, or a checkout listed by path that does not match its remote), the round runs on the branch as it is and says so.
+- **A conflict in a round** is resolved by the agent in that round. The comment names the files; check them. If markers are left, nothing is committed and your next comment continues the same merge. A conflict in a protected file is not given to the agent: merge that change outside the runner.
+- **A conflict at release** withdraws the approval. The runner says so in the thread and starts a round that resolves it. Try the result and approve again.
+- **A clean merge at release keeps the approval.** The tests run on the merged result. With no `test` command, nothing has tried the combination, and the release comment says so.
+- **Dependencies and preview** follow: after a merge brought something in, `install` and `setup` run again and the dev server restarts. The preview link stays the same.
 
 ## SDK
 

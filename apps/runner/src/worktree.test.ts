@@ -57,10 +57,6 @@ function advanceRemote(root: string, remote: string, file: string, content: stri
   g(other, 'push', '-q', 'origin', 'main')
 }
 
-async function until(fn: () => boolean) {
-  for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50))
-}
-
 const wm = () => createWorktreeManager({ spawner: createSpawner() })
 
 describe('branchFor', () => {
@@ -142,7 +138,7 @@ describe('worktree manager (real wt)', { skip }, () => {
     void remote
   })
 
-  it('merges: default branch advances locally, worktree removed, nothing pushed', async () => {
+  it('merges: default branch advances locally, worktree and branch kept, nothing pushed', async () => {
     const { remote, repo } = setup()
     const m = wm()
     const { path } = await m.create({ repo, branch: 'nooted/m1' })
@@ -152,7 +148,7 @@ describe('worktree manager (real wt)', { skip }, () => {
     writeFileSync(join(path, 'two.txt'), '2') // uncommitted: wt squashes it in
     const before = g(repo, 'rev-parse', 'main')
     const dry = await m.merge({ worktreePath: path, defaultBranch: 'main', dryRun: true })
-    assert.deepEqual(dry, { ok: true, merged: false, dryRun: true, commit: before, removed: false })
+    assert.deepEqual(dry, { ok: true, merged: false, dryRun: true, commit: before })
     const res = await m.merge({ worktreePath: path, defaultBranch: 'main' })
     assert.equal(res.ok, true)
     const after = g(repo, 'rev-parse', 'main')
@@ -161,8 +157,10 @@ describe('worktree manager (real wt)', { skip }, () => {
     assert.equal(g(repo, 'show', 'main:one.txt'), '1')
     assert.equal(g(repo, 'show', 'main:two.txt'), '2')
     assert.equal(g(remote, 'rev-parse', 'main'), before)
-    await until(() => !existsSync(path))
-    assert.ok(!existsSync(path))
+    assert.equal(existsSync(path), true)
+    assert.equal(g(repo, 'rev-parse', 'nooted/m1'), after)
+    await m.remove({ repo, branch: 'nooted/m1', force: true })
+    assert.equal(existsSync(path), false)
   })
 
   it('reports a rebase conflict as conflict and leaves the worktree clean', async () => {
@@ -183,5 +181,25 @@ describe('worktree manager (real wt)', { skip }, () => {
     assert.equal(g(repo, 'rev-parse', 'main'), before)
     assert.equal(g(path, 'status', '--porcelain'), '')
     assert.equal(g(path, 'branch', '--show-current'), 'nooted/c1')
+  })
+
+  it('with the default branch already merged in, gives one new commit on top of it and keeps the worktree', async () => {
+    const { repo } = setup()
+    const m = wm()
+    const { path } = await m.create({ repo, branch: 'nooted/up' })
+    writeFileSync(join(path, 'one.txt'), '1')
+    g(path, 'add', '-A')
+    g(path, 'commit', '-qm', 'one')
+    writeFileSync(join(repo, 'moved.txt'), 'm')
+    g(repo, 'add', '-A')
+    g(repo, 'commit', '-qm', 'moved')
+    const moved = g(repo, 'rev-parse', 'main')
+    g(path, 'merge', '-q', '--no-edit', 'main')
+    const res = await m.merge({ worktreePath: path, defaultBranch: 'main' })
+    assert.equal(res.ok, true)
+    assert.equal(g(repo, 'rev-parse', 'main^'), moved)
+    assert.equal(g(repo, 'rev-list', '--count', 'main'), '3')
+    assert.equal(g(repo, 'show', 'main:one.txt'), '1')
+    assert.equal(existsSync(path), true)
   })
 })

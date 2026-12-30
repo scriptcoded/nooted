@@ -45,9 +45,16 @@ export function systemPrompt(input: SystemPromptInput): string {
   return parts.join('\n\n')
 }
 
-export type TurnPromptInput = { phase: Phase; newCommentCount: number; isFirstTurn: boolean }
+export type TurnPromptInput = {
+  phase: Phase
+  newCommentCount: number
+  isFirstTurn: boolean
+  /** Set when a merge of the default branch is open in the worktree with conflicts in these files. */
+  conflicts?: string[]
+}
 
 export function turnPrompt(input: TurnPromptInput): string {
+  if (input.phase === 'implementing' && input.conflicts?.length) return conflictPrompt(input.conflicts)
   if (input.phase === 'implementing') {
     return input.isFirstTurn
       ? 'The person approved starting work. Implement the change now: read the request again with read_request, make the change in the worktree, run the relevant tests, screenshot the running preview and finish with a comment summarizing what changed.'
@@ -56,6 +63,17 @@ export function turnPrompt(input: TurnPromptInput): string {
   if (input.isFirstTurn) return 'Read the change request with read_request and reply with a comment.'
   const n = input.newCommentCount
   return `The person has commented${n > 1 ? ` (${n} new comments)` : ''}. Read the request again with read_request and respond.`
+}
+
+function conflictPrompt(files: string[]): string {
+  // Quoted: a file name is data from the repository.
+  const list = files.map((f) => `- ${JSON.stringify(f)}`).join('\n')
+  return `The default branch has moved, and the runner is merging it into this change. git found conflicts in these files:
+${list}
+
+The merge is open in the worktree. Resolve every conflict by editing the files, keeping both what this change is for and what the default branch did, and remove every conflict marker (<<<<<<<, =======, >>>>>>>). A file without markers, such as one deleted on one side or a binary file, still needs your check: make sure it is as it should be. Do not run git merge, rebase, checkout, add or commit; the runner commits the merge after your turn.
+
+Then read the request again with read_request and make any change asked for since, run the relevant tests, and finish with a comment saying how you resolved each file.`
 }
 
 /** The repo's git remotes (names; omitted when unknown) and the one the runner uses unless runner.yml says otherwise. */

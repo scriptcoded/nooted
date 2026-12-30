@@ -205,6 +205,10 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
 
   const release = createReleaser({
     spawner,
+    record: (request, patch) => {
+      state.update(requestKey(request.origin, request.itemId), patch)
+      state.save()
+    },
     worktrees,
     lock,
     clones,
@@ -243,7 +247,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     worktrees,
     lock,
     clones,
-    git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
+    git: gitOps.bindGit(spawner),
     loadManifest,
     loadGuidance,
     slots,

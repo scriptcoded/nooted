@@ -39,6 +39,18 @@ describe('turnPrompt', () => {
   })
 })
 
+describe('turnPrompt with a merge open', () => {
+  it('lists the files, quoted, and leaves the commit to the runner', () => {
+    const s = turnPrompt({ phase: 'implementing', newCommentCount: 1, isFirstTurn: false, conflicts: ['src/a.ts', 'odd\nname'] })
+    assert.match(s, /- "src\/a\.ts"\n- "odd\\nname"/)
+    assert.match(s, /remove every conflict marker/)
+    assert.match(s, /Do not run git merge.*the runner commits the merge/)
+  })
+  it('is an ordinary turn without conflicts', () => {
+    assert.match(turnPrompt({ phase: 'implementing', newCommentCount: 1, isFirstTurn: false, conflicts: [] }), /during review/)
+  })
+})
+
 describe('initPrompt', () => {
   it('documents the manifest schema and constraints', () => {
     const s = initPrompt('/repo')

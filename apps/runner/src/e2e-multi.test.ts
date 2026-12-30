@@ -305,6 +305,10 @@ async function startMulti(opts: Options) {
     const projects = createProjectRegistry({ config, spawner, log: { write: (c) => void skipLog.push(c) } })
     const release = createReleaser({
       spawner,
+      record: (request, patch) => {
+        state.update(requestKey(request.origin, request.itemId), patch)
+        state.save()
+      },
       worktrees: realWorktrees,
       readStatus: async (request) => {
         const s = await nootedFor(request.origin).getStatus(request.itemId, { projectId: request.projectId })
@@ -367,7 +371,7 @@ async function startMulti(opts: Options) {
       originStatus: (origin) => clients.status(origin),
       projects,
       worktrees,
-      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
+      git: gitOps.bindGit(spawner),
       loadManifest,
       loadGuidance,
       slots,

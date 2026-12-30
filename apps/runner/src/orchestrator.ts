@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { AgentDriver, Phase, TurnInput } from './agent.ts'
-import type { SaveWorkOptions, SaveWorkResult } from './git.ts'
+import { matchesProtected, type BringInOptions, type BroughtIn, type SaveWorkOptions, type SaveWorkResult } from './git.ts'
 import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, type AttentionCause } from './activity.ts'
 import { NeedsLoginError } from './auth.ts'
 import type { OriginStatus } from './clients.ts'
@@ -86,6 +86,13 @@ export type OrchestratorDeps = {
     snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }>
     /** Safety net before a dismissed or done request's worktree and branch are deleted. */
     saveWork(opts: SaveWorkOptions): Promise<SaveWorkResult>
+    /** Merges the default branch into a request's branch (see git.ts). */
+    bringIn(opts: BringInOptions): Promise<BroughtIn>
+    mergeInProgress(cwd: string): Promise<boolean>
+    unmergedPaths(cwd: string): Promise<string[]>
+    unresolvedPaths(cwd: string, paths: string[]): Promise<string[]>
+    abortMerge(cwd: string): Promise<void>
+    restoreBranch(opts: { cwd: string; sha: string }): Promise<boolean>
   }
   /** Read from the MAIN checkout (repo path), never a worktree. null = absent; may throw ManifestError. */
   loadManifest(repoPath: string): PreviewManifest | null
@@ -144,6 +151,8 @@ type Action = () => Promise<void>
 type TurnOk = { ok: true; text: string; silent: boolean }
 type TurnOutcome = TurnOk | { ok: false }
 type PreviewOutcome = 'ok' | 'wait' | 'failed'
+/** What bringing the default branch in did before a round: the files to resolve, and what the closing comment says. */
+type Synced = { conflicts: string[]; note: string | null }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** One-line, length-limited form of a message for log lines. */
@@ -424,6 +433,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
   }
 
+  /** Stops the dev server only, for dependencies to be installed again; the tunnel, and so the address, stays. */
+  async function stopServer(id: string): Promise<void> {
+    const l = lives.get(id)
+    const proc = l?.proc
+    if (!l || !proc) return
+    l.proc = undefined
+    try {
+      await proc.kill()
+    } catch (e) {
+      logger.warn(`${id}: killing dev server failed: ${errMsg(e)}`)
+    }
+  }
+
   async function runManifestTeardown(id: string, req: TrackedRequest): Promise<void> {
     const p = req.settings
     if (!p || req.slot === null) return
@@ -537,13 +559,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       return null
     }
     try {
-      if (opts.fresh) {
+      // Not while a merge is open: its files may hold conflict markers.
+      const merged = req.needsInstall === true && !req.conflictPaths
+      if (opts.fresh || merged) {
         const f = await step('install', manifest.install)
         if (f) return failPreview(id, f, false)
       }
       ranSetup = true
       const f = await step('setup', manifest.setup)
       if (f) return failPreview(id, f, true)
+      if (merged) patch(id, { needsInstall: false })
     } catch (e) {
       return failPreview(id, `The preview could not run its steps: ${errMsg(e)}`, ranSetup)
     }
@@ -562,7 +587,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     } catch (e) {
       return failPreview(id, `The preview did not start: ${errMsg(e)}`, true)
     }
-    l.tunnel = deps.tunnels.open({
+    // A tunnel that stayed up through a restart of the server keeps its address.
+    l.tunnel ??= deps.tunnels.open({
       port,
       ...(previewHost ? { host: previewHost } : {}),
       logSink: rlog(req, 'tunnel'),
@@ -612,7 +638,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- agent turns -------------------------------------------------------------------------------
 
-  async function runAgent(id: string, phase: Phase): Promise<TurnOutcome> {
+  async function runAgent(id: string, phase: Phase, conflicts: string[] = []): Promise<TurnOutcome> {
     const req = state.get(id)!
     const p = req.settings
     if (!p) {
@@ -642,7 +668,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       cwd: req.worktreePath!,
       sessionId: req.sessionId,
       resume: req.sessionStarted === true,
-      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn }),
+      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn, conflicts }),
       appendSystemPrompt: systemPrompt({
         phase,
         guidance: deps.loadGuidance(p.repo),
@@ -714,21 +740,112 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     patch(id, { phase: 'discussion' })
   }
 
-  /** After an implementing turn: commit, record the reviewed commit, make sure the thread shows the SHA. */
-  async function reviewAfterTurn(id: string, out: TurnOk): Promise<void> {
+  // --- keeping up with the default branch ----------------------------------------------------------
+
+  /** Puts a branch that a release squashed but did not push back to what it was. */
+  async function restoreSquashed(id: string): Promise<void> {
     const req = state.get(id)!
+    if (!req.preMergeTip || !req.worktreePath) return
+    if (await deps.git.restoreBranch({ cwd: req.worktreePath, sha: req.preMergeTip })) patch(id, { preMergeTip: null })
+    else logger.warn(`${id}: the branch was not put back on ${req.preMergeTip.slice(0, 7)}: the worktree has uncommitted changes`)
+  }
+
+  /**
+   * Brings the default branch into the request's branch before a round, or takes up a merge left open. A failure to
+   * update the default branch does not stop the round. null when the round must not run (it then needs attention).
+   */
+  async function bringMainIn(id: string): Promise<Synced | null> {
+    const req = state.get(id)!
+    const p = req.settings
+    const cwd = req.worktreePath
+    if (!p || !cwd) return { conflicts: [], note: null } // startPreview says what is wrong
+    await restoreSquashed(id)
+    if (await deps.git.mergeInProgress(cwd)) {
+      // git forgets which files conflicted once they are added, so what was recorded counts as well.
+      const conflicts = [...new Set([...(req.conflictPaths ?? []), ...(await deps.git.unmergedPaths(cwd))])]
+      patch(id, { conflictPaths: conflicts })
+      return { conflicts, note: null }
+    }
+    if (req.conflictPaths) patch(id, { conflictPaths: null })
+    const prep = await lock.run(p.repo, () => deps.worktrees.prepareRepo({ repo: p.repo, remote: p.remote }))
+    if (!prep.ok) return { conflicts: [], note: `The default branch was not brought in: ${prep.reason}.` }
+    const branch = prep.defaultBranch
+    const short = req.itemId.slice(0, 8)
+    const before = req.needsInstall === true
+    const result = await deps.git.bringIn({
+      cwd,
+      ref: `refs/heads/${branch}`,
+      message: `Merge ${branch} into ${req.branch ?? 'the branch'}`,
+      leftovers: `Nooted request ${short}: work from an earlier turn`,
+      leaveConflict: true,
+      // Recorded first, so that a runner killed during the merge still knows.
+      before: (conflicts) => void patch(id, { needsInstall: true, ...(conflicts.length ? { conflictPaths: conflicts } : {}) }),
+    })
+    if (result.kind === 'none') return { conflicts: [], note: null }
+    if (result.kind === 'merged') {
+      const n = result.commits
+      return { conflicts: [], note: `Brought in ${n} commit${n === 1 ? '' : 's'} from \`${branch}\`.` }
+    }
+    const hits = matchesProtected(result.paths, p.protectedPaths)
+    if (hits.length) {
+      await deps.git.abortMerge(cwd)
+      patch(id, { conflictPaths: null, needsInstall: before })
+      await attend(
+        id,
+        `\`${branch}\` conflicts with this change in protected files (${hits.join(', ')}), which the agent may not resolve. The worktree is as it was before the merge.`,
+        'Merge this change outside the runner, or dismiss the request.',
+      )
+      return null
+    }
+    patch(id, { conflictPaths: result.paths })
+    return { conflicts: result.paths, note: null }
+  }
+
+  // --- implementation ----------------------------------------------------------------------------
+
+  /** After an implementing turn: commit, record the reviewed commit, make sure the thread shows the SHA. */
+  async function reviewAfterTurn(id: string, out: TurnOk, synced: Synced): Promise<void> {
+    const req = state.get(id)!
+    const cwd = req.worktreePath!
     let snap: { sha: string; committed: boolean }
     try {
-      snap = await deps.git.snapshotCommit({ cwd: req.worktreePath!, message: `Nooted request ${req.itemId.slice(0, 8)}: changes from the agent` })
+      if (await deps.git.mergeInProgress(cwd)) {
+        const files = [...new Set([...(req.conflictPaths ?? []), ...(await deps.git.unmergedPaths(cwd))])]
+        const unresolved = await deps.git.unresolvedPaths(cwd, files)
+        if (unresolved.length) {
+          await attend(
+            id,
+            `The conflict with the default branch is not resolved: ${unresolved.join(', ')} still has conflict markers. Nothing was committed, and the merge is still open.`,
+            'Comment here and I will continue with the same merge.',
+          )
+          return
+        }
+      }
+      snap = await deps.git.snapshotCommit({ cwd, message: `Nooted request ${req.itemId.slice(0, 8)}: changes from the agent` })
     } catch (e) {
       await attend(id, `Could not commit the agent's changes: ${errMsg(e)}`)
       return
     }
-    patch(id, { phase: 'review', reviewedSha: snap.sha, simulatedRelease: false })
+    const resolved = state.get(id)!.conflictPaths ?? []
+    patch(id, { phase: 'review', reviewedSha: snap.sha, simulatedRelease: false, conflictPaths: null })
     const short = snap.sha.slice(0, 7)
+    const conflictLine = `The default branch conflicted with this change in ${resolved.join(', ')}. The conflicts were resolved in this round; please check those files.`
+    // After a conflict, install and the preview follow the merge only now.
+    if (resolved.length) {
+      if (state.get(id)!.needsInstall) await stopServer(id)
+      if ((await startPreview(id, { fresh: false })) === 'failed') {
+        // Still to be said: the resolution can be approved.
+        await comment(id, `${conflictLine} The resolution is commit \`${short}\`.`)
+        return
+      }
+    }
     // The agent cannot know a SHA the runner creates after its turn, so its comments never carry it: always close with a call to action.
     const next = 'Check the preview link, then press Approve to release it, or comment to ask for changes.'
-    const closing = snap.committed ? `Ready for your review: commit \`${short}\`. ${next}` : `No new changes were made in this round (commit \`${short}\`). ${next}`
+    const closing = [
+      snap.committed ? `Ready for your review: commit \`${short}\`. ${next}` : `No new changes were made in this round (commit \`${short}\`). ${next}`,
+      ...(synced.note ? [synced.note] : []),
+      ...(resolved.length ? [conflictLine] : []),
+    ].join('\n\n')
     const body = out.silent && out.text.trim() ? `${out.text.trim()}\n\n${closing}` : closing
     await comment(id, body)
   }
@@ -736,11 +853,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   async function implementJob(id: string, opts: { fresh: boolean }): Promise<void> {
     patch(id, { phase: 'implementing' })
     await refreshSettings(id)
-    const pv = await startPreview(id, opts)
-    if (pv !== 'ok') return
-    const out = await runAgent(id, 'implementing')
+    const synced = await bringMainIn(id)
+    if (!synced) return
+    // With a merge open the running server is left alone, and none is started on files with conflict markers.
+    if (!synced.conflicts.length) {
+      if (state.get(id)!.needsInstall) await stopServer(id)
+      if ((await startPreview(id, opts)) !== 'ok') return
+    }
+    const out = await runAgent(id, 'implementing', synced.conflicts)
     if (!out.ok) return
-    await reviewAfterTurn(id, out)
+    await reviewAfterTurn(id, out, synced)
   }
 
   // --- release -----------------------------------------------------------------------------------
@@ -751,10 +873,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     act(id, 'releasing', releasingText)
     if (!resumePush) await refreshSettings(id)
     let outcome: ReleaseOutcome
+    let stopped = false
     try {
       outcome = await deps.release(state.get(id)!, {
         dryRun: resumePush ? false : deps.dryRun === true,
         ...(resumePush ? { resumePush: true } : {}),
+        stopServer: () => {
+          stopped = true
+          return stopServer(id)
+        },
         onStage: (stage) => (stage === 'testing' ? act(id, 'testing', ACTIVITY_TEXT.testing) : act(id, 'releasing', releasingText)),
       })
     } catch (e) {
@@ -779,7 +906,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       case 'dry_run':
         patch(id, { phase: 'review', simulatedRelease: true })
         await comment(id, `Dry run (nothing merged or pushed): ${outcome.message}`)
+        // Otherwise nothing starts it again while the request stays approved.
+        if (stopped) await startPreview(id, { fresh: false })
         return
+      case 'conflict': {
+        patch(id, { phase: 'implementing' })
+        const req = state.get(id)!
+        await comment(
+          id,
+          `Not released: the approval no longer holds, because the default branch conflicts with this change in ${outcome.paths.join(', ') || 'some files'}. I am resolving the conflicts now; try the result and approve again.`,
+        )
+        try {
+          await nc(req).setStatus(req.itemId, 'in_progress')
+        } catch (e) {
+          await attend(id, `Could not set the request back to In progress: ${errMsg(e)}`, DEFAULT_TODO, 'implementing')
+          return
+        }
+        // Until the next poll; a round that needs attention must not take the old status for a later change of it.
+        const entry = cache.get(id)
+        if (entry) cache.set(id, { ...entry, status: 'in_progress', approved: false })
+        await implementJob(id, { fresh: false })
+        return
+      }
       case 'gate_failed':
         patch(id, { phase: 'review' })
         await comment(id, `Not released: ${outcome.message}\n\nThe request is back In progress. Approve again after it is fixed.`)
@@ -912,6 +1060,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const e = cache.get(id)
 
     if (req.phase === 'done') {
+      // A runner killed between the release and the clean-up: the worktree is still there.
+      if (req.worktreePath) return () => teardown(id, 'released')
       if (e && ended(e.status)) {
         activity.clear(id)
         state.remove(id)
@@ -971,14 +1121,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         if (req.simulatedRelease) patch(id, { simulatedRelease: false })
         if (newComment(req, e) && settled(id, e)) {
-          return async () => {
-            patch(id, { phase: 'implementing' })
-            await refreshSettings(id)
-            const pv = await startPreview(id, { fresh: false })
-            if (pv !== 'ok') return
-            const out = await runAgent(id, 'implementing')
-            if (out.ok) await reviewAfterTurn(id, out)
-          }
+          return () => implementJob(id, { fresh: false })
         }
         if (!live(id).proc) {
           return async () => {
@@ -1231,6 +1374,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     await fillCache()
     const merged = await settleInterruptedMerges()
     for (const r of state.list()) {
+      if (r.phase === 'done' && r.slot !== null) deps.slots.reserve(r.slot) // held until it is torn down
       if (r.phase === 'done' || !r.worktreePath) continue
       const id = keyOf(r)
       if (untrusted(r.origin)) {
@@ -1244,7 +1388,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           continue
         }
         if (r.slot !== null) deps.slots.release(r.slot)
-        patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false })
+        patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false, needsInstall: false, conflictPaths: null, preMergeTip: null })
         spawnJob(id, () =>
           attend(
             id,
@@ -1259,9 +1403,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       if (r.slot !== null) deps.slots.reserve(r.slot)
       ensureSession(id)
+      const e = cache.get(id)
+      // A release killed after its squash: put the branch back, unless that release is about to be finished.
+      if (r.preMergeTip && r.phase !== 'push_pending' && !(r.phase === 'releasing' && e?.approved)) {
+        try {
+          await restoreSquashed(id)
+        } catch (err) {
+          logger.warn(`${id}: could not put the branch back: ${errMsg(err)}`)
+        }
+      }
       // Processes died with the previous runner; they are never adopted. Only a request in review that is
       // not approved gets its preview back (implementing restarts it in its own job; approved goes to release).
-      const e = cache.get(id)
       if (r.phase === 'review' && e && !e.approved && !ended(e.status)) {
         spawnJob(id, async () => {
           await startPreview(id, { fresh: false })

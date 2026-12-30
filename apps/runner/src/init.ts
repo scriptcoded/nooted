@@ -144,7 +144,7 @@ export async function runInit(deps: InitDeps, project: InitProject): Promise<num
       resume: false,
       prompt: initPrompt(repo, { projectId: project.id, ...(project.origin ? { origin: project.origin } : {}) }, { ...(remotes ? { names: remotes } : {}), defaultRemote }),
       appendSystemPrompt: INIT_SYSTEM_PROMPT,
-      ...(project.model ? { model: project.model } : {}),
+      ...(project.model ? { models: { triageModel: project.model, workModel: project.model } } : {}),
       timeoutMs: deps.turnTimeoutMs,
       logTo: deps.logger.forRequest('init', 'agent'),
     })

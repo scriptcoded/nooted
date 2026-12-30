@@ -17,6 +17,7 @@ import { createOrchestrator, NoUsableOriginError, type Orchestrator, type Orches
 import { sameOrigin } from './origin.ts'
 import { createSlotAllocator } from './procs.ts'
 import type { FailedCheck } from './procs.ts'
+import { modelSetup } from './models.ts'
 import { createReleaser } from './release.ts'
 import { createSpawner } from './spawn.ts'
 import { createWorktreeManager } from './worktree.ts'
@@ -345,7 +346,7 @@ function harness(o: Opts = {}) {
     },
   }
 
-  const turns: TurnInput[] = []
+  const turns: (TurnInput & { model: string | undefined })[] = []
   const agentCtl: { behave: (i: TurnInput) => Promise<TurnResult> | TurnResult; gate: Promise<void> | null } = {
     gate: null,
     behave: (i) => {
@@ -356,7 +357,8 @@ function harness(o: Opts = {}) {
   }
   const agent = {
     runTurn: async (i: TurnInput) => {
-      turns.push(i)
+      // With the model the driver would pass for it.
+      turns.push({ ...i, model: modelSetup(i.phase, i.models).model })
       if (agentCtl.gate) await agentCtl.gate
       return agentCtl.behave(i)
     },

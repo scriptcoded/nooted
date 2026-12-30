@@ -3,7 +3,8 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { agentEnv, buildArgs, createAgentDriver, modelEnv, toolPolicy, type Phase, type TurnInput } from './agent.ts'
+import { agentEnv, buildArgs, createAgentDriver, toolPolicy, type Phase, type TurnInput } from './agent.ts'
+import { modelSetup } from './models.ts'
 import { createSpawner } from './spawn.ts'
 
 const spawner = createSpawner({ killGraceMs: 300 })
@@ -37,7 +38,7 @@ function input(over: Partial<TurnInput> = {}): TurnInput {
     prompt: 'do it',
     appendSystemPrompt: 'RULES',
     toolUrl: 'http://127.0.0.1:1234/s/secret',
-    model: 'sonnet',
+    models: { triageModel: 'sonnet', workModel: 'opus' },
     timeoutMs: 10_000,
     budgetUsd: 1.5,
     ...over,
@@ -155,11 +156,13 @@ describe('delegation and models', () => {
   })
 
   it('takes the Sonnet model the environment names for the background calls', () => {
-    assert.equal(modelEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'eu.sonnet' }).ANTHROPIC_DEFAULT_HAIKU_MODEL, 'eu.sonnet')
+    assert.equal(modelSetup('triage', undefined, { ANTHROPIC_DEFAULT_SONNET_MODEL: 'eu.sonnet' }).env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'eu.sonnet')
   })
 
-  it('never passes a Haiku model', () => {
-    for (const model of ['haiku', 'claude-haiku-4-5', 'Haiku']) assert.ok(!buildArgs(input({ model })).includes('--model'), model)
+  it('passes the model of the phase, and never a Haiku one', () => {
+    const models = { triageModel: 'sonnet', workModel: 'opus' }
+    assert.deepEqual(PHASES.map((phase) => val(buildArgs(input({ phase, models })), '--model')), ['sonnet', 'sonnet', 'opus', 'sonnet'])
+    for (const m of ['haiku', 'claude-haiku-4-5', 'Haiku']) assert.ok(!buildArgs(input({ models: { triageModel: m, workModel: m } })).includes('--model'), m)
   })
 })
 

@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT_MODELS, type AgentSettings } from '@nooted/shared/agent-settings'
+import type { AgentSettings } from '@nooted/shared/agent-settings'
 import { DEFAULT_USAGE_SETTINGS, holdFor, type Hold, type Usage } from '@nooted/shared/usage'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -11,6 +11,7 @@ import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import type { DeploymentChecker } from './deployments.ts'
 import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
+import { chooseModels, type ProjectModels } from './models.ts'
 import { NootedToolError, type AgentActivityState, type ChangeEntry, type NootedClient } from './nooted-client.ts'
 import { dirname } from 'node:path'
 import { sameOrigin } from './origin.ts'
@@ -355,22 +356,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const noteAgent = (p: { origin: string; projectId: string }, agent: AgentSettings | undefined) => void agents.set(agentKey(p), agent ?? null)
   const paused = (r: TrackedRequest) => agents.get(agentKey(r))?.paused === true
 
-  /**
-   * The model of a turn: what Nooted says for its phase, over anything a file says. A server that says nothing
-   * leaves it to the files, except that no session runs on Haiku.
-   */
-  function modelFor(req: TrackedRequest, settings: RequestSettings, phase: Phase): string {
-    const agent = agents.get(agentKey(req))
-    const file = settings.model
-    const usable = !agent && file && !/haiku/i.test(file) ? file : null
-    if (file && !usable && !modelNoted.has(`${settings.repo}\0${file}`)) {
-      modelNoted.add(`${settings.repo}\0${file}`)
-      const why = agent ? 'the models are chosen in Nooted' : 'no session runs on Haiku'
-      logger.info(`the model "${file}" in the settings of ${settings.repo} is not used: ${why}`)
+  /** The models of a request's turns: Nooted's, over anything a file says. Logs once per value that isn't used. */
+  function modelsFor(req: TrackedRequest, settings: RequestSettings): ProjectModels {
+    const { models, unused } = chooseModels(agents.get(agentKey(req)), settings.model)
+    const noted = `${settings.repo}\0${settings.model}`
+    if (unused && !modelNoted.has(noted)) {
+      modelNoted.add(noted)
+      logger.info(`the model "${settings.model}" in the settings of ${settings.repo} is not used: ${unused}`)
     }
-    if (usable) return usable
-    const models = agent ?? DEFAULT_AGENT_MODELS
-    return phase === 'implementing' ? models.workModel : models.triageModel
+    return models
   }
 
   // --- usage limits ------------------------------------------------------------------------------
@@ -851,7 +845,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       timeoutMs: phase === 'implementing' ? config.turnTimeoutMs : config.triageTimeoutMs,
       logTo: rlog(req, 'agent'),
       env: l.env ?? { NOOTED_ITEM: req.itemId },
-      model: modelFor(req, p, phase),
+      models: modelsFor(req, p),
       budgetUsd: limit - req.costUsd,
     }
     clearHold(id)

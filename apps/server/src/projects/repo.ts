@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { DEFAULT_AGENT_MODELS } from '@nooted/shared/agent-settings'
-import type { AgentModel, AgentModels } from '@nooted/shared/agent-settings'
+import { DEFAULT_AGENT_MODELS, DEFAULT_GO_MODELS, DEFAULT_PROVIDER } from '@nooted/shared/agent-settings'
+import type { AgentModel, AgentModels, AgentProvider, GoModel, GoModels } from '@nooted/shared/agent-settings'
 import type { Kysely } from 'kysely'
 import type { AuthUser } from '../auth/middleware.ts'
 import type { BlobStore } from '../blobs.ts'
@@ -10,19 +10,30 @@ export const DEFAULT_RETENTION_DAYS = 90
 
 /** What anyone who can see a project gets. */
 export type ProjectRef = { id: string; name: string }
-export type ProjectSummary = ProjectRef & { publicKey: string; retentionDays: number | null } & AgentModels
+export type ProjectSummary = ProjectRef & { publicKey: string; retentionDays: number | null } & AgentChoice
+/** What an admin chooses about a project's agent. */
+export type AgentChoice = AgentModels & GoModels & { provider: AgentProvider }
 
 const toRef = (row: ProjectRef): ProjectRef => ({ id: row.id, name: row.name })
 
-type ProjectRow = { id: string; name: string; public_key: string; retention_days: number | null; triage_model: string; work_model: string }
+type ProjectRow = { id: string; name: string; public_key: string; retention_days: number | null; triage_model: string; work_model: string; provider: string; go_triage_model: string; go_work_model: string }
+
+type ChoiceRow = Pick<ProjectRow, 'triage_model' | 'work_model' | 'provider' | 'go_triage_model' | 'go_work_model'>
+
+const toChoice = (row: ChoiceRow): AgentChoice => ({
+  provider: row.provider as AgentProvider,
+  triageModel: row.triage_model as AgentModel,
+  workModel: row.work_model as AgentModel,
+  goTriageModel: row.go_triage_model as GoModel,
+  goWorkModel: row.go_work_model as GoModel,
+})
 
 const toSummary = (row: ProjectRow): ProjectSummary => ({
   id: row.id,
   name: row.name,
   publicKey: row.public_key,
   retentionDays: row.retention_days,
-  triageModel: row.triage_model as AgentModel,
-  workModel: row.work_model as AgentModel,
+  ...toChoice(row),
 })
 
 export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
@@ -43,7 +54,14 @@ export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
         created_at: Date.now(),
       }
       await db.insertInto('projects').values(row).execute()
-      return toSummary({ ...row, triage_model: DEFAULT_AGENT_MODELS.triageModel, work_model: DEFAULT_AGENT_MODELS.workModel })
+      return toSummary({
+        ...row,
+        provider: DEFAULT_PROVIDER,
+        triage_model: DEFAULT_AGENT_MODELS.triageModel,
+        work_model: DEFAULT_AGENT_MODELS.workModel,
+        go_triage_model: DEFAULT_GO_MODELS.goTriageModel,
+        go_work_model: DEFAULT_GO_MODELS.goWorkModel,
+      })
     },
 
     /** Settings are for admins: a member gets id and name. */
@@ -82,17 +100,24 @@ export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
       }
     },
 
-    async models(id: string): Promise<AgentModels> {
-      const row = await db.selectFrom('projects').select(['triage_model', 'work_model']).where('id', '=', id).executeTakeFirstOrThrow()
-      return { triageModel: row.triage_model as AgentModel, workModel: row.work_model as AgentModel }
+    async agentChoice(id: string): Promise<AgentChoice> {
+      const row = await db
+        .selectFrom('projects')
+        .select(['triage_model', 'work_model', 'provider', 'go_triage_model', 'go_work_model'])
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+      return toChoice(row)
     },
 
-    async update(id: string, patch: { name?: string; retentionDays?: number | null } & Partial<AgentModels>) {
-      const set: { name?: string; retention_days?: number | null; triage_model?: AgentModel; work_model?: AgentModel } = {}
+    async update(id: string, patch: { name?: string; retentionDays?: number | null } & Partial<AgentChoice>) {
+      const set: { name?: string; retention_days?: number | null; triage_model?: AgentModel; work_model?: AgentModel; provider?: AgentProvider; go_triage_model?: GoModel; go_work_model?: GoModel } = {}
       if (patch.name !== undefined) set.name = patch.name
       if (patch.retentionDays !== undefined) set.retention_days = patch.retentionDays
       if (patch.triageModel !== undefined) set.triage_model = patch.triageModel
       if (patch.workModel !== undefined) set.work_model = patch.workModel
+      if (patch.provider !== undefined) set.provider = patch.provider
+      if (patch.goTriageModel !== undefined) set.go_triage_model = patch.goTriageModel
+      if (patch.goWorkModel !== undefined) set.go_work_model = patch.goWorkModel
       if (Object.keys(set).length > 0) await db.updateTable('projects').set(set).where('id', '=', id).execute()
     },
 

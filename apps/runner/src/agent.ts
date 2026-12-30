@@ -1,5 +1,6 @@
+import { goCost } from './go.ts'
 import type { LogSink } from './log.ts'
-import { modelSetup, type ProjectModels } from './models.ts'
+import { goSetup, modelSetup, type ProjectModels } from './models.ts'
 import type { RunResult, Spawner } from './spawn.ts'
 import { jsonLines, parseRateLimitEvent, type UsageWindows } from './usage.ts'
 
@@ -29,6 +30,9 @@ import { jsonLines, parseRateLimitEvent, type UsageWindows } from './usage.ts'
  *   NOOTED.md and .nooted/.
  * - `--settings` outranks the user's and the repo's settings files, so its `env`
  *   holds there too; see models.ts for what keeps a session away from Haiku.
+ * - On OpenCode Go (`TurnInput.go`) the same Claude Code runs with another address, the Go key and a settings
+ *   folder of the runner's own. --max-budget-usd is left out, since Claude Code would price Go's models wrongly;
+ *   the cost is counted here from the tokens.
  * - Not passed: --setting-sources. The user's own settings (and their
  *   permission allow rules) still load; the hard limits come from --tools and
  *   the deny list.
@@ -141,18 +145,24 @@ const ALWAYS_REMOVED = new Set([
   'NOOTED_PREVIEW_HOST',
 ])
 const SECRETISH = /(TOKEN|SECRET|PASSWORD|API_KEY)/i
+// What must not come along to OpenCode Go: every Claude sign-in and whatever would send the work somewhere else.
+const NOT_ON_GO = /^(ANTHROPIC_|AWS_|CLOUD_ML_|CLAUDE_CODE_(OAUTH|API_KEY|USE_|CLIENT_)|CLAUDE_CONFIG_DIR$|GOOGLE_APPLICATION_CREDENTIALS$)/
+
+/** A turn on OpenCode Go: the key, and the settings folder of Go sessions. */
+export type GoTurn = { key: string; configDir: string }
 
 /**
  * Environment for the agent process: base env minus credentials, plus settings
  * that make git fail rather than prompt or authenticate. `extra` (the isolation
  * env: NOOTED_PORT, NOOTED_SLOT, ...) is applied after the base, and the model
- * settings last, so that neither replaces them.
+ * settings last, so that neither replaces them. With `go`, no Claude sign-in is passed on, only the Go key.
  */
-export function agentEnv(base: NodeJS.ProcessEnv = process.env, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function agentEnv(base: NodeJS.ProcessEnv = process.env, extra: Record<string, string> = {}, go?: GoTurn & { env: Record<string, string> }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined) continue
     if (ALWAYS_REMOVED.has(k)) continue
+    if (go && NOT_ON_GO.test(k)) continue
     // GIT_CONFIG_* from the parent could re-add a credential helper; replaced below.
     if (k === 'GIT_CONFIG_COUNT' || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k) || k === 'GIT_CONFIG_GLOBAL' || k === 'GIT_CONFIG_SYSTEM') continue
     if (SECRETISH.test(k) && !AUTH_EXCEPTIONS.test(k)) continue
@@ -169,8 +179,9 @@ export function agentEnv(base: NodeJS.ProcessEnv = process.env, extra: Record<st
     GIT_CONFIG_KEY_1: 'core.hooksPath',
     GIT_CONFIG_VALUE_1: '/dev/null',
   })
-  // The model settings are the same in every phase.
-  Object.assign(env, extra, modelSetup('triage', undefined, base).env)
+  // On Claude the model settings are the same in every phase.
+  if (go) Object.assign(env, extra, go.env, { ANTHROPIC_AUTH_TOKEN: go.key, CLAUDE_CONFIG_DIR: go.configDir })
+  else Object.assign(env, extra, modelSetup('triage', undefined, base).env)
   return env
 }
 
@@ -192,6 +203,8 @@ export type TurnInput = {
   logTo?: LogSink
   /** Extra env for the agent (NOOTED_PORT, NOOTED_SLOT, NOOTED_ITEM). */
   env?: Record<string, string>
+  /** Set to run on OpenCode Go; `models` then names Go models. */
+  go?: GoTurn
 }
 
 export type TurnResult = (
@@ -222,10 +235,10 @@ export function buildArgs(input: TurnInput, baseEnv: NodeJS.ProcessEnv = process
   // Single comma-separated value each: the options are variadic and would swallow later args otherwise.
   args.push('--allowedTools', policy.allowed.join(','))
   args.push('--disallowedTools', policy.disallowed.join(','))
-  const { model, settings } = modelSetup(input.phase, input.models, baseEnv)
+  const { model, settings } = input.go ? goSetup(input.phase, input.models) : modelSetup(input.phase, input.models, baseEnv)
   if (model) args.push('--model', model)
   args.push('--settings', settings)
-  if (input.budgetUsd !== undefined) args.push('--max-budget-usd', String(Math.max(0.01, input.budgetUsd)))
+  if (input.budgetUsd !== undefined && !input.go) args.push('--max-budget-usd', String(Math.max(0.01, input.budgetUsd)))
   return args
 }
 
@@ -252,7 +265,10 @@ export function createAgentDriver(deps: {
   binary?: string
   /** Base environment to scrub (default process.env). */
   baseEnv?: NodeJS.ProcessEnv
+  /** The clock of Go's peak hours (default Date.now). */
+  now?: () => number
 }): AbortableAgentDriver {
+  const now = deps.now ?? Date.now
   const binary = deps.binary ?? 'claude'
   const inflight = new Set<AbortController>()
   const driver: AbortableAgentDriver = {
@@ -264,10 +280,11 @@ export function createAgentDriver(deps: {
       const controller = new AbortController()
       inflight.add(controller)
       let r
+      const startedAt = now()
       try {
         r = await deps.spawner.run(binary, args, {
           cwd: input.cwd,
-          env: agentEnv(deps.baseEnv ?? process.env, input.env),
+          env: agentEnv(deps.baseEnv ?? process.env, input.env, input.go ? { ...input.go, env: goSetup(input.phase, input.models).env } : undefined),
           timeoutMs: input.timeoutMs,
           signal: controller.signal,
         })
@@ -282,14 +299,18 @@ export function createAgentDriver(deps: {
       input.logTo?.write(`${r.stderr}${result ? JSON.stringify(result) : r.stdout.slice(-4000)}\n`)
       input.logTo?.end?.()
       const figures = messages.findLast((m) => m.type === 'rate_limit_event' && parseRateLimitEvent(m))
-      return { ...outcome(input, r, parseResult(result), controller.signal.aborted), ...(figures ? { usage: parseRateLimitEvent(figures)! } : {}) }
+      const parsed = parseResult(result)
+      const done = outcome(input, r, parsed, controller.signal.aborted)
+      // Go's figures are read from OpenCode, not from here.
+      if (input.go) return { ...done, costUsd: goCost(messages, startedAt, now()) }
+      return { ...done, ...(figures ? { usage: parseRateLimitEvent(figures)! } : {}) }
     },
   }
 
   function outcome(input: TurnInput, r: RunResult, parsed: Parsed | null, aborted: boolean): TurnResult {
     if (aborted) return { ok: false, reason: 'error', message: 'aborted', costUsd: parsed?.cost ?? 0 }
     const cost = parsed?.cost ?? 0
-    if (parsed && parsed.cost === null) deps.log?.warn('claude result had no cost field; counting 0')
+    if (parsed && parsed.cost === null && !input.go) deps.log?.warn('claude result had no cost field; counting 0')
     if (r.timedOut) return { ok: false, reason: 'timeout', message: `turn exceeded ${input.timeoutMs} ms`, costUsd: cost }
     if (!parsed) {
       return { ok: false, reason: 'error', message: `unparseable claude output (exit ${r.code}): ${(r.stderr || r.stdout).slice(0, 500)}`, costUsd: 0 }

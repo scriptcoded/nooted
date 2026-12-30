@@ -9,6 +9,7 @@ import { summarizeUserAgent } from '@nooted/shared/ua'
 import { ApiError, feedbackItemQuery } from '../../../../../queries.ts'
 import { absoluteTime, isHttpUrl, pageLabel } from '../../../../../format.ts'
 import { Sidebar } from '../../../../../quiet/Sidebar.tsx'
+import { ContinueWithClaude } from '../../../../../quiet/ContinueWithClaude.tsx'
 import { RequestMenu } from '../../../../../quiet/RequestMenu.tsx'
 import { ANSWERABLE, StatusBox } from '../../../../../quiet/StatusBox.tsx'
 import { Thread } from '../../../../../quiet/Thread.tsx'
@@ -88,6 +89,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
         history={data.history}
         canOpenPreview={openable}
       />
+      <ContinueWithClaude projectId={projectId} itemId={itemId} claude={data.claude} />
       {/* While the box asks the question, its message leaves it out. */}
       <Thread projectId={projectId} itemId={itemId} thread={thread} asking={ANSWERABLE.includes(view.kind) && reply?.question ? reply.askedIn : null} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />
     </>

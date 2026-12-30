@@ -8,7 +8,7 @@ import type { AgentSettings } from '@nooted/shared/agent-settings'
 import type { TurnInput, TurnResult } from './agent.ts'
 import { NeedsLoginError } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
-import type { Hold, Usage } from '@nooted/shared/usage'
+import type { GoUsage, Hold, Usage } from '@nooted/shared/usage'
 import { bindGit } from './git.ts'
 import { parseManifest, type PreviewManifest } from './manifest.ts'
 import { NootedToolError, type ChangeEntry, type NootedClient } from './nooted-client.ts'
@@ -17,6 +17,7 @@ import { createOrchestrator, NoUsableOriginError, type Orchestrator, type Orches
 import { sameOrigin } from './origin.ts'
 import { createSlotAllocator } from './procs.ts'
 import type { FailedCheck } from './procs.ts'
+import type { GoUsageRead } from './go.ts'
 import { modelSetup } from './models.ts'
 import { createReleaser } from './release.ts'
 import { createSpawner } from './spawn.ts'
@@ -52,7 +53,7 @@ type Opts = {
   project?: Partial<ResolvedProject>
   previewDomain?: string
   /** Extra orchestrator dependencies, replacing the fakes (lock, clones, or real git). */
-  deps?: Partial<Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'git' | 'worktrees' | 'pathExists' | 'release' | 'heartbeatFile' | 'deployments'>>
+  deps?: Partial<Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'git' | 'worktrees' | 'pathExists' | 'release' | 'heartbeatFile' | 'deployments' | 'go'>>
 }
 
 function harness(o: Opts = {}) {
@@ -74,6 +75,7 @@ function harness(o: Opts = {}) {
     const activity: { id: string; state: string; detail?: string; hold?: Hold }[] = []
     const sync = {
       calls: [] as { projectId: string; usage?: Usage | 'unknown' }[],
+      go: [] as unknown[],
       fail: null as string | null,
       result: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] as string[] },
     }
@@ -106,7 +108,8 @@ function harness(o: Opts = {}) {
         if (state !== 'held') sync.result.runAnyway = sync.result.runAnyway.filter((x) => x !== id)
       },
       sync,
-      syncUsage: async (projectId: string, usage?: Usage | 'unknown') => {
+      syncUsage: async (projectId: string, usage?: Usage | 'unknown', go?: unknown) => {
+        if (go !== undefined) sync.go.push(structuredClone(go))
         sync.calls.push({ projectId, ...(usage !== undefined ? { usage } : {}) })
         if (sync.fail) throw new Error(sync.fail)
         return structuredClone(sync.result)
@@ -3342,5 +3345,117 @@ describe('deployment checks', () => {
     assert.equal(stopped, false)
     await h.orch.shutdown()
     assert.equal(stopped, true)
+  })
+})
+
+describe('OpenCode Go', () => {
+  const MIN = 60_000
+  type H = ReturnType<typeof harness>
+  type GoCtl = { key: string | null; read: GoUsageRead }
+  function withGo(key: string | null = 'oc_sk_1') {
+    const ctl: GoCtl = { key, read: { kind: 'failed', problem: 'not read' } }
+    const h = harness({ deps: { go: { key: () => ctl.key, usage: async () => ctl.read, configDir: '/state/claude-go' } } })
+    says(h)
+    return Object.assign(h, { goCtl: ctl })
+  }
+  const says = (h: H, provider = 'opencode_go', claudeItems: string[] = []) =>
+    void (h.nooted.says.agent = { paused: false, triageModel: 'sonnet', workModel: 'opus', provider: provider as 'claude', goTriageModel: 'deepseek-v4.1-flash', goWorkModel: 'deepseek-v4.1-flash', claudeItems })
+  const figures = (h: H, percent: number, resetIn: number): GoUsageRead => ({
+    kind: 'ok',
+    usage: { readAt: h.now(), fiveHour: { percent, resetsAt: h.now() + resetIn }, weekly: null, monthly: null },
+  })
+  const state = (h: H) => h.reports('r1').at(-1)?.state
+  const ran = (h: H) => h.turns.map((t) => [t.phase, t.go ? 'go' : 'claude', t.model, t.resume])
+
+  it('runs the steps on Go with the Go models and one session', async () => {
+    const h = withGo()
+    await toReview(h)
+    assert.deepEqual(ran(h), [['triage', 'go', 'deepseek-v4.1-flash', false], ['implementing', 'go', 'deepseek-v4.1-flash', true]])
+    assert.deepEqual(h.turns[0]!.go, { key: 'oc_sk_1', configDir: '/state/claude-go' })
+  })
+
+  it('uses Claude while there is no key, says so once, and starts a new session when there is one', async () => {
+    const h = withGo(null)
+    await toReview(h)
+    assert.deepEqual(ran(h), [['triage', 'claude', 'sonnet', false], ['implementing', 'claude', 'opus', true]])
+    assert.equal(h.logs.filter((l) => l.includes('there is no Go key')).length, 1)
+    h.goCtl.key = 'oc_sk_1'
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual(ran(h).at(-1), ['implementing', 'go', 'deepseek-v4.1-flash', false])
+    assert.notEqual(h.turns.at(-1)!.sessionId, h.turns[0]!.sessionId)
+    assert.match(h.turns.at(-1)!.prompt, /Another session worked on this request/)
+  })
+
+  it('continues one request with Claude in a new session', async () => {
+    const h = withGo()
+    await toReview(h)
+    says(h, 'opencode_go', ['r1'])
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual(ran(h).at(-1), ['implementing', 'claude', 'opus', false])
+    assert.match(h.turns.at(-1)!.prompt, /Another session worked on this request/)
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual(ran(h).at(-1), ['implementing', 'claude', 'opus', true])
+    assert.doesNotMatch(h.turns.at(-1)!.prompt, /Another session/)
+  })
+
+  it('waits at 90% of Go’s limits and not at Claude’s', async () => {
+    const h = withGo()
+    h.usageCtl.reading = { readAt: h.now(), fiveHour: { percent: 99, resetsAt: h.now() + 600 * MIN }, weekly: null }
+    h.goCtl.read = figures(h, 90, 20 * MIN)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.deepEqual([h.turns.length, state(h), h.reports('r1').at(-1)?.hold?.reason], [0, 'held', 'go_five_hour'])
+    h.goCtl.read = figures(h, 3, 300 * MIN)
+    h.advance(21 * MIN)
+    await h.settle()
+    assert.deepEqual(ran(h).map((r) => r[1]), ['go'])
+  })
+
+  it('lets a request that Claude’s limit held go on when it runs on Go, and the other way round', async () => {
+    const h = withGo()
+    says(h, 'claude')
+    h.usageCtl.reading = { readAt: h.now(), fiveHour: { percent: 99, resetsAt: h.now() + 600 * MIN }, weekly: null }
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.req('r1')!.hold?.reason, 'five_hour')
+    says(h, 'opencode_go')
+    await h.settle()
+    assert.deepEqual(ran(h).map((r) => r[1]), ['go'])
+    h.goCtl.read = figures(h, 100, 600 * MIN)
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.req('r1')!.hold?.reason, 'go_five_hour')
+    h.usageCtl.reading = { readAt: h.now(), fiveHour: null, weekly: null }
+    says(h, 'opencode_go', ['r1'])
+    await h.settle()
+    assert.deepEqual(ran(h).map((r) => r[1]), ['go', 'claude'])
+  })
+
+  it('tells Nooted whether the key works, with Go’s figures', async () => {
+    const h = withGo(null)
+    await h.boot()
+    assert.deepEqual(h.nooted.sync.go.at(-1), { key: 'missing', usage: null })
+    h.goCtl.key = 'oc_sk_1'
+    h.goCtl.read = figures(h, 12, 60 * MIN)
+    await h.settle()
+    assert.deepEqual(h.nooted.sync.go.at(-1), { key: 'ok', usage: (h.goCtl.read as { usage: GoUsage }).usage })
+    h.goCtl.read = { kind: 'rejected', status: 401 }
+    h.advance(6 * MIN)
+    await h.settle()
+    assert.deepEqual(h.nooted.sync.go.at(-1), { key: 'rejected', usage: null })
+  })
+
+  it('does not fall back to Claude when the key is refused', async () => {
+    const h = withGo()
+    h.goCtl.read = { kind: 'rejected', status: 401 }
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.deepEqual(ran(h).map((r) => r[1]), ['go'])
   })
 })

@@ -1108,6 +1108,12 @@ describe('/mcp', () => {
         assert.deepEqual(first.r.structuredContent, { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] })
         assert.deepEqual(await stored(), usage)
 
+        const go = { key: 'ok', usage: { readAt: 1_800_000_000_000, fiveHour: { percent: 10, resetsAt: 1_800_000_100_000 }, weekly: null, monthly: { percent: 100, resetsAt: 1_800_500_000_000, limited: true } } }
+        assert.ok(!(await s.call(c, 'sync_usage', { projectId: 'p1', go })).isError)
+        assert.deepEqual((await createAgentRepo(s.t.db).get('p1')).go, go)
+        assert.ok(!(await s.call(c, 'sync_usage', { projectId: 'p1', go: { key: 'missing', usage: null } })).isError)
+        assert.deepEqual(await stored(), usage)
+
         await s.call(c, 'set_agent_activity', { itemId: id, state: 'held', reason: 'weekly', until: 1_800_000_000_000 })
         assert.equal(await createActivityRepo(s.t.db).runAnyway(id), true)
         await createAgentRepo(s.t.db).setSettings('p1', { fiveHourMark: 80 })
@@ -1242,12 +1248,26 @@ describe('/mcp', () => {
         const res = await s.call(c, 'list_changes', { projectId })
         return res.r.structuredContent as { entries: unknown[]; agent: unknown }
       }
-      assert.deepEqual(await agent(), { entries: [], nextCursor: null, agent: { paused: false, triageModel: 'sonnet', workModel: 'opus' } })
+      const choice = { provider: 'opencode_go', triageModel: 'sonnet', workModel: 'opus', goTriageModel: 'deepseek-v4.1-flash', goWorkModel: 'deepseek-v4.1-flash', claudeItems: [] as string[] }
+      assert.deepEqual(await agent(), { entries: [], nextCursor: null, agent: { paused: false, ...choice } })
       await s.t.db.insertInto('agent_pause').values({ id: 1, paused_by: 'Ada', paused_at: 1 }).execute()
-      assert.deepEqual((await agent()).agent, { paused: true, triageModel: 'sonnet', workModel: 'opus' })
+      assert.deepEqual((await agent()).agent, { paused: true, ...choice })
       await s.t.db.updateTable('projects').set({ work_model: 'sonnet' }).where('id', '=', 'p1').execute()
       const after = await agent()
-      assert.deepEqual([after.entries, after.agent], [[], { paused: true, triageModel: 'sonnet', workModel: 'sonnet' }])
+      assert.deepEqual([after.entries, after.agent], [[], { paused: true, ...choice, workModel: 'sonnet' }])
+      await c.close()
+    })
+
+    it('names the unfinished requests that continue with Claude, without any activity', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const changes = async () => (await s.call(c, 'list_changes', { projectId: 'p1', since: Date.now() + 60_000 })).r.structuredContent as { entries: unknown[]; agent: { claudeItems: string[] } }
+      assert.deepEqual((await changes()).agent.claudeItems, [])
+      await createAgentRepo(s.t.db).continueWithClaude(id, 1)
+      assert.deepEqual([(await changes()).entries, (await changes()).agent.claudeItems], [[], [id]])
+      await s.t.db.updateTable('feedback_items').set({ status: 'done' }).where('id', '=', id).execute()
+      assert.deepEqual((await changes()).agent.claudeItems, [])
       await c.close()
     })
 

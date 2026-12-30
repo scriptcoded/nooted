@@ -113,12 +113,12 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `get_feedback` | One change request as a Markdown digest, with images of up to 4 captures. |
 | `get_capture_frames` | One capture as images: a recording as up to 6 captioned stills in time order. `commentId` (optional) names the report comment the capture belongs to; the default is the original request. Take it from the digest. |
 | `set_feedback_status` | Sets the status to `new`, `in_progress`, `done` or `dismissed`. Needs write access. Cannot set `approved`. |
-| `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. The structured result also has `agent`: whether agent work is paused, and the project's two models. |
+| `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. The structured result also has `agent`: whether agent work is paused, the project's provider (`claude` or `opencode_go`), its two models on each, and `claudeItems`, the unfinished items continued with Claude. |
 | `upload_attachment` | Uploads a base64 PNG, JPEG or WebP of at most 2 MB for an item and returns an attachment id. Needs `feedback.collaborate`. |
 | `add_comment` | Posts a comment (Markdown, 1 to 4000 characters; raw HTML is shown as text) on an item's thread, with up to 4 attachment ids, referred to as `[img1]` to `[img4]`, in order. Optional fields are shown on their own on the request page: `title` (names the request), `summary` (one line on the plan or the result), `question`, and 2 to 4 `options` for it (`label`, optional `note` and `recommended`). `agent` and `model` say who wrote it. The older `answers` list is still accepted as options. Needs `feedback.collaborate`. |
 | `set_preview_url` | Sets the item's preview URL (an `https` URL of at most 2048 characters), or clears it with an empty string, with an optional `status` (`connecting`, `ready` or `unreachable`) that the console shows next to the link. Setting only a different status for the same URL leaves approval and the activity feed alone. Needs `feedback.collaborate`. |
-| `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, `held`, or `clear`. Optional `detail` is plain text of at most 120 characters. `held` (the next step waits) also needs `reason`: `five_hour` or `weekly` for a usage limit, with `until`, the expected start in epoch milliseconds, or `paused`, without `until`. Does not change the request. Needs `feedback.collaborate`. |
-| `sync_usage` | For the agent runner: stores how much of its Claude plan is used (optional `usage`) and returns the project's usage limits and the items an admin has let run anyway. Does not change any request. Needs `feedback.collaborate` and an instance admin. |
+| `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, `held`, or `clear`. Optional `detail` is plain text of at most 120 characters. `held` (the next step waits) also needs `reason`: `five_hour`, `weekly`, `go_five_hour`, `go_weekly` or `go_monthly` for a usage limit, with `until`, the expected start in epoch milliseconds, or `paused`, without `until`. Does not change the request. Needs `feedback.collaborate`. |
+| `sync_usage` | For the agent runner: stores how much of its Claude plan is used (optional `usage`) and what it knows of OpenCode Go (optional `go`: the state of its key and Go's usage), and returns the project's usage limits and the items an admin has let run anyway. Does not change any request. Needs `feedback.collaborate` and an instance admin. |
 | `record_merge` | For the agent runner: stores the full hash of the commit a released item became on the default branch. The same commit again changes nothing; another one starts over. Does not change the request. Needs `feedback.collaborate`. |
 | `set_deployment` | For the agent runner: says how the project releases (`release`) and, optionally, whether dev (`devLive`) and production (`productionLive`) run the merge; a value left out stays as it was. Refused without a recorded merge or when the item is not Done. Does not change the request. Needs `feedback.collaborate`. |
 | `list_deployments` | A project's Done items with a recorded merge that have not been seen in production, or were first seen there within the last 7 days; newest 200. |
@@ -149,7 +149,7 @@ Open **Connected agents** from the account menu in the console (`/settings/agent
 
 ## Agent runner
 
-The agent runner is a process on your own workstation that does the work on change requests. You discuss a request with an agent in its thread. When you set the request to **In progress**, the runner creates a git worktree for it, starts the app's dev server and a public preview link, and has Claude Code make the change. You review it on the preview and the screenshots the agent attaches, press **Approve**, and the runner merges the change into the default branch and pushes it.
+The agent runner is a process on your own workstation that does the work on change requests. You discuss a request with an agent in its thread. When you set the request to **In progress**, the runner creates a git worktree for it, starts the app's dev server and a public preview link, and has Claude Code make the change, on [OpenCode Go or Claude](#provider-opencode-go-or-claude). You review it on the preview and the screenshots the agent attaches, press **Approve**, and the runner merges the change into the default branch and pushes it.
 
 It lives in `apps/runner` (`@nooted/runner`, command `nooted-runner`). It is a Nooted client like any other MCP agent, and nothing runs until you start `nooted-runner run`.
 
@@ -171,9 +171,38 @@ If an agent comments or changes the preview after approval, Nooted withdraws the
 
 **Needs attention.** When a step fails in a way the runner cannot fix (a turn fails or times out, the cost limit is reached, the preview does not become ready, a conflict in a protected file, a push is rejected), it comments what happened and what to do, then stops. It resumes when a member comments or changes the status. `nooted-runner status` shows the reason.
 
+### Provider: OpenCode Go or Claude
+
+Each project works on one plan, chosen by an admin under **Project settings > Agent**: **OpenCode Go** (the default, for new and existing projects) with DeepSeek V4.1 Flash, or **Claude**. It is the same Claude Code either way, with the same tool limits, screenshots and sessions; on Go it is pointed at OpenCode's address.
+
+**The key.** On the runner's computer:
+
+```sh
+nooted-runner go-key          # asks for the key without showing it
+nooted-runner go-key remove
+```
+
+The command tries the key and saves nothing when OpenCode refuses it. It is kept in `~/.config/nooted-runner/opencode-go.key`, readable by you only, and is never stored in Nooted or a repository. Preview commands don't get it. Agent code runs as your user, so it could read it, as it could your other sign-ins. In the OpenCode workspace's privacy settings, allow **Global** under Regions, which DeepSeek needs, and leave **Use balance** off unless work over the plan's limits should be billed.
+
+**Before the first real request,** check one small turn in a scratch repository (it uses a little of the Go plan): `node apps/runner/scripts/go-check.ts`.
+
+**Without a key** the runner works on Claude, as before: Claude's models, limits and sign-in. It logs this, and the Agent page says so. A key that OpenCode refuses, or a Go limit, never moves work to Claude.
+
+**What a Go session gets.** No Claude sign-in, API key or cloud credential, and its own settings folder (`claude-go` in the state folder), so neither your sign-in nor your user settings are read. Every model name, subagents and background calls included, means the chosen Go model. Claude Code's telemetry and other non-essential calls are turned off.
+
+**Cost per request** is counted from the tokens at Go's list prices (double in Go's peak hours), since Claude Code doesn't know them. A single Go turn has no cost stop of its own; its time limit bounds it.
+
+**Continue with Claude.** When DeepSeek is stuck, an admin can press it on a New or In progress request. The request then stays on Claude, in a new session that reads the thread again. There is no automatic switching.
+
+**Data.** OpenCode states that it keeps no data for DeepSeek "valid through December 31, 2026" and renews that monthly. Check [its current statement](https://opencode.ai/docs/go/) before relying on it.
+
+Update the server and the runner together: an older runner ignores the provider and keeps using Claude.
+
 ### Usage limits
 
-The runner works on the Claude plan of the person it runs as. So that it leaves room for that person's own work, a new agent step (a first reply, an answer to comments, a round of work) waits when a limit of the plan is reached. A step already running always finishes, and tests, merging after **Approve** and starting a preview never wait, because they don't use Claude.
+**OpenCode Go** has 5-hour, weekly and monthly limits. The runner reads them from OpenCode, the Agent page shows them, and a step on Go waits while one is at 90% or more, until it resets. There is no pacing, since only the runner uses Go. A Claude limit doesn't hold Go work, or the other way round, and **Run anyway** works for both.
+
+The rest of this section is about **Claude**. The runner works on the Claude plan of the person it runs as. So that it leaves room for that person's own work, a new agent step (a first reply, an answer to comments, a round of work) waits when a limit of the plan is reached. A step already running always finishes, and tests, merging after **Approve** and starting a preview never wait, because they don't use Claude.
 
 - **5-hour:** a step waits while usage is at or above a fixed mark (60% by default), until the window resets.
 - **Weekly:** the mark follows the week: the share of the week that has passed plus "ahead of pace by at most" (15 by default), never above 95%. A step starts when the mark passes the usage, or at the reset if that is sooner. The week is the one the plan reports, whatever day it starts on.
@@ -193,14 +222,14 @@ An instance admin can press **Pause agent work** at the foot of the request page
 
 ### Models
 
-An admin chooses two models per project under **Project settings > Agent**, each Sonnet or Opus:
+For Claude an admin chooses two models per project under **Project settings > Agent**, each Sonnet or Opus (Go has its own two, for now only DeepSeek V4.1 Flash):
 
 - **Before work starts** (default Sonnet): the first reply and the discussion.
 - **From In progress** (default Opus): the work, review rounds included.
 
 A change applies from the agent's next step. These settings win over `model` in `.nooted/runner.yml` and in the global config, which is no longer used (the runner logs that once); it only counts against an older server that sends no models.
 
-During work the agent may hand bounded parts to subagents, which always run on Sonnet, under the same denied commands. Nothing runs on Haiku: the runner never passes it, and it directs Claude Code's own background calls and the `haiku` name to Sonnet, over your user and repository settings (set `ANTHROPIC_DEFAULT_SONNET_MODEL` for the runner if your Sonnet has another id). It also turns off Claude Code's background tasks and forked subagents in its sessions.
+During work the agent may hand bounded parts to subagents, which always run on Sonnet, under the same denied commands. In Claude sessions nothing runs on Haiku: the runner never passes it, and it directs Claude Code's own background calls and the `haiku` name to Sonnet, over your user and repository settings (set `ANTHROPIC_DEFAULT_SONNET_MODEL` for the runner if your Sonnet has another id). It also turns off Claude Code's background tasks and forked subagents in its sessions.
 
 Update the server and the runner together: an older runner ignores the pause and the models.
 
@@ -461,12 +490,14 @@ nooted-runner init <project>
 nooted-runner run [--dry-run]
 nooted-runner status
 nooted-runner adopt <item-id> [--project <id>]
+nooted-runner go-key [remove]
 ```
 
 Options: `--config <path>` and `-h`/`--help`. Exit codes are `0` for success, `1` for an error and `2` for a usage error.
 
 - **`login [origin-or-project]`** signs in to one trusted origin. It prints a URL for that Nooted's consent page (it never opens a browser itself) and asks for `feedback.read feedback.write feedback.collaborate`. With no argument it uses the only trusted origin; with several it lists them and exits with a usage error. Pass an origin URL, or a project id or name to use that project's origin. Tokens are stored owner-only, per origin (see [Files on disk](#files-on-disk)). After you approve, the browser is sent to a `http://127.0.0.1:<port>/callback` address that the runner listens on. If that page does not load (typical under WSL, or when your browser runs on another machine), copy the full address from the browser's address bar, paste it into the terminal and press Enter. Run `login` again when the runner says to. See [Signing in with several origins](#signing-in-with-several-origins).
-- **`init <project>`** prepares a repository. It needs a checkout of your own listed by path, because you review and commit the files it writes; it refuses a repository listed by address. See [Preview manifest](#preview-manifest). It also proposes `.nooted/runner.yml`. While the agent works it prints the log path and a `...agent still working (45s)` line every 15 seconds, then a line per validation step (worktree, requires checks, install, setup, dev server, waiting for the preview, tear-down); multi-line manifest steps are shown as their first line. A failed required-service check names the check, its command and the tail of its output, and a failed validation lists the files it left in place for you to edit.
+- **`go-key [remove]`** saves or removes the [OpenCode Go key](#provider-opencode-go-or-claude). The key is asked for (or read from a pipe), never given as an argument.
+- **`init <project>`** prepares a repository. It always uses Claude. It needs a checkout of your own listed by path, because you review and commit the files it writes; it refuses a repository listed by address. See [Preview manifest](#preview-manifest). It also proposes `.nooted/runner.yml`. While the agent works it prints the log path and a `...agent still working (45s)` line every 15 seconds, then a line per validation step (worktree, requires checks, install, setup, dev server, waiting for the preview, tear-down); multi-line manifest steps are shown as their first line. A failed required-service check names the check, its command and the tail of its output, and a failed validation lists the files it left in place for you to edit.
 - **`run`** polls every project and works on requests until you press Ctrl+C. It starts with a banner (projects, origins, poll interval, log location) and then echoes events as `HH:MM:SS message` lines: a request being tracked, phase changes, the preview URL, agent comments, release outcomes, and warnings such as an origin needing login. Ctrl+C finishes the current step and keeps the state, so a restart carries on. On its first run for a project it records the time and ignores requests that were already open. Use `adopt` to take one of those on.
 - **`run --dry-run`** does every release step, including the gates and the test command, but does not merge or push. It comments what it would have released, and the request stays Approved. Try this first, on a throwaway clone of your repository and a throwaway Nooted project, before you let it near real work.
 - **`doctor [item-id]`** checks, for one tracked request, why a preview might show nothing, one line per check (PASS, FAIL or SKIP): whether a `run` process is running, whether the worktree exists, whether the dev server answers on its port (`portBase` plus the request's slot), and whether the preview address answers. With a [preview domain](#preview-domain) it also checks that an unused name under the domain reaches a runner, and does that even when no request is tracked. It recognises a tunnel that is up but not connected yet, prints the tail of `preview.log` or `tunnel.log` for whichever part fails, and always lists the log paths for that request. The item id can be a unique prefix, or left out when only one request is tracked. It reads the state file and makes a few short requests; it exits 0 when nothing failed and 1 otherwise.
@@ -601,6 +632,8 @@ Defaults follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
 | --- | --- |
 | Config | `~/.config/nooted-runner/config.json` |
 | OAuth tokens | `~/.config/nooted-runner/auth/<origin>.json`, one file per origin (mode 0600). `<origin>` is the host, the port if any, the scheme and an 8-character hash, for example `nooted.example.com-https-<hash>`. An old `auth.json` is moved here on first run. |
+| OpenCode Go key | `~/.config/nooted-runner/opencode-go.key` (mode 0600) |
+| Settings and sessions of Go | `~/.local/state/nooted-runner/claude-go/` |
 | Tracked requests | `~/.local/state/nooted-runner/state.json`, with `state.json.v1.bak` kept from the version 1 to 2 migration |
 | Adopt queue | `~/.local/state/nooted-runner/adopt/` |
 | Clones | `~/.local/state/nooted-runner/repos/<name>-<hash>/` for each repository listed by address, with request worktrees next to them |
@@ -608,14 +641,14 @@ Defaults follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
 | Request logs | `~/.local/state/nooted-runner/logs/<origin>/<item-id>/` with `agent.log`, `preview.log`, `tunnel.log` and `release.log` |
 | `init` logs | `~/.local/state/nooted-runner/logs/init/` |
 
-Tokens are redacted from the logs. The state file is written atomically, so a crash never leaves it half-written. Worktrees are ordinary git worktrees on `nooted/<short-id>` branches, created by `wt`.
+Tokens and the Go key are redacted from the logs. The state file is written atomically, so a crash never leaves it half-written. Worktrees are ordinary git worktrees on `nooted/<short-id>` branches, created by `wt`.
 
 ### Safety model
 
 The runner is built so that the one irreversible step, releasing, can only happen after a person has approved exactly what they reviewed, and the agent is limited in what it can reach. Its layers:
 
 - **Trusted manifest.** `.nooted/preview.yml` and `NOOTED.md` come from the main checkout. They are protected paths, so a change to them cannot be released by the runner.
-- **Scrubbed environment.** The agent's process gets no SSH agent socket, no `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` or `NPM_TOKEN`, and no other variable whose name contains `TOKEN`, `SECRET`, `PASSWORD` or `API_KEY`. Claude's own authentication variables are kept for the agent; the commands of a repo's preview (`install`, `setup`, `start`, `test`, `teardown` and checks) do not get them. Git is told to use no credential helper, no askpass and no SSH command, so an indirect `git push` fails for lack of credentials.
+- **Scrubbed environment.** The agent's process gets no SSH agent socket, no `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` or `NPM_TOKEN`, and no other variable whose name contains `TOKEN`, `SECRET`, `PASSWORD` or `API_KEY`. Claude's own authentication variables are kept for the agent (on OpenCode Go they are removed, and the agent gets the Go key instead); the commands of a repo's preview (`install`, `setup`, `start`, `test`, `teardown` and checks) do not get them. Git is told to use no credential helper, no askpass and no SSH command, so an indirect `git push` fails for lack of credentials.
 - **No privileged tools.** The agent is started with `--strict-mcp-config`, so only the runner's own endpoint is loaded. It has three tools (`read_request`, `comment`, which sends the reply and its fields, and `screenshot`), all scoped to its request and reached with a secret unique to its session. It never holds the Nooted OAuth token, and no tool can set status, approve, set the preview URL or release.
 - **Phase limits.** In triage and discussion, the built-in tools are `Read`, `Grep`, `Glob` and `Bash`. Edits are not available, and shell commands are limited to read-only git commands, `ls` and `cat`. In implementation, `Edit`, `Write` and `Agent` (subagents, under the same denials) are added, along with `pnpm`, `npm`, `node` and `npx`, and `git add`.
 - **Denied everywhere.** `git push`, `git remote`, `git config`, `wt`, `gh`, `ssh`, `scp`, `curl`, `wget`, package publish commands, `WebFetch` and `WebSearch`.

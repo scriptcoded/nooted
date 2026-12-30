@@ -1,7 +1,7 @@
 import type { ReplyFields } from '@nooted/shared/agent-reply'
-import { DEFAULT_AGENT_MODELS, isAgentModel, type AgentSettings } from '@nooted/shared/agent-settings'
+import { DEFAULT_AGENT_MODELS, DEFAULT_GO_MODELS, isAgentModel, isAgentProvider, isGoModel, type AgentSettings } from '@nooted/shared/agent-settings'
 import type { ReleaseModel } from '@nooted/shared/request-status'
-import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
+import type { GoKeyState, GoUsage, Hold, Usage, UsageSettings } from '@nooted/shared/usage'
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -33,6 +33,9 @@ export type UsageSync = {
   /** Items whose held step an admin let run anyway. */
   runAnyway: string[]
 }
+
+/** What the runner says about OpenCode Go: whether its key works, and Go's usage (null while unknown). */
+export type GoReport = { key: GoKeyState; usage: GoUsage | null }
 
 /** A merged request still waiting to go live, as list_deployments gives it. */
 export type DeploymentEntry = {
@@ -109,7 +112,7 @@ export type NootedClient = {
   /** Report (or, with 'clear', remove) the agent's activity. Re-sending the same state is a heartbeat. `hold` goes with 'held'. */
   setAgentActivity(itemId: string, state: AgentActivityState | 'clear', detail?: string, hold?: Hold): Promise<void>
   /** Stores the plan's usage (left out: nothing to store) and fetches the project's limits. Needs an instance admin. */
-  syncUsage(projectId: string, usage?: Usage | 'unknown'): Promise<UsageSync>
+  syncUsage(projectId: string, usage?: Usage | 'unknown', go?: GoReport): Promise<UsageSync>
   /** Stores the commit a released request became on the default branch. */
   recordMerge(itemId: string, commit: string): Promise<void>
   setDeployment(itemId: string, report: DeploymentReport): Promise<void>
@@ -174,6 +177,19 @@ function parseAgent(raw: unknown): AgentSettings | undefined {
     paused: raw.paused,
     triageModel: isAgentModel(raw.triageModel) ? raw.triageModel : DEFAULT_AGENT_MODELS.triageModel,
     workModel: isAgentModel(raw.workModel) ? raw.workModel : DEFAULT_AGENT_MODELS.workModel,
+    ...goOf(raw),
+  }
+}
+
+/** Nothing from a server that names no provider: everything runs on Claude then. */
+function goOf(raw: Record<string, unknown>): Partial<AgentSettings> {
+  if (raw.provider === undefined) return {}
+  return {
+    // A provider the runner doesn't know is taken as Claude, like a server that names none.
+    provider: isAgentProvider(raw.provider) ? raw.provider : 'claude',
+    goTriageModel: isGoModel(raw.goTriageModel) ? raw.goTriageModel : DEFAULT_GO_MODELS.goTriageModel,
+    goWorkModel: isGoModel(raw.goWorkModel) ? raw.goWorkModel : DEFAULT_GO_MODELS.goWorkModel,
+    claudeItems: Array.isArray(raw.claudeItems) ? raw.claudeItems.filter((id): id is string => typeof id === 'string') : [],
   }
 }
 
@@ -327,8 +343,8 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
         ...(hold && state === 'held' ? { reason: hold.reason, ...(hold.until === null ? {} : { until: hold.until }) } : {}),
       })
     },
-    async syncUsage(projectId, usage) {
-      const s = structured('sync_usage', await call('sync_usage', { projectId, ...(usage !== undefined ? { usage } : {}) }))
+    async syncUsage(projectId, usage, go) {
+      const s = structured('sync_usage', await call('sync_usage', { projectId, ...(usage !== undefined ? { usage } : {}), ...(go ? { go } : {}) }))
       const settings = isRecord(s.settings) ? s.settings : {}
       const { fiveHourMark, aheadOfPace } = settings
       if (typeof fiveHourMark !== 'number' || typeof aheadOfPace !== 'number' || !Array.isArray(s.runAnyway)) throw new Error('Unexpected sync_usage output')

@@ -1,7 +1,7 @@
 // How much of the Claude plan may be used before new agent work waits. Pure: the runner decides with it and the
 // console draws with it. Times are epoch milliseconds, usage and marks are percent.
 
-export const LIMIT_REASONS = ['five_hour', 'weekly'] as const
+export const LIMIT_REASONS = ['five_hour', 'weekly', 'go_five_hour', 'go_weekly', 'go_monthly'] as const
 export const HOLD_REASONS = [...LIMIT_REASONS, 'paused'] as const
 
 export type LimitReason = (typeof LIMIT_REASONS)[number]
@@ -81,3 +81,37 @@ export function holdFor(usage: Usage | null | undefined, settings: UsageSettings
   }
   return hold
 }
+
+// --- OpenCode Go -------------------------------------------------------------------------------
+
+/** New work on Go waits at this much of any window. Without pacing: only the runner uses Go. */
+export const GO_MARK = 90
+
+/** `limited`: Go says it refuses requests now. */
+export type GoWindow = UsageWindow & { limited?: boolean }
+
+/** Go's usage as last read. A window that isn't there counts as unused. */
+export interface GoUsage {
+  readAt: number
+  fiveHour: GoWindow | null
+  weekly: GoWindow | null
+  monthly: GoWindow | null
+}
+
+/** Whether the runner has a Go key that OpenCode takes. */
+export const GO_KEY_STATES = ['ok', 'missing', 'rejected'] as const
+export type GoKeyState = (typeof GO_KEY_STATES)[number]
+
+/** What holds a new step on Go at `now`, or null when it may start: of the full windows, the one that resets last. */
+export function goHoldFor(usage: GoUsage | null | undefined, now: number): LimitHold | null {
+  if (!usage) return null
+  let hold: LimitHold | null = null
+  for (const [window, reason] of [[usage.fiveHour, 'go_five_hour'], [usage.weekly, 'go_weekly'], [usage.monthly, 'go_monthly']] as const) {
+    if (!window || window.resetsAt <= now || (window.percent < GO_MARK && !window.limited)) continue
+    if (!hold || window.resetsAt > hold.until) hold = { reason, until: window.resetsAt }
+  }
+  return hold
+}
+
+/** Whether a hold is one of Go's limits (not one of Claude's, and not a pause). */
+export const isGoReason = (reason: HoldReason): boolean => reason.startsWith('go_')

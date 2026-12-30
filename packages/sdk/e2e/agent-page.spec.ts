@@ -27,6 +27,9 @@ const figures = (readAgo = 0) => ({
   fiveHour: { percent: 72, resetsAt: Date.now() + 130 * MIN },
   weekly: { percent: 38, resetsAt: Date.now() + 6 * DAY },
 })
+function reportGo(go: object): void {
+  withDb((db) => db.prepare('UPDATE project_agent SET go = ? WHERE project_id = ?').run(JSON.stringify(go), projectId))
+}
 const stored = () => withDb((db) => db.prepare('SELECT five_hour_mark AS five, ahead_of_pace AS ahead FROM project_agent WHERE project_id = ?').get(projectId) as { five: number; ahead: number })
 
 async function shoot(page: Page, name: string): Promise<void> {
@@ -49,6 +52,43 @@ test.beforeAll(async ({ browser }) => {
 })
 test.afterAll(async () => {
   await context?.close()
+})
+
+test('a project starts on OpenCode Go, and the page says what the runner has said about it', async () => {
+  const page = await context.newPage()
+  await page.goto(url())
+  await expect(page.getByLabel('The agent works on')).toHaveValue('opencode_go')
+  const go = page.getByRole('region', { name: 'OpenCode Go usage' })
+  await expect(go.getByTestId('go-usage-unknown')).toBeVisible()
+  const models = page.getByRole('region', { name: 'Models', exact: true })
+  await expect(models.getByLabel('Before work starts')).toHaveValue('deepseek-v4.1-flash')
+  await expect(models.getByLabel('From In progress').locator('option')).toHaveText(['DeepSeek V4.1 Flash'])
+  await shoot(page, 'agent-go-unknown')
+
+  report(null)
+  reportGo({ key: 'missing', usage: null })
+  await page.reload()
+  await expect(go.getByTestId('go-key-missing')).toContainText('so it uses Claude')
+  await expect(go).toContainText('nooted-runner go-key')
+  await shoot(page, 'agent-go-no-key')
+
+  reportGo({ key: 'rejected', usage: null })
+  await page.reload()
+  await expect(go.getByTestId('go-key-rejected')).toBeVisible()
+
+  const figure = (percent: number, ahead: number) => ({ percent, resetsAt: Date.now() + ahead })
+  reportGo({ key: 'ok', usage: { readAt: Date.now(), fiveHour: figure(12, 130 * MIN), weekly: figure(93, 4 * DAY), monthly: figure(41, 20 * DAY) } })
+  report(figures())
+  await page.reload()
+  await expect(go.getByTestId('go-usage-five-hour')).toContainText('12% used')
+  await expect(go.getByTestId('go-usage-weekly')).toContainText('93% used')
+  await expect(go.getByTestId('go-usage-weekly')).toContainText('Waits at 90%')
+  await expect(go.getByTestId('go-usage-monthly')).toContainText(/41% used.*Resets \w+day/s)
+  await expect(page.getByRole('region', { name: 'Claude usage' })).toContainText('72% used')
+  await expect(page.locator('main')).not.toContainText('$')
+  await shoot(page, 'agent-go')
+  report(null)
+  await page.close()
 })
 
 test('unknown usage is said to be unknown, and old figures say when they were read', async () => {
@@ -144,8 +184,9 @@ test('on a phone both settings can be changed by touch, and nothing scrolls side
 test('the models are chosen for before work starts and from In progress, and kept', async () => {
   const page = await context.newPage()
   await page.goto(url())
-  const before = page.getByLabel('Before work starts')
-  const work = page.getByLabel('From In progress')
+  const claude = page.getByRole('region', { name: 'Claude models' })
+  const before = claude.getByLabel('Before work starts')
+  const work = claude.getByLabel('From In progress')
   await expect(before).toHaveValue('sonnet')
   await expect(work).toHaveValue('opus')
   await expect(work.locator('option')).toHaveText(['Sonnet', 'Opus'])
@@ -156,6 +197,27 @@ test('the models are chosen for before work starts and from In progress, and kep
   await expect(work).toHaveValue('sonnet')
   await expect(before).toHaveValue('sonnet')
   await shoot(page, 'agent-models')
+  await page.close()
+})
+
+test('the provider is chosen per project and kept, and Claude’s sections lose the prefix', async () => {
+  const page = await context.newPage()
+  await page.goto(url())
+  const provider = page.getByLabel('The agent works on')
+  await expect(provider.locator('option')).toHaveText(['Claude', 'OpenCode Go'])
+  await provider.selectOption('claude')
+  await page.getByTestId('save-provider').click()
+  await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
+  await page.reload()
+  await expect(provider).toHaveValue('claude')
+  await expect(page.getByRole('region', { name: 'OpenCode Go usage' })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Claude usage' })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Usage', exact: true })).toBeVisible()
+  await expect(page.getByLabel('From In progress')).toHaveValue('sonnet')
+  await shoot(page, 'agent-claude')
+  await provider.selectOption('opencode_go')
+  await page.getByTestId('save-provider').click()
+  await expect(page.getByRole('region', { name: 'OpenCode Go usage' })).toBeVisible()
   await page.close()
 })
 

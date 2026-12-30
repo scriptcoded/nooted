@@ -9,6 +9,7 @@ import { defaultPaths, legacyOriginOf, loadConfig, trustedOrigins } from './conf
 import type { Config } from './config.ts'
 import { checkDomain, defaultDoctorDeps, runDoctor } from './doctor.ts'
 import type { DoctorDeps } from './doctor.ts'
+import { fetchGoUsage, goKeyFile, removeGoKey, writeGoKey } from './go.ts'
 import { runInit } from './init.ts'
 import { NoUsableOriginError } from './orchestrator.ts'
 import { normalizeOrigin, sameOrigin } from './origin.ts'
@@ -23,6 +24,7 @@ export const USAGE = `Usage: nooted-runner <command> [options]
 
 Commands:
   login [origin-or-project]     Sign in to a Nooted origin (prints a URL to open; stores tokens owner-only)
+  go-key [remove]               Enter (or remove) the OpenCode Go key of projects set to Go; asked for, never an argument
   run [--dry-run]               Poll Nooted and work on change requests until stopped
   status                        Show tracked requests from the state file (no running process needed)
   doctor [item-id]              Check why a request's preview shows nothing: runner, worktree, dev server, tunnel, logs
@@ -79,6 +81,10 @@ export type CliDeps = {
   login: typeof defaultLogin
   /** Reads one pasted line for `login` (the redirect URL fallback). Default: a line from stdin. */
   readRedirect?: (signal: AbortSignal) => Promise<string>
+  /** Reads the Go key for `go-key` without showing it. Default: the terminal, or a line piped to stdin. */
+  readSecret?: () => Promise<string>
+  /** The fetch that `go-key` tries the key with. */
+  fetch?: typeof fetch
   /**
    * Every project the runner can resolve right now (global entries and repo-local settings, under the trust rules).
    * Default: the project registry over the configured repos.
@@ -103,6 +109,39 @@ async function readRedirectFromStdin(signal: AbortSignal): Promise<string> {
     return await rl.question('> ', { signal })
   } finally {
     rl.close()
+  }
+}
+
+/** One line from the terminal without echo, or from a pipe. */
+async function readSecretFromStdin(): Promise<string> {
+  const input = process.stdin
+  if (!input.isTTY) {
+    let text = ''
+    for await (const chunk of input) {
+      text += String(chunk)
+      if (text.includes('\n')) break
+    }
+    return text.split('\n')[0]!
+  }
+  input.setRawMode(true)
+  input.setEncoding('utf8')
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      let text = ''
+      input.on('data', (chunk: string) => {
+        for (const c of chunk) {
+          if (c === '\r' || c === '\n' || c === '\u0004') return resolve(text)
+          if (c === '\u0003') return reject(new Error('Cancelled; nothing changed.'))
+          if (c === '\u007f' || c === '\b') text = text.slice(0, -1)
+          else if (c >= ' ') text += c
+        }
+      })
+      input.resume()
+    })
+  } finally {
+    input.setRawMode(false)
+    input.pause()
+    process.stdout.write('\n')
   }
 }
 
@@ -314,6 +353,45 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
         })
         if (trusted.includes(origin)) deps.stdout('Signed in to Nooted. You can now run `nooted-runner run`.\n')
         else deps.stdout(`Signed in, but ${origin} is not listed in \`origins\` in the runner config, so no project will use it until you add it.\n`)
+        return 0
+      }
+
+      case 'go-key': {
+        // Never taken as an argument, which the shell would remember; and never said back.
+        if (args.positionals.length > 1 || (args.positionals.length === 1 && args.positionals[0] !== 'remove')) {
+          return usage('go-key takes only `remove`; the key itself is asked for')
+        }
+        const file = goKeyFile(defaultPaths(deps.env).configDir)
+        if (args.positionals[0] === 'remove') {
+          deps.stdout(removeGoKey(file) ? 'The OpenCode Go key is removed. Projects set to Go use Claude now.\n' : 'There was no OpenCode Go key.\n')
+          return 0
+        }
+        deps.stdout('Paste the OpenCode Go API key (it is not shown), then press Enter.\n')
+        const key = (await (deps.readSecret ?? readSecretFromStdin)()).trim()
+        if (!key || /\s/.test(key)) {
+          deps.stderr('No key was entered; nothing changed.\n')
+          return 1
+        }
+        const read = await fetchGoUsage(key, deps.fetch ? { fetch: deps.fetch } : {})
+        if (read.kind === 'rejected') {
+          deps.stderr(
+            read.status === 403
+              ? 'OpenCode says this key has no Go subscription (HTTP 403). Nothing was saved.\n'
+              : 'OpenCode does not take this key (HTTP 401). Nothing was saved.\n',
+          )
+          return 1
+        }
+        writeGoKey(file, key)
+        if (read.kind === 'ok') {
+          const used = [['5 hours', read.usage.fiveHour], ['week', read.usage.weekly], ['month', read.usage.monthly]] as const
+          deps.stdout(`OpenCode takes the key. Used: ${used.flatMap(([name, w]) => (w ? [`${name} ${w.percent}%`] : [])).join(', ')}.\n`)
+        } else {
+          deps.stdout(`The key could not be tried (${read.problem}); it is saved anyway.\n`)
+        }
+        deps.stdout(
+          `Saved to ${file}, readable by you only. A running runner uses it from its next step.\n` +
+            'DeepSeek also needs "Global" allowed under Regions in the OpenCode workspace\'s privacy settings.\n',
+        )
         return 0
       }
 

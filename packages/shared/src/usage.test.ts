@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { currentUsage, DEFAULT_USAGE_SETTINGS, holdFor, WEEK_MS, weeklyMark, type Usage } from './usage.ts'
+import { currentUsage, DEFAULT_USAGE_SETTINGS, goHoldFor, holdFor, WEEK_MS, weeklyMark, type GoUsage, type Usage } from './usage.ts'
 
 // The week of the design's table: Tue 29 Dec 01:00 to Tue 5 Jan 01:00, Stockholm time (UTC+1).
 const local = (month: number, day: number, hour: number, minute = 0) => Date.UTC(month === 12 ? 2026 : 2027, month - 1, day, hour - 1, minute)
@@ -70,5 +70,27 @@ describe('holdFor', () => {
     const later = currentUsage(usage(99), RESET + 2 * WEEK_MS + 1)
     assert.deepEqual(later.weekly, { percent: 0, resetsAt: RESET + 3 * WEEK_MS })
     assert.equal(hold(RESET, usage(99)), null)
+  })
+})
+
+describe("goHoldFor, Go's limits", () => {
+  const now = local(12, 30, 12)
+  const win = (percent: number, resetsAt: number, limited?: boolean) => ({ percent, resetsAt, ...(limited ? { limited } : {}) })
+  const go = (p: Partial<GoUsage>): GoUsage => ({ readAt: now, fiveHour: null, weekly: null, monthly: null, ...p })
+
+  it('waits at 90% of any window, until its reset', () => {
+    assert.equal(goHoldFor(go({ fiveHour: win(89, now + 1000), weekly: win(89, now + 2000), monthly: win(89, now + 3000) }), now), null)
+    assert.deepEqual(goHoldFor(go({ fiveHour: win(90, now + 1000) }), now), { reason: 'go_five_hour', until: now + 1000 })
+    assert.deepEqual(goHoldFor(go({ weekly: win(95, now + 2000) }), now), { reason: 'go_weekly', until: now + 2000 })
+  })
+
+  it('takes the window that resets last, and one that Go refuses at', () => {
+    assert.deepEqual(goHoldFor(go({ fiveHour: win(99, now + 1000), monthly: win(91, now + 9000) }), now), { reason: 'go_monthly', until: now + 9000 })
+    assert.deepEqual(goHoldFor(go({ weekly: win(50, now + 2000, true) }), now), { reason: 'go_weekly', until: now + 2000 })
+  })
+
+  it('counts a window past its reset, and unknown usage, as nothing', () => {
+    assert.equal(goHoldFor(go({ weekly: win(100, now, true) }), now), null)
+    assert.equal(goHoldFor(null, now), null)
   })
 })

@@ -1,4 +1,5 @@
-import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
+import type { AgentProvider } from '@nooted/shared/agent-settings'
+import type { GoUsage, Hold, Usage, UsageSettings } from '@nooted/shared/usage'
 import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -67,6 +68,10 @@ export type TrackedRequest = {
   simulatedRelease?: boolean
   /** True once the Claude session exists (first turn ran): later turns pass --resume instead of --session-id. */
   sessionStarted?: boolean
+  /** Whose session `sessionId` is; absent: Claude's. It can only be resumed there. */
+  sessionProvider?: AgentProvider
+  /** The session took over from one of the other provider, so it is told that there is earlier work. */
+  sessionReplaced?: boolean
   /** Phase to go back to when a needs_attention request is resumed. */
   resumePhase?: RequestPhase | null
   /** Nooted status seen when the request went to needs_attention; a different status resumes it. */
@@ -102,6 +107,8 @@ export type RunnerState = {
   origins?: Record<string, OriginSignIn>
   /** The newest figures of the plan's usage, from a reading or from an agent turn. Additive. */
   usage?: Usage
+  /** The newest figures of OpenCode Go's usage. Additive. */
+  goUsage?: GoUsage
   /** The limits the server last gave, keyed by projectKey(origin, projectId). Additive. */
   usageSettings?: Record<string, UsageSettings>
 }

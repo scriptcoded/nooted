@@ -56,9 +56,19 @@ export type TurnPromptInput = {
   isFirstTurn: boolean
   /** Set when a merge of the default branch is open in the worktree with conflicts in these files. */
   conflicts?: string[]
+  /** This session knows nothing of the request's earlier turns. */
+  takenOver?: boolean
 }
 
 export function turnPrompt(input: TurnPromptInput): string {
+  const prompt = basePrompt(input)
+  return input.takenOver ? `${TAKEN_OVER}\n\n${prompt}` : prompt
+}
+
+const TAKEN_OVER =
+  'Another session worked on this request before you. Read the whole thread with read_request first, and look at what the branch already holds (git log, git diff) before you answer or change anything.'
+
+function basePrompt(input: TurnPromptInput): string {
   if (input.phase === 'implementing' && input.conflicts?.length) return conflictPrompt(input.conflicts)
   if (input.phase === 'implementing') {
     return input.isFirstTurn

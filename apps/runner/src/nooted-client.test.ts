@@ -75,6 +75,12 @@ describe('nooted client', () => {
     // A model the runner doesn't know is never passed on.
     fake.agent = { paused: false, triageModel: 'haiku', workModel: 'fable' }
     assert.deepEqual((await client.listChanges('p1', { since: 0 })).agent, { paused: false, triageModel: 'sonnet', workModel: 'opus' })
+    // A server that names a provider also says the Go models and which requests continue with Claude.
+    const choice = { paused: false, triageModel: 'sonnet', workModel: 'opus', provider: 'opencode_go', goTriageModel: 'deepseek-v4.1-flash', goWorkModel: 'deepseek-v4.1-flash', claudeItems: ['i1'] }
+    fake.agent = choice
+    assert.deepEqual((await client.listChanges('p1', { since: 0 })).agent, choice)
+    fake.agent = { ...choice, provider: 'other', goWorkModel: 'kimi-k3' }
+    assert.deepEqual((await client.listChanges('p1', { since: 0 })).agent, { ...choice, provider: 'claude' })
     fake.agent = null
   })
 

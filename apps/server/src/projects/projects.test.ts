@@ -214,6 +214,23 @@ describe('projects', () => {
     assert.deepEqual(await models(shop.id), ['opus', 'sonnet'])
   })
 
+  it('starts on OpenCode Go with DeepSeek, and lets an admin choose Claude', async () => {
+    const { t, admin, create } = await setup()
+    const shop = await create('Shop')
+    const choice = async () => {
+      const p = (await (await call(t, 'GET', `/${shop.id}`, admin)).json()) as { provider: string; goTriageModel: string; goWorkModel: string }
+      return [p.provider, p.goTriageModel, p.goWorkModel]
+    }
+    assert.deepEqual(shop, { ...shop, provider: 'opencode_go', goTriageModel: 'deepseek-v4.1-flash', goWorkModel: 'deepseek-v4.1-flash' })
+    assert.deepEqual(await choice(), ['opencode_go', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash'])
+    assert.equal((await call(t, 'PATCH', `/${shop.id}`, admin, { provider: 'claude' })).status, 200)
+    assert.equal((await choice())[0], 'claude')
+    for (const body of [{ provider: 'openai' }, { goWorkModel: 'kimi-k3' }, { goTriageModel: 'claude-haiku-5-5' }]) {
+      assert.equal((await call(t, 'PATCH', `/${shop.id}`, admin, body)).status, 400, JSON.stringify(body))
+    }
+    assert.deepEqual(await choice(), ['claude', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash'])
+  })
+
   it('returns 404 for a hidden project', async () => {
     const { t, create } = await setup()
     const { id } = await create('Shop')

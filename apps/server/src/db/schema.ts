@@ -37,6 +37,10 @@ export interface ProjectsTable {
   // Migration 014: 'sonnet' | 'opus'.
   triage_model: Generated<string>
   work_model: Generated<string>
+  // Migration 015: 'claude' | 'opencode_go', and the models on Go.
+  provider: Generated<string>
+  go_triage_model: Generated<string>
+  go_work_model: Generated<string>
 }
 
 export interface ProjectOriginsTable {
@@ -82,6 +86,7 @@ export interface FeedbackItemsTable {
   preview_status: string | null // migration 009: 'connecting' | 'ready' | 'unreachable'; null without a link or when unknown
   approved_by: string | null // user id; no FK so deleting a user does not touch the record
   approved_at: number | null
+  claude_at: Generated<number | null> // migration 015: an admin continued the request with Claude
   title: Generated<string | null> // the agent's title for the request (migration 016)
 }
 
@@ -114,6 +119,7 @@ export interface ProjectAgentTable {
   five_hour_mark: number
   ahead_of_pace: number
   usage: string | null // JSON of the plan's usage; null while unknown
+  go: Generated<string | null> // migration 015: JSON of the runner's Go key state and Go's usage
 }
 
 /** Who paused agent work and when (migration 014). No row while it isn't paused. */

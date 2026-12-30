@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { ACTIVITY_DETAIL_MAX, ACTIVITY_STATES } from '@nooted/shared/activity'
 import { agentFields, OPTIONS_NEED_QUESTION, OPTIONS_RULE, REPLY_LIMITS, replyFields } from '@nooted/shared/agent-reply-schema'
-import { HOLD_REASONS, LIMIT_REASONS } from '@nooted/shared/usage'
+import { GO_KEY_STATES, HOLD_REASONS, LIMIT_REASONS } from '@nooted/shared/usage'
 import type { Hold } from '@nooted/shared/usage'
 import { AGENT_STATUSES, FEEDBACK_STATUSES, STATUS_LABELS, isFeedbackStatus } from '@nooted/shared/status'
 import type { FeedbackStatus } from '@nooted/shared/status'
@@ -38,6 +38,11 @@ const MAX_THREAD = 50
 const MAX_COMMENT_BODY = 4000
 const release = z.enum(['github_release', 'push_to_main'])
 const usageWindow = z.object({ percent: z.number().min(0).max(1000), resetsAt: z.number().int().positive() }).nullable()
+const goWindow = z.object({ percent: z.number().min(0).max(1000), resetsAt: z.number().int().positive(), limited: z.boolean().optional() }).nullable()
+const goReport = z.object({
+  key: z.enum(GO_KEY_STATES),
+  usage: z.object({ readAt: z.number().int().positive(), fiveHour: goWindow, weekly: goWindow, monthly: goWindow }).nullable(),
+})
 const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
 const suggestedAnswers = z
   .array(
@@ -417,7 +422,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         'Lists change requests in a project that had activity after a point in time, oldest activity first, so you can poll for new work. ' +
         'Activity is a new request, a comment (from a person or an agent), a status change, a preview URL change, or an approval or its withdrawal. ' +
         'Each line shows the request id, status, activity time (epoch ms), whether it is approved, the author kind and time of the latest comment, and the preview URL. ' +
-        'The structured result also has agent: whether agent work is paused, and the models the project uses before work starts and from In progress. ' +
+        'The structured result also has agent: whether agent work is paused, the provider of the project (claude or opencode_go) with its models before work starts and from In progress on each, and claudeItems, the unfinished requests that an admin continued with Claude. ' +
         `Pass since (epoch ms, default 0) to skip older activity. Returns at most ${MAX_LIMIT} per call; if more exist the result ends with "Next cursor: …", which you pass as cursor. ` +
         'To resume later, use the activity time of the last entry you saw as since. Get the projectId from list_projects.',
       inputSchema: {
@@ -453,7 +458,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
             previewUrl: e.previewUrl,
           })),
           nextCursor,
-          agent: { paused: (await pause.get()) !== null, ...(await projects.models(projectId)) },
+          agent: { paused: (await pause.get()) !== null, ...(await projects.agentChoice(projectId)), claudeItems: await agent.claudeItems(projectId) },
         },
       })
     },
@@ -624,14 +629,16 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
           .union([z.literal('unknown'), z.object({ readAt: z.number().int().positive(), fiveHour: usageWindow, weekly: usageWindow })])
           .optional()
           .describe('The usage as last read, "unknown" when it has never been read, or left out to store nothing.'),
+        go: goReport.optional().describe('OpenCode Go: whether the runner has a key that works, and Go\'s usage as last read.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ projectId, usage }) => {
+    async ({ projectId, usage, go }) => {
       if (!canCollaborate) return fail(NO_COLLABORATE)
       if (!(await visibleProject(projectId))) return fail(NOT_FOUND)
       if (!auth.user.isAdmin) return fail('Only the agent of an instance admin can use the usage limits.')
       if (usage !== undefined) await agent.setUsage(projectId, usage === 'unknown' ? null : usage)
+      if (go !== undefined) await agent.setGo(projectId, go)
       const { settings } = await agent.get(projectId)
       const runAnyway = await activity.passes(projectId)
       return text(`5-hour mark ${settings.fiveHourMark}, ahead of pace ${settings.aheadOfPace}, run anyway: ${runAnyway.join(', ') || 'none'}.`, {

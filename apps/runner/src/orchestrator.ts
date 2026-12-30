@@ -1,6 +1,6 @@
 import { CLAUDE_CODE } from '@nooted/shared/agent-reply'
-import type { AgentSettings } from '@nooted/shared/agent-settings'
-import { DEFAULT_USAGE_SETTINGS, holdFor, type Hold, type Usage } from '@nooted/shared/usage'
+import { DEFAULT_GO_MODELS, type AgentProvider, type AgentSettings } from '@nooted/shared/agent-settings'
+import { DEFAULT_USAGE_SETTINGS, goHoldFor, holdFor, isGoReason, type Hold, type LimitReason, type Usage } from '@nooted/shared/usage'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import type { AgentDriver, Phase, TurnInput } from './agent.ts'
@@ -10,10 +10,11 @@ import { NeedsLoginError } from './auth.ts'
 import type { OriginStatus } from './clients.ts'
 import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import type { DeploymentChecker } from './deployments.ts'
+import type { GoAccess } from './go.ts'
 import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
 import { chooseModels, modelSetup, type ProjectModels } from './models.ts'
-import { NootedToolError, type AgentActivityState, type ChangeEntry, type NootedClient } from './nooted-client.ts'
+import { NootedToolError, type AgentActivityState, type ChangeEntry, type GoReport, type NootedClient } from './nooted-client.ts'
 import { dirname } from 'node:path'
 import { sameOrigin } from './origin.ts'
 import { previewHostFor } from './preview-domain.ts'
@@ -41,6 +42,13 @@ const USAGE_REPORT_MS = 5 * 60_000
 const HOLD_RECHECK_MS = 5 * 60_000
 /** The hold of an admin's pause: no end time, and nothing runs past it. */
 const PAUSED: Hold = { reason: 'paused', until: null }
+const LIMIT_NAMES: Record<LimitReason, string> = {
+  five_hour: '5-hour usage limit',
+  weekly: 'weekly usage limit',
+  go_five_hour: 'OpenCode Go 5-hour limit',
+  go_weekly: 'OpenCode Go weekly limit',
+  go_monthly: 'OpenCode Go monthly limit',
+}
 const DEFAULT_TODO = 'Reply with a comment, or change the status of this request, and the runner will pick it up again.'
 
 // The default per-request spend cap now lives in the resolved settings (projects.ts); re-exported for callers.
@@ -122,6 +130,8 @@ export type OrchestratorDeps = {
   deployments?: DeploymentChecker
   /** Reads how much of the Claude plan is used. Without it only the figures of agent turns are known. */
   usage?: UsageReader
+  /** OpenCode Go's key and usage. Without it, or without a key, projects set to Go run on Claude. */
+  go?: GoAccess
   logger: Pick<Logger, 'info' | 'warn' | 'error' | 'forRequest'>
   /** Release steps run, but nothing is merged or pushed. */
   dryRun?: boolean
@@ -371,9 +381,55 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     return models
   }
 
+  // --- OpenCode Go -------------------------------------------------------------------------------
+
+  /** Projects on Go that were said to run on Claude for want of a key. */
+  const keyNoted = new Set<string>()
+  /** Whether OpenCode refused the key when it was last asked. */
+  let goRejected = false
+
+  /** Whether Nooted wants the request's steps on OpenCode Go. */
+  const wantsGo = (r: TrackedRequest) => {
+    const a = agents.get(agentKey(r))
+    return a?.provider === 'opencode_go' && !a.claudeItems?.includes(r.itemId)
+  }
+
+  /** The Go key the request's next step uses; null: it runs on Claude, also where Go is wanted but there is no key. */
+  function goKeyFor(r: TrackedRequest): string | null {
+    if (!wantsGo(r)) return null
+    const key = deps.go?.key() ?? null
+    if (key) keyNoted.delete(agentKey(r))
+    else if (deps.go && !keyNoted.has(agentKey(r))) {
+      keyNoted.add(agentKey(r))
+      logger.warn(`project ${r.projectId} on ${r.origin} is set to OpenCode Go, but there is no Go key, so it uses Claude; enter one with \`nooted-runner go-key\``)
+    }
+    return key
+  }
+
+  const providerFor = (r: TrackedRequest): AgentProvider => (goKeyFor(r) ? 'opencode_go' : 'claude')
+
+  async function readGoUsage(): Promise<void> {
+    const key = deps.go?.key()
+    if (!key) return
+    const read = await deps.go!.usage(key)
+    goRejected = read.kind === 'rejected'
+    if (read.kind === 'ok' && read.usage.readAt !== state.state.goUsage?.readAt) state.state.goUsage = read.usage
+    else if (read.kind === 'rejected' && state.state.goUsage) delete state.state.goUsage
+    else return
+    state.save()
+  }
+
+  /** What Nooted is told about Go; only a server that names a provider takes it. */
+  function goReport(key: string): GoReport | undefined {
+    if (!deps.go || agents.get(key)?.provider === undefined) return undefined
+    const status = !deps.go.key() ? 'missing' : goRejected ? 'rejected' : 'ok'
+    return { key: status, usage: status === 'ok' ? (state.state.goUsage ?? null) : null }
+  }
+
   // --- usage limits ------------------------------------------------------------------------------
 
   let reportedAt: number | null = null
+  let reportedKey = false
   let appliedReading: Usage | null = null
   /** Origins whose limits could not be fetched (warned once until it works again). */
   const syncWarned = new Set<string>()
@@ -394,15 +450,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     state.save()
   }
 
-  const holdNow = (req: TrackedRequest): Hold | null =>
-    paused(req) ? PAUSED : holdFor(state.state.usage, state.state.usageSettings?.[projectKey(req.origin, req.projectId)] ?? DEFAULT_USAGE_SETTINGS, now())
+  const holdNow = (req: TrackedRequest): Hold | null => {
+    if (paused(req)) return PAUSED
+    // Each plan has its own limits.
+    if (providerFor(req) === 'opencode_go') return goHoldFor(state.state.goUsage, now())
+    return holdFor(state.state.usage, state.state.usageSettings?.[projectKey(req.origin, req.projectId)] ?? DEFAULT_USAGE_SETTINGS, now())
+  }
 
   /** Sends the figures (`report`) and takes the project's limits and passes. A failure leaves the last ones in force. */
   async function syncUsage(p: { origin: string; projectId: string }, report: boolean): Promise<void> {
     const key = projectKey(p.origin, p.projectId)
     let result: Awaited<ReturnType<OrchestratorNooted['syncUsage']>>
     try {
-      result = await deps.nootedFor(p.origin).syncUsage(p.projectId, report ? (state.state.usage ?? 'unknown') : undefined)
+      result = await deps.nootedFor(p.origin).syncUsage(p.projectId, report ? (state.state.usage ?? 'unknown') : undefined, report ? goReport(key) : undefined)
     } catch (e) {
       if (e instanceof NeedsLoginError || syncWarned.has(p.origin)) return
       syncWarned.add(p.origin)
@@ -435,7 +495,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (before?.reason !== hold.reason) logger.info(`${id}: waiting, agent work is paused`)
     } else {
       patch(id, { hold: { ...hold, checkAt: Math.min(now() + HOLD_RECHECK_MS, hold.until + 1000) } })
-      if (before?.reason !== hold.reason) logger.info(`${id}: waiting for the ${hold.reason === 'weekly' ? 'weekly' : '5-hour'} usage limit until ${new Date(hold.until).toISOString()}`)
+      if (before?.reason !== hold.reason) logger.info(`${id}: waiting for the ${LIMIT_NAMES[hold.reason]} until ${new Date(hold.until).toISOString()}`)
     }
     actHeld(id, hold)
   }
@@ -458,7 +518,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     // Not before Nooted has said whether work is paused.
     if (!agents.has(agentKey(state.get(id)!)) || heldByPause(id)) return false
     if (state.get(id)!.hold?.pass) return true
-    await readUsage()
+    if (providerFor(state.get(id)!) === 'opencode_go') await readGoUsage()
+    else await readUsage()
     await syncUsage(state.get(id)!, true)
     const req = state.get(id)
     // A poll may have brought a pause while the usage was read.
@@ -474,15 +535,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   async function usageTick(projects: ResolvedProject[]): Promise<void> {
     const waiting = new Map(state.list().filter((r) => r.hold && r.hold.reason !== 'paused' && usable(r.origin)).map((r) => [projectKey(r.origin, r.projectId), r]))
     for (const r of waiting.values()) await syncUsage(r, false)
+    // A key that was entered or removed is reported at once.
+    const hasKey = !!deps.go?.key()
     // abs: a clock that stepped back must not stop the reports.
-    if (reportedAt !== null && Math.abs(now() - reportedAt) < USAGE_REPORT_MS) return
+    if (reportedAt !== null && hasKey === reportedKey && Math.abs(now() - reportedAt) < USAGE_REPORT_MS) return
     const reachable = projects.filter((p) => usable(p.origin))
     if (!reachable.length) return
     reportedAt = now()
+    reportedKey = hasKey
     // Not awaited: reading takes a few seconds, and every step reads for itself.
     track(
       (async () => {
         await readUsage()
+        await readGoUsage()
         for (const p of reachable) await syncUsage(p, true)
       })().catch((e) => logger.warn(`reporting usage failed: ${errMsg(e)}`)),
     )
@@ -807,7 +872,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   // --- agent turns -------------------------------------------------------------------------------
 
   async function runAgent(id: string, phase: Phase, conflicts: string[] = []): Promise<TurnOutcome> {
-    const req = state.get(id)!
+    let req = state.get(id)!
     const p = req.settings
     if (!p) {
       await attend(id, 'This request has no resolved project settings (its project is no longer configured).')
@@ -832,13 +897,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const e = cache.get(id)
     const batchAt = userCommentAt(req, e)
     const before = handle.commentCount()
+    const goKey = goKeyFor(req)
+    const provider: AgentProvider = goKey ? 'opencode_go' : 'claude'
+    // A session can only be resumed where it was started.
+    if (req.sessionStarted && (req.sessionProvider ?? 'claude') !== provider) {
+      logger.info(`${id}: now on ${goKey ? 'OpenCode Go' : 'Claude'}, so the agent starts a new session`)
+      req = patch(id, { sessionId: newSessionId(), sessionStarted: false, sessionReplaced: true })
+    }
+    req = patch(id, { sessionProvider: provider })
     const isFirstTurn = phase === 'implementing' ? req.reviewedSha === null : !req.sessionStarted
+    const agent = agents.get(agentKey(req))
+    const claudeModels = modelsFor(req, p)
     const input: TurnInput = {
       phase,
       cwd: req.worktreePath!,
       sessionId: req.sessionId,
       resume: req.sessionStarted === true,
-      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn, conflicts }),
+      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn, conflicts, takenOver: !req.sessionStarted && req.sessionReplaced === true }),
       appendSystemPrompt: systemPrompt({
         phase,
         guidance: deps.loadGuidance(p.repo),
@@ -850,7 +925,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       timeoutMs: phase === 'implementing' ? config.turnTimeoutMs : config.triageTimeoutMs,
       logTo: rlog(req, 'agent'),
       env: l.env ?? { NOOTED_ITEM: req.itemId },
-      models: modelsFor(req, p),
+      models: goKey
+        ? { triageModel: agent?.goTriageModel ?? DEFAULT_GO_MODELS.goTriageModel, workModel: agent?.goWorkModel ?? DEFAULT_GO_MODELS.goWorkModel }
+        : claudeModels,
+      ...(goKey ? { go: { key: goKey, configDir: deps.go!.configDir } } : {}),
       budgetUsd: limit - req.costUsd,
     }
     const { model } = modelSetup(phase, input.models)
@@ -1264,7 +1342,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   /** False while a held step is not to be checked again yet. */
   const ready = (req: TrackedRequest) =>
-    paused(req) ? req.hold?.reason !== 'paused' : !req.hold || req.hold.pass === true || now() >= req.hold.checkAt
+    paused(req) ? req.hold?.reason !== 'paused' : !req.hold || req.hold.pass === true || now() >= req.hold.checkAt || otherPlan(req)
+  /** Held by a limit of the plan that the request no longer runs on. */
+  const otherPlan = (req: TrackedRequest) => !!req.hold && req.hold.reason !== 'paused' && isGoReason(req.hold.reason) !== (providerFor(req) === 'opencode_go')
 
   function decide(id: string): Action | null {
     const req = state.get(id)

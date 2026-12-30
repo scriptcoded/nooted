@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -777,5 +777,58 @@ describe('repos listed by address', () => {
     await runtime.close()
     assert.match(await init('p1'), refusal)
     assert.equal(inits, 0)
+  })
+})
+
+describe('go-key', () => {
+  const answer = (status: number) =>
+    (async () =>
+      new Response(JSON.stringify({ usage: { rolling: { status: 'ok', percent: 4, resetsAt: '2027-01-01T00:00:00Z' } } }), { status })) as typeof fetch
+  const home = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'go-key-'))
+    return { env: { XDG_CONFIG_HOME: dir } as NodeJS.ProcessEnv, file: join(dir, 'nooted-runner', 'opencode-go.key') }
+  }
+  async function goKey(env: NodeJS.ProcessEnv, typed: string, status = 200, args: string[] = []) {
+    const f = fakes(env)
+    f.deps.readSecret = async () => typed
+    f.deps.fetch = answer(status)
+    const code = await main(['go-key', ...args], f.deps)
+    return { code, out: f.out, err: f.err }
+  }
+
+  it('saves a key that OpenCode takes, owner only, without saying it', async () => {
+    const { env, file } = home()
+    const r = await goKey(env, ' oc_sk_secret \n')
+    assert.equal(r.code, 0)
+    assert.match(r.out, /5 hours 4%/)
+    assert.doesNotMatch(r.out + r.err, /oc_sk_secret/)
+    assert.equal(readFileSync(file, 'utf8'), 'oc_sk_secret\n')
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.equal((await goKey(env, '', 200, ['remove'])).code, 0)
+    assert.equal(existsSync(file), false)
+  })
+
+  it('saves nothing when the key is refused or empty', async () => {
+    const { env, file } = home()
+    for (const [typed, status] of [['oc_sk_bad', 401], ['oc_sk_bad', 403], ['  ', 200]] as const) {
+      assert.equal((await goKey(env, typed, status)).code, 1)
+      assert.equal(existsSync(file), false)
+    }
+  })
+
+  it('saves a key that could not be tried', async () => {
+    const { env, file } = home()
+    const r = await goKey(env, 'oc_sk_offline', 500)
+    assert.equal(r.code, 0)
+    assert.match(r.out, /could not be tried/)
+    assert.equal(existsSync(file), true)
+  })
+
+  it('takes no key as an argument, and does not repeat it', async () => {
+    const { env, file } = home()
+    const r = await goKey(env, '', 200, ['oc_sk_typed'])
+    assert.equal(r.code, 2)
+    assert.doesNotMatch(r.out + r.err, /oc_sk_typed/)
+    assert.equal(existsSync(file), false)
   })
 })

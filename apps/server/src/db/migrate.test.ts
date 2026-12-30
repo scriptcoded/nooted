@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 15)
+    assert.equal(executed.length, 16)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 15)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 16)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -337,7 +337,9 @@ describe('migrations', () => {
 
     // Items are untouched.
     // 009 adds a column, which is null on every existing row.
-    const itemsAfter = (await db.selectFrom('feedback_items').selectAll().orderBy('id').execute()).map(({ preview_status, title, ...rest }) => (assert.equal(preview_status, null), assert.equal(title, null), rest))
+    const itemsAfter = (await db.selectFrom('feedback_items').selectAll().orderBy('id').execute()).map(
+      ({ preview_status, title, claude_at, ...rest }) => (assert.deepEqual([preview_status, title, claude_at], [null, null, null]), rest),
+    )
     assert.deepEqual(itemsAfter, itemsBefore.map((r) => ({ ...r })))
 
     // Running the backfill again adds nothing.
@@ -449,6 +451,18 @@ describe('migrations', () => {
     const rows = await db.selectFrom('projects').select(['triage_model', 'work_model']).execute()
     assert.deepEqual(rows.map((r) => ({ ...r })), [{ triage_model: 'sonnet', work_model: 'opus' }])
     assert.deepEqual(await db.selectFrom('agent_pause').selectAll().execute(), [])
+  })
+
+  it('015 moves existing projects to OpenCode Go with DeepSeek, and no request to Claude', async () => {
+    const before = new Migrator({
+      db,
+      provider: { getMigrations: async () => ({ '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006 }) },
+    })
+    await before.migrateToLatest()
+    await sql`INSERT INTO projects (id, name, public_key, retention_days, created_at) VALUES ('p1', 'Shop', 'pk_1', NULL, 1)`.execute(db)
+    await migrateToLatest(db)
+    const rows = await db.selectFrom('projects').select(['provider', 'go_triage_model', 'go_work_model']).execute()
+    assert.deepEqual(rows.map((r) => ({ ...r })), [{ provider: 'opencode_go', go_triage_model: 'deepseek-v4.1-flash', go_work_model: 'deepseek-v4.1-flash' }])
   })
 
   it('009 adds a nullable preview_status to feedback_items', async () => {

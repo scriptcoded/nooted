@@ -62,11 +62,12 @@ export type FakeNooted = {
   failActivity: string | null
 
   /** What list_changes says about the project's agent; null, as an older server, says nothing. */
-  agent: { paused: boolean; triageModel: string; workModel: string } | null
+  agent: { paused: boolean; triageModel: string; workModel: string; provider?: string; goTriageModel?: string; goWorkModel?: string; claudeItems?: string[] } | null
 
   /** What sync_usage answers, and what it was last sent. */
   usageSync: { settings: { fiveHourMark: number; aheadOfPace: number }; runAnyway: string[] }
   storedUsage: unknown
+  storedGo: unknown
 
   /** The stateful model, once useWorld() was called. */
   world: FakeWorld | null
@@ -147,6 +148,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     agent: null,
     usageSync: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] },
     storedUsage: undefined,
+    storedGo: undefined,
     world: null,
     useWorld: () => (fake.world ??= makeWorld()),
     origin: '',
@@ -211,8 +213,9 @@ export async function startFakeNooted(): Promise<FakeNooted> {
         return text('ok')
       },
     )
-    mcp.registerTool('sync_usage', { inputSchema: { projectId: z.string(), usage: z.unknown().optional() } }, async (args) => {
+    mcp.registerTool('sync_usage', { inputSchema: { projectId: z.string(), usage: z.unknown().optional(), go: z.unknown().optional() } }, async (args) => {
       rec('sync_usage', args)
+      if (args.go !== undefined) fake.storedGo = args.go
       if (args.usage !== undefined) fake.storedUsage = args.usage
       return text('ok', { structuredContent: fake.usageSync })
     })

@@ -1,10 +1,12 @@
 import type { LogSink } from './log.ts'
-import type { Spawner } from './spawn.ts'
+import type { RunResult, Spawner } from './spawn.ts'
+import { jsonLines, parseRateLimitEvent, type UsageWindows } from './usage.ts'
 
 /**
  * Headless Claude Code driver. One call = one turn (`claude -p`).
  *
- * Verified against `claude --help` (2.1.332): -p/--print, --output-format json,
+ * Verified against `claude --help` (2.1.332): -p/--print, --output-format stream-json
+ * --verbose,
  * --session-id <uuid>, --resume <id>, --append-system-prompt, --mcp-config,
  * --strict-mcp-config, --permission-mode dontAsk, --allowedTools,
  * --disallowedTools, --tools, --model, --max-budget-usd.
@@ -185,9 +187,13 @@ export type TurnInput = {
   env?: Record<string, string>
 }
 
-export type TurnResult =
+export type TurnResult = (
   | { ok: true; text: string; costUsd: number; sessionId: string; numTurns?: number }
   | { ok: false; reason: 'timeout' | 'error' | 'budget'; message: string; costUsd: number }
+) & {
+  /** The plan's usage as the turn's output last gave it, when it did. */
+  usage?: UsageWindows
+}
 
 export type AgentDriver = { runTurn(input: TurnInput): Promise<TurnResult> }
 
@@ -200,7 +206,7 @@ export function mcpConfig(toolUrl: string | undefined): string {
 
 export function buildArgs(input: TurnInput): string[] {
   const policy = toolPolicy(input.phase)
-  const args = ['-p', input.prompt, '--output-format', 'json']
+  const args = ['-p', input.prompt, '--output-format', 'stream-json', '--verbose']
   args.push(input.resume ? '--resume' : '--session-id', input.sessionId)
   args.push('--append-system-prompt', input.appendSystemPrompt)
   args.push('--mcp-config', mcpConfig(input.toolUrl), '--strict-mcp-config')
@@ -216,16 +222,9 @@ export function buildArgs(input: TurnInput): string[] {
 
 type Parsed = { isError: boolean; subtype: string; text: string; sessionId: string | null; cost: number | null; numTurns?: number }
 
-function parseResult(stdout: string): Parsed | null {
-  let data: unknown
-  try {
-    data = JSON.parse(stdout)
-  } catch {
-    return null
-  }
-  if (Array.isArray(data)) data = [...data].reverse().find((e) => e && typeof e === 'object' && (e as { type?: unknown }).type === 'result')
-  if (!data || typeof data !== 'object') return null
-  const o = data as Record<string, unknown>
+/** The last `result` line of the stream. */
+function parseResult(o: Record<string, unknown> | undefined): Parsed | null {
+  if (!o) return null
   const cost = typeof o.total_cost_usd === 'number' ? o.total_cost_usd : typeof o.cost_usd === 'number' ? o.cost_usd : null
   return {
     isError: o.is_error === true || (typeof o.subtype === 'string' && o.subtype.startsWith('error')),
@@ -247,7 +246,7 @@ export function createAgentDriver(deps: {
 }): AbortableAgentDriver {
   const binary = deps.binary ?? 'claude'
   const inflight = new Set<AbortController>()
-  return {
+  const driver: AbortableAgentDriver = {
     abortAll() {
       for (const c of inflight) c.abort()
     },
@@ -261,7 +260,6 @@ export function createAgentDriver(deps: {
           cwd: input.cwd,
           env: agentEnv(deps.baseEnv ?? process.env, input.env),
           timeoutMs: input.timeoutMs,
-          logTo: input.logTo,
           signal: controller.signal,
         })
       } catch (e) {
@@ -269,21 +267,32 @@ export function createAgentDriver(deps: {
       } finally {
         inflight.delete(controller)
       }
-      if (controller.signal.aborted) return { ok: false, reason: 'error', message: 'aborted', costUsd: parseResult(r.stdout)?.cost ?? 0 }
-      const parsed = parseResult(r.stdout)
-      const cost = parsed?.cost ?? 0
-      if (parsed && parsed.cost === null) deps.log?.warn('claude result had no cost field; counting 0')
-      if (r.timedOut) return { ok: false, reason: 'timeout', message: `turn exceeded ${input.timeoutMs} ms`, costUsd: cost }
-      if (!parsed) {
-        return { ok: false, reason: 'error', message: `unparseable claude output (exit ${r.code}): ${(r.stderr || r.stdout).slice(0, 500)}`, costUsd: 0 }
-      }
-      if (/budget/i.test(parsed.subtype)) {
-        return { ok: false, reason: 'budget', message: parsed.text || parsed.subtype, costUsd: cost }
-      }
-      if (parsed.isError || r.code !== 0) {
-        return { ok: false, reason: 'error', message: parsed.text || parsed.subtype || `claude exited ${r.code}: ${r.stderr.slice(0, 500)}`, costUsd: cost }
-      }
-      return { ok: true, text: parsed.text, costUsd: cost, sessionId: parsed.sessionId ?? input.sessionId, numTurns: parsed.numTurns }
+      const messages = jsonLines(r.stdout)
+      const result = messages.findLast((m) => m.type === 'result')
+      // The whole stream holds every file the agent read, so the log gets the outcome only.
+      input.logTo?.write(`${r.stderr}${result ? JSON.stringify(result) : r.stdout.slice(-4000)}\n`)
+      input.logTo?.end?.()
+      const figures = messages.findLast((m) => m.type === 'rate_limit_event' && parseRateLimitEvent(m))
+      return { ...outcome(input, r, parseResult(result), controller.signal.aborted), ...(figures ? { usage: parseRateLimitEvent(figures)! } : {}) }
     },
   }
+
+  function outcome(input: TurnInput, r: RunResult, parsed: Parsed | null, aborted: boolean): TurnResult {
+    if (aborted) return { ok: false, reason: 'error', message: 'aborted', costUsd: parsed?.cost ?? 0 }
+    const cost = parsed?.cost ?? 0
+    if (parsed && parsed.cost === null) deps.log?.warn('claude result had no cost field; counting 0')
+    if (r.timedOut) return { ok: false, reason: 'timeout', message: `turn exceeded ${input.timeoutMs} ms`, costUsd: cost }
+    if (!parsed) {
+      return { ok: false, reason: 'error', message: `unparseable claude output (exit ${r.code}): ${(r.stderr || r.stdout).slice(0, 500)}`, costUsd: 0 }
+    }
+    if (/budget/i.test(parsed.subtype)) {
+      return { ok: false, reason: 'budget', message: parsed.text || parsed.subtype, costUsd: cost }
+    }
+    if (parsed.isError || r.code !== 0) {
+      return { ok: false, reason: 'error', message: parsed.text || parsed.subtype || `claude exited ${r.code}: ${r.stderr.slice(0, 500)}`, costUsd: cost }
+    }
+    return { ok: true, text: parsed.text, costUsd: cost, sessionId: parsed.sessionId ?? input.sessionId, numTurns: parsed.numTurns }
+  }
+
+  return driver
 }

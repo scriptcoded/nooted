@@ -15,9 +15,11 @@
 
 ## 3. Runner: reading usage
 
-- [ ] 3.1 Usage reader for `/usage` with a timeout, reuse and fallback to the last figures; verify with a stub binary and captured output (account details removed): good, missing report, garbage, timeout, window past its reset
+- [x] 3.1 Usage reader for `/usage` with a timeout, reuse and fallback to the last figures; verify with a stub binary and captured output (account details removed): good, missing report, garbage, timeout, window past its reset
 - [ ] 3.2 Capture the stream output of one real, very small agent turn (ask the user first, it uses the plan) and record the shape of `rate_limit_event` in `design.md`
+  - Open: a real turn uses the owner's plan, so none was run. The parser is tolerant and tested with made-up examples.
 - [ ] 3.3 Driver on `stream-json --verbose`: result from the last `result` line, figures from the latest event; verify in `agent.test.ts` with the captured output, including budget, error, timeout and abort as before
+  - Built and tested with a made-up stream; open until it is checked against the output of 3.2.
 
 ## 4. Runner: holding
 

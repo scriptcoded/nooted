@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"(the usage screen as text, left out)"}]},"usage_report":{"session":{"total_cost_usd":0,"total_api_duration_ms":0,"total_duration_ms":1933,"total_lines_added":0,"total_lines_removed":0,"model_usage":{}},"rate_limits":{"limits":[{"kind":"session","group":"session","percent":72,"resets_at":"2026-12-30T15:10:00+00:00","scope":null,"severity":"normal","is_active":true},{"kind":"weekly_all","group":"weekly","percent":38,"resets_at":"2027-01-05T00:00:00+00:00","scope":null,"severity":"normal","is_active":false}]}}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":0,"total_cost_usd":0,"result":"(left out)"}

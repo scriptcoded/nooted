@@ -101,6 +101,16 @@ OPTS+=(-e CLAUDE_CODE_OAUTH_TOKEN)
 
 `ANTHROPIC_API_KEY` works the same way and bills the API. Preview, install and test commands get neither variable. Docker keeps both in the container's settings, where `docker inspect` shows them.
 
+### OpenCode Go
+
+For projects set to [OpenCode Go](../README.md#provider-opencode-go-or-claude), which is the default. **(needs your key)** It is asked for and kept on the volume, not in the container's settings:
+
+```sh
+nr go-key
+```
+
+Without it those projects run on Claude.
+
 ### Nooted
 
 **(needs your sign-in)** Run it once per origin. It prints an address to open in your own browser. After you choose **Allow**, the browser fails to open a `127.0.0.1` page; copy that page's whole address from the address bar and paste it into the terminal.
@@ -207,7 +217,7 @@ Compared with a runner on your own account:
 
 **Better.** Agent, preview and test code cannot reach your home folder, SSH keys, browser data, `gh` sign-in, other repos, Windows drives under WSL or the Docker socket, none of which are mounted. It cannot change the runner or the tools, which are on a read-only filesystem. The git token and the Claude sign-in are made for this and can be withdrawn on their own.
 
-**The same.** Agent, preview and test code run as the same user as the runner. On purpose or by being manipulated, they can read the Claude sign-in, the git token, the Nooted tokens, the tunnel credentials and, through `/proc`, the runner's environment. With the git token they can push to the default branch without an approval; with the Nooted tokens they can act with the runner's three scopes. They can change files on the volume (git, Claude and worktrunk settings, caches), so harm can stay after a restart. They can reach any address on the internet, and on your own network, and send data there. Preview code is public through its tunnel. Keeping the Claude variables out of preview commands stops accidental leaks only.
+**The same.** Agent, preview and test code run as the same user as the runner. On purpose or by being manipulated, they can read the Claude sign-in, the OpenCode Go key, the git token, the Nooted tokens, the tunnel credentials and, through `/proc`, the runner's environment. With the git token they can push to the default branch without an approval; with the Nooted tokens they can act with the runner's three scopes. They can change files on the volume (git, Claude and worktrunk settings, caches), so harm can stay after a restart. They can reach any address on the internet, and on your own network, and send data there. Preview code is public through its tunnel. Keeping the Claude variables out of preview commands stops accidental leaks only.
 
 **Changed.** The agent no longer loads your own Claude settings, plugins or memory.
 

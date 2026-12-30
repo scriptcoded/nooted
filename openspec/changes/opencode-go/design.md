@@ -49,3 +49,7 @@ Checked on 2026-12-30:
 ## Migration Plan
 
 Migration 016 adds the columns with defaults. Older server code ignores them. Update the server and the runner, run `nooted-runner go-key`, run the check script, and allow Global under the OpenCode workspace's Regions. Rolling back is choosing Claude per project.
+
+## Real turn (check 18, open)
+
+Needs the owner's key and OK. `node apps/runner/scripts/go-check.ts` runs an implementing turn and a resumed one in a scratch repository through the real driver and tool server, behind a proxy that lets only opencode.ai through and notes every host asked for. It checks that the model reads a number that is only in an image, edits, takes a screenshot, uses a subagent, is refused `git push`, resumes, uses only DeepSeek, and that the cost is counted and the key appears nowhere. It has only been run with `--stub`, where a stand-in for `claude` plays the model: that shows the script works, not that Go does.

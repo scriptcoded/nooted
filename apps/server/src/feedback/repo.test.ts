@@ -10,7 +10,7 @@ import { createFsBlobStore } from '../blobs.ts'
 import { createKysely, openDatabase } from '../db/node-sqlite-adapter.ts'
 import { migrateToLatest } from '../db/migrate.ts'
 import type { DB } from '../db/schema.ts'
-import { createFeedbackRepo } from './repo.ts'
+import { AttachmentError, createFeedbackRepo, userGrant } from './repo.ts'
 
 async function setup() {
   const db = createKysely<DB>(openDatabase(':memory:'))
@@ -156,6 +156,18 @@ describe('feedback repo collaboration', () => {
     const c = await t.repo.addComment('p1', 'f1', agent, 'Which?')
     await t.db.updateTable('feedback_comments').set({ answers: '["A","B"]' }).where('id', '=', c!.id).execute()
     assert.deepEqual((await t.repo.getComment('f1', c!.id))!.options, [{ label: 'A' }, { label: 'B' }])
+  })
+
+  it('lets a person attach their own uploads only, and never an agent’s to them', async () => {
+    const mine = await t.repo.createAttachment({ itemId: 'f1', grantId: userGrant('u1'), blobKey: 'k1', contentType: 'image/png', size: 3 })
+    const agents = await t.repo.createAttachment({ itemId: 'f1', grantId: 'g1', blobKey: 'k2', contentType: 'image/png', size: 3 })
+    await assert.rejects(t.repo.addComment('p1', 'f1', { ...user, userId: 'u2' }, 'x', [mine.id]), AttachmentError)
+    await assert.rejects(t.repo.addComment('p1', 'f1', user, 'x', [agents.id]), AttachmentError)
+    await assert.rejects(t.repo.addComment('p1', 'f1', { ...agent, grantId: 'g1' }, 'x', [mine.id]), AttachmentError)
+    await assert.rejects(t.repo.addComment('p1', 'f1', agent, 'x', [mine.id]), AttachmentError)
+    assert.equal((await t.repo.listComments('f1')).length, 0)
+    const c = await t.repo.addComment('p1', 'f1', user, 'see [img1]', [mine.id])
+    assert.equal((await t.repo.getAttachment('f1', mine.id))?.commentId, c?.id)
   })
 
   it('markReferenced links only unreferenced attachments of the item', async () => {

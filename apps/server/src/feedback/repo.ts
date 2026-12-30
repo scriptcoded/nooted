@@ -70,6 +70,11 @@ export type FeedbackComment = {
  */
 export type ReportCommentRecord = FeedbackComment & { reportBlobKey: string }
 
+/** The `grant_id` of an image a person uploaded in the console: no OAuth grant id looks like it. */
+export const userGrant = (userId: string) => `user:${userId}`
+
+export class AttachmentError extends Error {}
+
 export type CommentAttachment = {
   id: string
   itemId: string
@@ -340,8 +345,8 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
 
     /**
      * Adds a comment. Returns null when the item is not in the project. An agent comment withdraws approval
-     * in the same transaction; a user comment does not. Agent attachment ids are linked to the comment and must
-     * all be unreferenced rows of this item (and of `grantId`, when given), otherwise nothing is written and it throws.
+     * in the same transaction; a user comment does not. Attachment ids are linked to the comment and must all be
+     * the author's own unreferenced rows of this item, otherwise nothing is written and it throws `AttachmentError`.
      * Only an agent comment has reply fields, whose limits the caller checks; a title among them becomes the request's title.
      */
     async addComment(
@@ -352,7 +357,6 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
       attachmentIds: string[] = [],
       fields: ReplyFields = {},
     ): Promise<FeedbackComment | null> {
-      if (attachmentIds.length > 0 && author.kind !== 'agent') throw new Error('Only agent comments carry attachments')
       if (author.kind !== 'agent' && Object.values(fields).some((v) => v !== undefined)) throw new Error('Only agent comments carry reply fields')
       return db.transaction().execute(async (trx) => {
         const comment: FeedbackComment = {
@@ -402,9 +406,12 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
             .where('id', 'in', attachmentIds)
             .where('item_id', '=', itemId)
             .where('comment_id', 'is', null)
-          if (author.kind === 'agent' && author.grantId) q = q.where('grant_id', '=', author.grantId)
+          // Each author attaches only what they uploaded: a person their own, an agent its connection's.
+          if (author.kind === 'user') q = q.where('grant_id', '=', userGrant(author.userId))
+          else if (author.grantId) q = q.where('grant_id', '=', author.grantId)
+          else q = q.where('grant_id', 'not like', 'user:%')
           const res = await q.executeTakeFirst()
-          if (Number(res.numUpdatedRows) !== new Set(attachmentIds).size) throw new Error('Unknown or already used attachment')
+          if (Number(res.numUpdatedRows) !== new Set(attachmentIds).size) throw new AttachmentError('Unknown or already used attachment')
         }
         if (author.kind === 'agent') await withdrawApproval(trx, projectId, itemId, author)
         return comment

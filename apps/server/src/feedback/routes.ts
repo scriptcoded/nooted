@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { REPORT_LIMITS } from '@nooted/shared'
 import type { Mark } from '@nooted/shared'
 import { AGENT_STATUSES } from '@nooted/shared/status'
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { AppDeps } from '../app.ts'
 import { validate } from '../validation.ts'
@@ -13,7 +14,8 @@ import { createProjectRepo } from '../projects/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, toView } from './activity-repo.ts'
 import { createDeploymentRepo } from './deployment-repo.ts'
-import { createFeedbackRepo } from './repo.ts'
+import { AttachmentError, createFeedbackRepo, userGrant } from './repo.ts'
+import { attachmentBlobKey, MAX_ATTACHMENT_BYTES, MAX_COMMENT_ATTACHMENTS, sniffImageType } from './image-type.ts'
 import { createReportStore } from './report-store.ts'
 import type { LoadedReport, ReportStore } from './report-store.ts'
 
@@ -30,7 +32,9 @@ type DetailCapture = {
 
 // Mounted inside the projects router, which has already required a session.
 const statusBody = z.object({ status: z.enum(AGENT_STATUSES) })
-const commentBody = z.object({ body: z.string().trim().min(1).max(4000) })
+const commentBody = z.object({ body: z.string().trim().min(1).max(4000), attachmentIds: z.array(z.string()).max(MAX_COMMENT_ATTACHMENTS).optional() })
+
+const imageLimit = bodyLimit({ maxSize: MAX_ATTACHMENT_BYTES, onError: (c) => c.json({ error: 'too_large' }, 413) })
 
 export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createReportStore(deps)) {
   const projects = createProjectRepo(deps.db, deps.blobs)
@@ -204,10 +208,38 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
       const user = c.var.user
-      const comment = await feedback.addComment(c.req.param('id'), item.id, { kind: 'user', userId: user.id, label: user.name }, c.req.valid('json').body)
+      const { body, attachmentIds } = c.req.valid('json')
+      let comment
+      try {
+        comment = await feedback.addComment(c.req.param('id'), item.id, { kind: 'user', userId: user.id, label: user.name }, body, attachmentIds)
+      } catch (error) {
+        if (error instanceof AttachmentError) return c.json({ error: 'invalid_attachment' as const }, 400)
+        throw error
+      }
       if (!comment) return c.json(notFound, 404)
       const added = (await loadThread(item.id)).find((t) => t.id === comment.id)!
       return c.json(added, 201)
+    })
+    // The body is the image's bytes. An image/* type can't be sent cross-site without a preflight.
+    .post('/:id/feedback/:itemId/attachments', imageLimit, async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      const unsupported = () => c.json({ error: 'unsupported_type' as const }, 415)
+      if (!c.req.header('content-type')?.startsWith('image/')) return unsupported()
+      const bytes = new Uint8Array(await c.req.arrayBuffer())
+      // What the bytes are, whatever the header says.
+      const contentType = sniffImageType(bytes)
+      if (!contentType) return unsupported()
+      const id = randomUUID()
+      const blobKey = attachmentBlobKey(item.id, id)
+      await deps.blobs.put(blobKey, bytes)
+      try {
+        await feedback.createAttachment({ id, itemId: item.id, grantId: userGrant(c.var.user.id), blobKey, contentType, size: bytes.length })
+      } catch (error) {
+        await deps.blobs.delete(blobKey)
+        throw error
+      }
+      return c.json({ id, contentType }, 201)
     })
     .get('/:id/feedback/:itemId/attachments/:attId', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))

@@ -23,7 +23,7 @@ import { RenderError } from '../render/errors.ts'
 import type { CaptureRenderer, RenderContext } from '../render/renderer.ts'
 import { buildDigest, captureSection } from './digest.ts'
 import type { DigestComment, DigestReport } from './digest.ts'
-import { attachmentBlobKey, sniffImageType } from '../feedback/image-type.ts'
+import { attachmentBlobKey, MAX_ATTACHMENT_BYTES, MAX_COMMENT_ATTACHMENTS, sniffImageType } from '../feedback/image-type.ts'
 import type { Capture } from '@nooted/shared'
 import type { StoryboardFrame } from '../render/storyboard.ts'
 
@@ -36,8 +36,6 @@ const EXCERPT = 120
 const MAX_DIGEST_IMAGES = 4
 const MAX_THREAD = 50
 const MAX_COMMENT_BODY = 4000
-const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
-const MAX_COMMENT_ATTACHMENTS = 4
 const release = z.enum(['github_release', 'push_to_main'])
 const usageWindow = z.object({ percent: z.number().min(0).max(1000), resetsAt: z.number().int().positive() }).nullable()
 const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'

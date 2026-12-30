@@ -15,6 +15,7 @@ export const ICONS = {
   chevron: { size: 16, stroke: 1.8, paths: ['M4 6 8 10 12 6'] },
   external: { size: 16, stroke: 1.6, paths: ['M9 3H13V7M13 3 7.5 8.5M11 9.5V13H3V5H6.5'] },
   copy: { size: 16, stroke: 1.5, paths: ['M6 6H13V13H6ZM10 6V3H3V10H6'] },
+  plus: { size: 20, stroke: 1.6, paths: ['M10 4V16M4 10H16'] },
   more: { size: 20, stroke: 2.6, paths: ['M4 10h.01M10 10h.01M16 10h.01'] },
   code: { size: 20, stroke: 2.4, paths: ['M7 5 3 10 7 15M13 5 17 10 13 15'] },
   check: { size: 18, stroke: 2, paths: ['M3 9.5 7 13.5 15 4.5'] },

@@ -23,8 +23,8 @@
 
 ## 4. Pictures on comments
 
-- [ ] 4.1 Upload route and `attachmentIds` on a person's comment, with size, type and ownership checks; verify in `routes.test.ts` and `repo.test.ts`
-- [ ] 4.2 The + button in the box wherever one can write, with previews and removal; verify in `request-page.spec.ts`
+- [x] 4.1 Upload route and `attachmentIds` on a person's comment, with size, type and ownership checks; verify in `routes.test.ts` and `repo.test.ts`
+- [x] 4.2 The + button in the box wherever one can write, with previews and removal; verify in `request-page.spec.ts`
 
 ## 5. Together
 

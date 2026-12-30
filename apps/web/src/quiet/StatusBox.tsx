@@ -6,13 +6,15 @@ import type { StatusEvent } from '@nooted/shared/rounds'
 import { api } from '../api.ts'
 import { meQuery, toApiError } from '../queries.ts'
 import { reopenTo, useRequestActions } from './actions.ts'
+import { addImages, AttachButton, AttachedImages } from './Attach.tsx'
 import { Button, cx, ErrorLine, Icon, SplitButton, StatusSign } from './ui.tsx'
 import { usePause } from './usePause.ts'
 
 export const MAX_COMMENT_LENGTH = 4000
 
-/** Unsent text per request, so looking at another request doesn't lose it. */
+/** Unsent text and images per request, so looking at another request doesn't lose them. */
 const drafts = new Map<string, string>()
+const draftImages = new Map<string, File[]>()
 
 const COMMENTS = { retry: 'Try again.', ask_restart: 'The preview isn’t responding. Please get it running again.' }
 const MAIN_LABELS = { retry: 'Try again', ask_restart: 'Ask for a restart' }
@@ -49,6 +51,18 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
     else drafts.delete(itemId)
     setDraft(text)
   }
+  const [images, setImages] = useState(() => draftImages.get(itemId) ?? [])
+  const [imageError, setImageError] = useState<string | null>(null)
+  const changeImages = (files: File[]) => {
+    if (files.length) draftImages.set(itemId, files)
+    else draftImages.delete(itemId)
+    setImages(files)
+  }
+  const attach = (added: File[]) => {
+    const next = addImages(images, added)
+    setImageError(next.error)
+    changeImages(next.files)
+  }
   // A choice belongs to one comment, and is forgotten as soon as that comment's options are gone.
   const [picked, setPicked] = useState<{ commentId: string; choice: number } | null>(null)
   const offered = ANSWERABLE.includes(view.kind) && reply?.options ? { commentId: reply.askedIn!, list: reply.options } : null
@@ -58,6 +72,8 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
   const selected = choice === null || choice === OWN ? null : (offered!.list[choice]?.label ?? null)
   const { run, busy, error } = useRequestActions(projectId, itemId, () => {
     change('')
+    changeImages([])
+    setImageError(null)
     setPicked(null)
   })
   const preview = useOpenPreview(projectId, itemId)
@@ -78,12 +94,13 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
   const text = offered ? (selected ?? (choice === OWN ? written : '')) : written
   const tooLong = text.length > MAX_COMMENT_LENGTH
   const start = view.main === 'start'
+  const sends = text !== '' || images.length > 0
   const comment = () => {
-    if (text && !tooLong && !busy) run({ do: 'comment', body: text })
+    if (sends && !tooLong && !busy) run({ do: 'comment', body: text, images })
   }
   const finished = view.kind === 'done' || view.kind === 'dismissed'
   const [writing, setWriting] = useState(false)
-  if (finished && !writing && !draft) {
+  if (finished && !writing && !draft && !images.length) {
     return (
       <div data-testid="status-box" data-kind={view.kind} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 rounded-box border border-border p-3 pl-4">
         <div className="flex flex-[1_1_260px] items-start gap-3">
@@ -144,7 +161,7 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
         onClick={(e) => {
           // The whole box is the field, except its buttons and links, a menu opened from it, and text being selected.
           const target = e.target as HTMLElement
-          if (!e.currentTarget.contains(target) || target.closest('button, a, textarea, label') || getSelection()?.isCollapsed === false) return
+          if (!e.currentTarget.contains(target) || target.closest('button, a, textarea, label, img') || getSelection()?.isCollapsed === false) return
           field.current?.focus()
         }}
         className="flex cursor-text flex-col gap-2.5 rounded-box border border-solid border-border bg-card p-box focus-within:border-muted-foreground"
@@ -172,6 +189,8 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
         ) : (
           input
         )}
+        {images.length > 0 && <AttachedImages files={images} onRemove={(i) => changeImages(images.filter((_, n) => n !== i))} />}
+        {imageError && !error && <ErrorLine>{imageError}</ErrorLine>}
         {tooLong && <ErrorLine>{`This is ${text.length - MAX_COMMENT_LENGTH} characters too long.`}</ErrorLine>}
         {(error ?? preview.error) && <ErrorLine>{error ?? preview.error}</ErrorLine>}
         {preview.blockedUrl && (
@@ -183,13 +202,14 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
           </p>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {start ? (
-            <span />
-          ) : (
-            <Button type="submit" variant="quiet" blocked={!text || tooLong || busy} className="-ml-2" data-testid="comment-submit">
-              Comment
-            </Button>
-          )}
+          <div className="flex items-center gap-1">
+            <AttachButton onAdd={attach} />
+            {!start && (
+              <Button type="submit" variant="quiet" blocked={!sends || tooLong || busy} data-testid="comment-submit">
+                Comment
+              </Button>
+            )}
+          </div>
           <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:flex-wrap max-[760px]:[&>button]:flex-1">
             {isAdmin && !paused && view.runAnyway && (
               <Button variant="outline" disabled={busy || view.runAnyway === 'pressed'} onClick={() => run({ do: 'run_anyway' })} className="disabled:opacity-60" data-testid="run-anyway">
@@ -214,13 +234,13 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
             {start && (
               <SplitButton
                 disabled={busy || tooLong}
-                onClick={() => run({ do: 'start', answer: text })}
+                onClick={() => run({ do: 'start', answer: text, images })}
                 data-testid="start-work-button"
                 moreLabel="More ways to send"
                 item={{
                   label: 'Send but don’t start work',
-                  note: text ? 'The agent can reply, but changes nothing yet' : offered ? 'Choose or write an answer first' : 'Write an answer first',
-                  disabled: !text,
+                  note: sends ? 'The agent can reply, but changes nothing yet' : offered ? 'Choose or write an answer first' : 'Write an answer first',
+                  disabled: !sends,
                   onSelect: comment,
                   testId: 'send-only',
                 }}
@@ -233,7 +253,7 @@ export function StatusBox({ projectId, itemId, view, round, reply, history, canO
                 label={MAIN_LABELS[view.main]}
                 busy={busy || tooLong}
                 // What the person wrote says more than the standard text.
-                onRetry={() => run({ do: 'comment', body: text || COMMENTS[view.main as keyof typeof COMMENTS] })}
+                onRetry={() => run({ do: 'comment', body: text || COMMENTS[view.main as keyof typeof COMMENTS], images })}
                 onApprove={view.approve === 'regardless' ? () => run({ do: 'approve' }) : null}
                 round={round}
               />

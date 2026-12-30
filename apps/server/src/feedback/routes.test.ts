@@ -492,6 +492,53 @@ describe('collaboration routes', () => {
     assert.equal(row.status, 'new')
   })
 
+  it('stores a member’s image and links it to their comment', async () => {
+    const s = await setup()
+    const SIGNED = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
+    const id = await s.upload(payload())
+    const put = (bytes: Uint8Array, type = 'image/png', cookie: string | null = s.member.cookie, item = id) =>
+      s.t.app.request(`/api/projects/p1/feedback/${item}/attachments`, {
+        method: 'POST',
+        headers: { ...(cookie ? { cookie } : {}), 'content-type': type },
+        body: new Uint8Array(bytes),
+      })
+    const res = await put(SIGNED)
+    assert.equal(res.status, 201)
+    const up = (await res.json()) as { id: string; contentType: string }
+    assert.equal(up.contentType, 'image/png')
+
+    const bytesOf = (text: string) => new TextEncoder().encode(text)
+    for (const [bytes, type] of [
+      [bytesOf('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'), 'image/svg+xml'],
+      [bytesOf('<!doctype html><script>alert(1)</script>'), 'image/png'],
+      [SIGNED, 'text/plain'],
+      [SIGNED, 'application/octet-stream'],
+    ] as const) {
+      assert.equal((await put(bytes, type)).status, 415, type)
+    }
+    const big = new Uint8Array(2 * 1024 * 1024 + 1)
+    big.set(SIGNED)
+    assert.equal((await put(big)).status, 413)
+    const other = await signIn(s.t, { email: 'other@example.com', name: 'Other' })
+    assert.equal((await put(SIGNED, 'image/png', other.cookie)).status, 404)
+    assert.equal((await put(SIGNED, 'image/png', null)).status, 401)
+
+    // Another request's upload, an agent's and more than four are refused, and nothing is written.
+    const elsewhere = ((await (await put(SIGNED, 'image/png', s.member.cookie, await s.upload(payload()))).json()) as { id: string }).id
+    const agents = await createFeedbackRepo(s.t.db).createAttachment({ itemId: id, grantId: 'g1', blobKey: 'k', contentType: 'image/png', size: 3 })
+    const comment = (attachmentIds: string[]) => send(s, 'POST', `/p1/feedback/${id}/comments`, s.member.cookie, { body: 'see [img1]', attachmentIds })
+    for (const ids of [[elsewhere], [agents.id], ['nope'], [up.id, agents.id]]) assert.equal((await comment(ids)).status, 400, ids.join())
+    assert.equal((await comment(['a', 'b', 'c', 'd', 'e'])).status, 400)
+
+    const posted = await comment([up.id])
+    assert.equal(posted.status, 201)
+    assert.deepEqual(((await posted.json()) as Comment).attachments, [{ id: up.id, n: 1, contentType: 'image/png' }])
+    const served = await send(s, 'GET', `/p1/feedback/${id}/attachments/${up.id}`, s.member.cookie)
+    assert.equal(served.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(new Uint8Array(await served.arrayBuffer()), SIGNED)
+    assert.equal((await comment([up.id])).status, 400)
+  })
+
   it('serves an attachment with the stored type and safe headers; 404 for unreferenced or foreign ones', async () => {
     const s = await setup()
     const id = await s.upload(payload())

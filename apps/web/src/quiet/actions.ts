@@ -6,9 +6,9 @@ import { api } from '../api.ts'
 import { ApiError, toApiError } from '../queries.ts'
 
 export type Action =
-  | { do: 'comment'; body: string }
-  /** `answer` is sent as a comment first, so the agent has it when it begins. */
-  | { do: 'start'; answer: string }
+  | { do: 'comment'; body: string; images?: File[] }
+  /** `answer` and `images` are sent as a comment first, so the agent has them when it begins. */
+  | { do: 'start'; answer: string; images?: File[] }
   | { do: 'approve' }
   /** Admins: start the held step despite the usage limits. */
   | { do: 'run_anyway' }
@@ -27,8 +27,18 @@ export function useRequestActions(projectId: string, itemId: string, onCommentSe
   const param = { id: projectId, itemId }
   const item = api.projects[':id'].feedback[':itemId']
 
-  const comment = async (body: string) => {
-    const res = await item.comments.$post({ param, json: { body } })
+  /** Raw bytes, which the typed client has no way to send. */
+  const upload = async (image: File) => {
+    const url = `/api/projects/${encodeURIComponent(projectId)}/feedback/${encodeURIComponent(itemId)}/attachments`
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': image.type }, body: image })
+    if (!res.ok) throw await toApiError(res)
+    return ((await res.json()) as { id: string }).id
+  }
+  /** Without text, the comment is the references to its images. */
+  const comment = async (body: string, images: File[] = []) => {
+    const attachmentIds: string[] = []
+    for (const image of images) attachmentIds.push(await upload(image))
+    const res = await item.comments.$post({ param, json: { body: body || images.map((_, i) => `[img${i + 1}]`).join(' '), attachmentIds } })
     if (!res.ok) throw await toApiError(res)
     onCommentSent()
   }
@@ -41,15 +51,16 @@ export function useRequestActions(projectId: string, itemId: string, onCommentSe
     mutationFn: async (action: Action) => {
       switch (action.do) {
         case 'comment':
-          return comment(action.body)
+          return comment(action.body, action.images)
         case 'status':
           return setStatus(action.status)
         case 'start':
-          if (action.answer) await comment(action.answer)
+          const sends = action.answer !== '' || !!action.images?.length
+          if (sends) await comment(action.answer, action.images)
           try {
             return await setStatus('in_progress')
           } catch (err) {
-            throw action.answer ? new Error(`Your answer was sent, but the work didn’t start (${(err as Error).message}). Press Start work again.`) : err
+            throw sends ? new Error(`Your answer was sent, but the work didn’t start (${(err as Error).message}). Press Start work again.`) : err
           }
         case 'run_anyway': {
           const res = await item['run-anyway'].$post({ param })

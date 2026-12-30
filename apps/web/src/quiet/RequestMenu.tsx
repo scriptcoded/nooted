@@ -37,7 +37,7 @@ export function RequestMenu({ projectId, itemId, status }: { projectId: string; 
           <Menu.Positioner sideOffset={6} align="end" className="z-10">
             <Menu.Popup className={cx(menuPopup, 'w-[290px] max-w-[calc(100vw-16px)]')}>
               {list.map((c) => (
-                <Menu.Item key={c.label} data-testid={`menu-${c.to}`} className={cx(menuItem, 'block')} onClick={() => run({ do: 'status', status: c.to })}>
+                <Menu.Item key={c.label} data-testid={`menu-${c.to}`} className={cx(menuItem, 'flex-col items-start! gap-0!')} onClick={() => run({ do: 'status', status: c.to })}>
                   <span className="block font-medium">{c.label}</span>
                   <span className="block text-small text-muted-foreground">{c.note}</span>
                 </Menu.Item>

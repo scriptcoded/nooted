@@ -125,7 +125,7 @@ export function SplitButton({
         <Menu.Portal>
           <Menu.Positioner sideOffset={8} align="end" className="z-10">
             <Menu.Popup className={cx(menuPopup, 'w-[290px] max-w-[calc(100vw-16px)]')}>
-              <Menu.Item disabled={item.disabled} onClick={item.onSelect} data-testid={item.testId} className={cx(menuItem, 'block')}>
+              <Menu.Item disabled={item.disabled} onClick={item.onSelect} data-testid={item.testId} className={cx(menuItem, 'flex-col items-start! gap-0!')}>
                 <span className="block font-medium">{item.label}</span>
                 <span className="block text-small text-muted-foreground">{item.note}</span>
               </Menu.Item>

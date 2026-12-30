@@ -13,4 +13,8 @@ export function sniffImageType(bytes: Uint8Array): ImageType | null {
   return null
 }
 
+/** Per image, decoded, and per comment: the same for people and agents. */
+export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+export const MAX_COMMENT_ATTACHMENTS = 4
+
 export const attachmentBlobKey = (itemId: string, attachmentId: string) => `attachments/${itemId}/${attachmentId}`

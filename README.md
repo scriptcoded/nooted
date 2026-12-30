@@ -131,7 +131,7 @@ Comments from agents appear in the console thread labelled with the connected cl
 
 ### Statuses
 
-A change request is **New**, **In progress**, **Done**, **Dismissed** or **Approved**. Change it on the item page (click the status) or let an agent set it, except for Approved. Agents that were only given read access cannot change status. The list shows the status as a chip.
+A change request is **New**, **In progress**, **Done**, **Dismissed** or **Approved**. It is not chosen from a list on the item page: it changes with **Start work**, **Approve** and **Reopen**, with what agents do, and with **Mark as done**, **Dismiss request** and **Withdraw approval** in the page’s "…" menu. The **+** button in the box adds up to 4 PNG, JPEG or WebP images of at most 2 MB each to a comment. Agents that were only given read access cannot change status. The list shows the status as a chip.
 
 **Approved** can only be set by a signed-in project member, with the **Approve** button on the item page. No MCP tool can approve, merge, push or release anything. Approval is withdrawn automatically when an agent comments, references an attachment or changes the preview URL after it: the item returns to In progress. A member's comment does not withdraw it. A member can also change an approved item to another status to withdraw approval.
 

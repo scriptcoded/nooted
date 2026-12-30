@@ -16,7 +16,7 @@ export type FakeChange = {
   previewUrl: string | null
 }
 
-export type WorldComment = { id: string; authorKind: 'user' | 'agent'; body: string; createdAt: number; attachmentIds: string[] }
+export type WorldComment = { id: string; authorKind: 'user' | 'agent'; body: string; createdAt: number; attachmentIds: string[]; answers?: string[] }
 export type WorldItem = {
   id: string
   projectId: string
@@ -55,6 +55,10 @@ export type FakeNooted = {
   activityRows: Map<string, ActivityRow>
   /** When set, set_agent_activity answers with a tool error carrying this text. */
   failActivity: string | null
+
+  /** What sync_usage answers, and what it was last sent. */
+  usageSync: { settings: { fiveHourMark: number; aheadOfPace: number }; runAnyway: string[] }
+  storedUsage: unknown
 
   /** The stateful model, once useWorld() was called. */
   world: FakeWorld | null
@@ -131,6 +135,8 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     activity: new Map(),
     activityRows: new Map(),
     failActivity: null,
+    usageSync: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] },
+    storedUsage: undefined,
     world: null,
     useWorld: () => (fake.world ??= makeWorld()),
     origin: '',
@@ -167,8 +173,10 @@ export async function startFakeNooted(): Promise<FakeNooted> {
       {
         inputSchema: {
           itemId: z.string(),
-          state: z.enum(['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention', 'clear']),
+          state: z.enum(['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention', 'held', 'clear']),
           detail: z.string().max(120).optional(),
+          reason: z.enum(['five_hour', 'weekly']).optional(),
+          until: z.number().optional(),
         },
       },
       async (args) => {
@@ -191,6 +199,11 @@ export async function startFakeNooted(): Promise<FakeNooted> {
         return text('ok')
       },
     )
+    mcp.registerTool('sync_usage', { inputSchema: { projectId: z.string(), usage: z.unknown().optional() } }, async (args) => {
+      rec('sync_usage', args)
+      if (args.usage !== undefined) fake.storedUsage = args.usage
+      return text('ok', { structuredContent: fake.usageSync })
+    })
     const w = fake.world
     if (w) {
       mcp.registerTool(
@@ -225,7 +238,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
       })
       mcp.registerTool(
         'add_comment',
-        { inputSchema: { itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional() } },
+        { inputSchema: { itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional(), answers: z.array(z.string()).optional() } },
         async (args) => {
           rec('add_comment', args)
           if (!w.items.has(args.itemId)) return text('Not found.', { isError: true })
@@ -233,6 +246,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
           w.agentComment(args.itemId, args.body)
           const c = w.items.get(args.itemId)!.comments[before]!
           c.attachmentIds = args.attachmentIds ?? []
+          if (args.answers) c.answers = args.answers
           return text(`Comment ${c.id} posted.`, { structuredContent: { commentId: c.id } })
         },
       )
@@ -291,7 +305,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     })
     mcp.registerTool(
       'add_comment',
-      { inputSchema: { itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional() } },
+      { inputSchema: { itemId: z.string(), body: z.string(), attachmentIds: z.array(z.string()).optional(), answers: z.array(z.string()).optional() } },
       async (args) => {
         rec('add_comment', args)
         return text('Comment c1 posted.', { structuredContent: { commentId: 'c1' } })

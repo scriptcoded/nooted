@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createAgentDriver } from './agent.ts'
+import { agentEnv, createAgentDriver } from './agent.ts'
 import type { AbortableAgentDriver, TurnInput } from './agent.ts'
 import { adoptLegacyAuth, authSecrets } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
@@ -26,6 +26,7 @@ import { createSpawner } from './spawn.ts'
 import type { Spawner } from './spawn.ts'
 import { createStateStore, requestKey } from './state.ts'
 import { createToolServer } from './tools.ts'
+import { createUsageReader } from './usage.ts'
 import { createNamedTunnelManager, createTunnelManager } from './tunnel.ts'
 import { createWorktreeManager } from './worktree.ts'
 import type { WorktreeManager } from './worktree.ts'
@@ -36,7 +37,8 @@ export type RuntimeOptions = {
   env?: NodeJS.ProcessEnv
   /** Receives every runner log line (already redacted), e.g. to mirror it on stderr. */
   echo?: (line: string) => void
-  /** For tests: the cloudflared to run and the fetch of the preview domain check. */
+  /** For tests: the claude and cloudflared to run and the fetch of the preview domain check. */
+  claude?: string
   cloudflared?: string
   fetch?: typeof fetch
 }
@@ -100,13 +102,13 @@ export function createClones(
 }
 
 /** The pieces shared by `run` and `init`: spawner, logging with redaction, agent driver, clones, worktrees, slots, preview runner. */
-export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 'echo'> = {}) {
+export function createBasics(config: Config, opts: Pick<RuntimeOptions, 'env' | 'echo' | 'claude'> = {}) {
   const dirs = resolveDirs(config, opts.env)
   const spawner = createSpawner()
   // The tokens of EVERY origin's auth file, re-read on every redaction: tokens rotate and origins come and go.
   const redactor: Redactor = createRedactor(authSecrets(dirs.authDir, [dirs.authFile]))
   const logger: Logger = createLogger(dirs.logDir, redactor, opts.echo ? { echo: opts.echo } : {})
-  const agent: AbortableAgentDriver = createAgentDriver({ spawner, log: logger })
+  const agent: AbortableAgentDriver = createAgentDriver({ spawner, log: logger, ...(opts.claude ? { binary: opts.claude } : {}) })
   const lock = createRepoLock()
   const clones = createClones(config, { spawner, lock, log: logger, ...(opts.env ? { env: opts.env } : {}) })
   const worktrees: WorktreeManager = createWorktreeManager({ spawner, clones })
@@ -206,6 +208,10 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
 
   const release = createReleaser({
     spawner,
+    record: (request, patch) => {
+      state.update(requestKey(request.origin, request.itemId), patch)
+      state.save()
+    },
     worktrees,
     lock,
     clones,
@@ -235,6 +241,9 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     log: (request) => logger.forRequest(request.itemId, 'release', request.origin),
   })
 
+  mkdirSync(dirs.stateDir, { recursive: true })
+  const usage = createUsageReader({ spawner, cwd: dirs.stateDir, env: agentEnv(), log: logger, ...(opts.claude ? { binary: opts.claude } : {}) })
+
   const inner = createOrchestrator({
     config,
     state,
@@ -244,7 +253,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     worktrees,
     lock,
     clones,
-    git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
+    git: gitOps.bindGit(spawner),
     loadManifest,
     loadGuidance,
     slots,
@@ -254,6 +263,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     agent: trackedAgent,
     tools,
     release,
+    usage,
     logger,
     heartbeatFile: join(dirs.stateDir, 'heartbeat'),
     ...(opts.dryRun ? { dryRun: true } : {}),

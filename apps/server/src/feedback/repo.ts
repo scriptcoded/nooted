@@ -53,6 +53,8 @@ export type FeedbackComment = {
   release: string | null
   captureCount: number
   clientReportId: string | null
+  /** The answers an agent suggests to its own comment, in its order. */
+  answers: string[] | null
 }
 
 /**
@@ -166,6 +168,7 @@ type CommentRow = {
   captured_at: number | null
   release: string | null
   client_report_id: string | null
+  answers?: string | null
 }
 
 const toComment = (r: CommentRow): FeedbackComment => ({
@@ -182,6 +185,7 @@ const toComment = (r: CommentRow): FeedbackComment => ({
   release: r.release,
   captureCount: r.capture_count,
   clientReportId: r.client_report_id,
+  answers: r.answers ? (JSON.parse(r.answers) as string[]) : null,
 })
 
 const toReportRecord = (r: CommentRow): ReportCommentRecord | null =>
@@ -311,6 +315,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
      * Adds a comment. Returns null when the item is not in the project. An agent comment withdraws approval
      * in the same transaction; a user comment does not. Agent attachment ids are linked to the comment and must
      * all be unreferenced rows of this item (and of `grantId`, when given), otherwise nothing is written and it throws.
+     * Only an agent comment can suggest answers; the caller checks their limits.
      */
     async addComment(
       projectId: string,
@@ -318,8 +323,10 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
       author: CommentAuthor,
       body: string,
       attachmentIds: string[] = [],
+      answers: string[] | null = null,
     ): Promise<FeedbackComment | null> {
       if (attachmentIds.length > 0 && author.kind !== 'agent') throw new Error('Only agent comments carry attachments')
+      if (answers && author.kind !== 'agent') throw new Error('Only agent comments carry answers')
       return db.transaction().execute(async (trx) => {
         const comment: FeedbackComment = {
           id: randomUUID(),
@@ -335,6 +342,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
           release: null,
           captureCount: 0,
           clientReportId: null,
+          answers,
         }
         const bumped = await touch(trx, projectId, itemId)
         if (Number(bumped.numUpdatedRows) === 0) return null
@@ -348,6 +356,7 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
             author_label: comment.authorLabel,
             body,
             created_at: comment.createdAt,
+            answers: answers ? JSON.stringify(answers) : null,
           })
           .execute()
         if (attachmentIds.length > 0) {

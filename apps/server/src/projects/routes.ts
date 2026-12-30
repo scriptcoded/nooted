@@ -6,9 +6,10 @@ import type { AuthEnv, AuthUser } from '../auth/middleware.ts'
 import { validate } from '../validation.ts'
 import { createFeedbackRoutes } from '../feedback/routes.ts'
 import { nowOf } from '../oauth/shared.ts'
-import { createActivityRepo, toView } from '../feedback/activity-repo.ts'
+import { createActivityRepo, holdView, toView } from '../feedback/activity-repo.ts'
 import { createFeedbackRepo } from '../feedback/repo.ts'
 import { normalizeOrigin } from './origin.ts'
+import { createAgentRepo } from './agent-repo.ts'
 import { createProjectRepo } from './repo.ts'
 
 const name = z.string().trim().min(1).max(200)
@@ -25,11 +26,16 @@ const patchBody = z.object({
 })
 const originBody = z.object({ origin })
 const memberBody = z.object({ email })
+const agentBody = z.object({
+  fiveHourMark: z.number().int().min(1).max(100).optional(),
+  aheadOfPace: z.number().int().min(0).max(100).optional(),
+})
 
 export function createProjectRoutes(deps: AppDeps) {
   const repo = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
   const activityRepo = createActivityRepo(deps.db)
+  const agent = createAgentRepo(deps.db)
 
   return new Hono<AuthEnv>()
     .use(requireUser(deps))
@@ -53,9 +59,22 @@ export function createProjectRoutes(deps: AppDeps) {
       return c.json({
         items: items.map((i) => {
           const row = rows.get(i.id)
-          return { ...i, activity: row ? { state: row.state, stale: toView(row, now).stale } : null }
+          return { ...i, activity: row ? { state: row.state, stale: toView(row, now).stale, ...holdView(row) } : null }
         }),
       })
+    })
+    .get('/:id/agent', async (c) => {
+      const id = c.req.param('id')
+      const denied = await deny(c.var.user, id)
+      if (denied) return c.json({ error: denied.error }, denied.status)
+      return c.json(await agent.get(id))
+    })
+    .patch('/:id/agent', validate('json', agentBody), async (c) => {
+      const id = c.req.param('id')
+      const denied = await deny(c.var.user, id)
+      if (denied) return c.json({ error: denied.error }, denied.status)
+      await agent.setSettings(id, c.req.valid('json'))
+      return c.json(await agent.get(id))
     })
     .patch('/:id', validate('json', patchBody), async (c) => {
       const id = c.req.param('id')

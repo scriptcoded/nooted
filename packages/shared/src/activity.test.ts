@@ -7,10 +7,10 @@ describe('activity', () => {
     for (const s of ACTIVITY_STATES) assert.ok(isActivityState(s))
     for (const s of ['clear', 'Thinking', '', null, 3, undefined]) assert.ok(!isActivityState(s))
   })
-  it('working states are a subset, excluding queued, waiting and needs_attention', () => {
+  it('working states are a subset, excluding queued, waiting, needs_attention and held', () => {
     for (const s of WORKING_STATES) assert.ok(isActivityState(s) && isWorkingState(s))
-    for (const s of ['queued', 'waiting', 'needs_attention']) assert.ok(!isWorkingState(s))
-    assert.equal(WORKING_STATES.length + 3, ACTIVITY_STATES.length)
+    for (const s of ['queued', 'waiting', 'needs_attention', 'held']) assert.ok(!isWorkingState(s))
+    assert.equal(WORKING_STATES.length + 4, ACTIVITY_STATES.length)
   })
   it('has a label for each state', () => {
     assert.deepEqual(Object.keys(ACTIVITY_LABELS), [...ACTIVITY_STATES])

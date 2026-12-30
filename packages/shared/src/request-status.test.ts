@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { ACTIVITY_STATES } from './activity.ts'
-import { formatRunning, previewFact, requestStatus, requestTitle, type RequestStatusInput } from './request-status.ts'
+import { formatHoldTime, formatRunning, previewFact, requestStatus, requestTitle, type RequestStatusInput } from './request-status.ts'
+
+// The hold times are shown in the viewer's zone, so the tests fix one.
+process.env.TZ = 'Europe/Stockholm'
 
 const NOW = 1_000_000_000
 const act = (state: string, extra: object = {}) => ({ state, detail: null, since: NOW - 192_000, heartbeatAt: NOW - 1000, stale: false, ...extra })
@@ -112,4 +115,65 @@ it('requestTitle takes the first sentence', () => {
   assert.equal(requestTitle('Move v1.2 down'), 'Move v1.2 down')
   assert.equal(requestTitle('[1] [2]'), 'Request without text')
   assert.equal(requestTitle('x'.repeat(300)).length, 110)
+})
+
+describe('a held request', () => {
+  // Wednesday 30 Dec 2026, 14:00 in Stockholm.
+  const at = (month: number, day: number, hour: number, minute = 0) => Date.UTC(month === 12 ? 2026 : 2027, month - 1, day, hour - 1, minute)
+  const now = at(12, 30, 14)
+  const held = (holdUntil: number, over: Partial<RequestStatusInput> = {}, extra: object = {}) =>
+    view({ activity: act('held', { heartbeatAt: now - 1000, holdReason: 'weekly', holdUntil, ...extra }), now, ...over })
+
+  it('says when, to the hour for the week and to the minute for the 5-hour limit', () => {
+    assert.equal(held(at(12, 30, 16, 10), {}, { holdReason: 'five_hour' }).title, 'Waiting until around 16:10')
+    assert.equal(held(at(12, 30, 15, 38)).title, 'Waiting until around 16:00')
+    assert.equal(held(at(12, 31, 11, 48)).title, 'Waiting until tomorrow, around 12:00')
+    assert.equal(held(at(12, 31, 23, 40)).title, 'Waiting until Friday, around 00:00')
+    assert.equal(held(at(1, 5, 1)).title, 'Waiting until Tuesday, around 01:00')
+    assert.equal(held(at(1, 6, 13)).title, 'Waiting until next Wednesday, around 13:00')
+    assert.equal(formatHoldTime(at(12, 30, 23, 45), 'weekly', now), 'tomorrow, around 00:00')
+  })
+
+  it('waits in its own group and says why in plain words', () => {
+    const v = held(at(1, 6, 23))
+    assert.deepEqual([v.kind, v.icon, v.group], ['held', 'wait', 'waiting'])
+    assert.equal(v.text, 'Round 2 starts by itself then. The agent has a weekly limit, and a lot of it is already used, so new work is being spread out. You can still comment.')
+    assert.deepEqual([v.main, v.approve], ['open_preview', 'offered'])
+    assert.equal(held(at(1, 1, 10), { releaseFailed: true }).approve, null)
+  })
+
+  it('offers no approval before a round has been reviewed', () => {
+    const first = held(at(12, 31, 10), { round: 1, previewUrl: null, previewStatus: null })
+    assert.deepEqual([first.approve, first.main], [null, null])
+    assert.match(first.text, /^Round 1 starts by itself then\./)
+    const reply = held(at(12, 30, 16, 10), { status: 'new', round: null, previewUrl: null }, { holdReason: 'five_hour' })
+    assert.match(reply.text, /^The agent replies by itself then\. The agent has a limit that resets every few hours/)
+    assert.deepEqual([reply.main, reply.approve], ['start', null])
+  })
+
+  it('past its time, run anyway, and a silent runner', () => {
+    assert.equal(held(now - 1).title, 'Waiting, starting soon')
+    const run = held(at(12, 31, 10), {}, { runAnyway: true })
+    assert.deepEqual([run.title, run.text, run.runAnyway], ['Starting now', 'Round 2 starts now.', 'pressed'])
+    assert.equal(held(at(12, 31, 10)).runAnyway, 'offered')
+    const silent = held(at(12, 31, 10), {}, { stale: true })
+    assert.equal(silent.title, 'Runner not responding')
+    assert.doesNotMatch(silent.title + silent.text, /until/)
+  })
+
+  it('gives way to approval and the finished states', () => {
+    assert.equal(held(at(12, 31, 10), { status: 'approved' }).title, 'Approved')
+    assert.equal(held(at(12, 31, 10), { status: 'done' }).kind, 'done')
+  })
+
+  it('never shows figures', () => {
+    for (const holdReason of ['weekly', 'five_hour']) {
+      for (const status of ['new', 'in_progress']) {
+        for (const extra of [{}, { runAnyway: true }]) {
+          const v = held(at(12, 31, 10), { status }, { holdReason, ...extra })
+          assert.doesNotMatch(`${v.title} ${v.text} ${v.placeholder}`, /%|pace|mark/i)
+        }
+      }
+    }
+  })
 })

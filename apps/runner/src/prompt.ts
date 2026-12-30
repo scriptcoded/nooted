@@ -13,6 +13,7 @@ const RULES = `You are working on a change request that a person left in Nooted,
 
 - Talk to the person ONLY with the \`comment\` tool (mcp__nooted__comment). Your final message is not reliably seen.
 - When you need an answer from the person, ask with \`comment\` and then end your turn. Do not keep working while waiting.
+- When that question has a few likely answers, pass 2 to 4 of them as \`answers\` to \`comment\`: the one you recommend first (say why in the text), each worded so that it makes sense as the person's whole reply.
 - Take screenshots of visual changes with the \`screenshot\` tool and attach them to your comment with [img1], [img2] references.
 - Read the \`Captured\` line of a screenshot result before you attach it. It may warn that the image shows a sign-in page, an error, or a different page than the one you asked for. Such an image is not evidence of your change: say so plainly in your comment, or find another way to reach the page (see NOOTED.md for how the app signs in). Never describe it as the change.
 - NEVER attempt to push, merge, release, change git remotes or credentials, or call hosting CLIs. The runner releases the change after a person approves it.
@@ -44,9 +45,16 @@ export function systemPrompt(input: SystemPromptInput): string {
   return parts.join('\n\n')
 }
 
-export type TurnPromptInput = { phase: Phase; newCommentCount: number; isFirstTurn: boolean }
+export type TurnPromptInput = {
+  phase: Phase
+  newCommentCount: number
+  isFirstTurn: boolean
+  /** Set when a merge of the default branch is open in the worktree with conflicts in these files. */
+  conflicts?: string[]
+}
 
 export function turnPrompt(input: TurnPromptInput): string {
+  if (input.phase === 'implementing' && input.conflicts?.length) return conflictPrompt(input.conflicts)
   if (input.phase === 'implementing') {
     return input.isFirstTurn
       ? 'The person approved starting work. Implement the change now: read the request again with read_request, make the change in the worktree, run the relevant tests, screenshot the running preview and finish with a comment summarizing what changed.'
@@ -55,6 +63,17 @@ export function turnPrompt(input: TurnPromptInput): string {
   if (input.isFirstTurn) return 'Read the change request with read_request and reply with a comment.'
   const n = input.newCommentCount
   return `The person has commented${n > 1 ? ` (${n} new comments)` : ''}. Read the request again with read_request and respond.`
+}
+
+function conflictPrompt(files: string[]): string {
+  // Quoted: a file name is data from the repository.
+  const list = files.map((f) => `- ${JSON.stringify(f)}`).join('\n')
+  return `The default branch has moved, and the runner is merging it into this change. git found conflicts in these files:
+${list}
+
+The merge is open in the worktree. Resolve every conflict by editing the files, keeping both what this change is for and what the default branch did, and remove every conflict marker (<<<<<<<, =======, >>>>>>>). A file without markers, such as one deleted on one side or a binary file, still needs your check: make sure it is as it should be. Do not run git merge, rebase, checkout, add or commit; the runner commits the merge after your turn.
+
+Then read the request again with read_request and make any change asked for since, run the relevant tests, and finish with a comment saying how you resolved each file.`
 }
 
 /** The repo's git remotes (names; omitted when unknown) and the one the runner uses unless runner.yml says otherwise. */

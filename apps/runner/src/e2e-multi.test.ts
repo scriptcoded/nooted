@@ -305,6 +305,10 @@ async function startMulti(opts: Options) {
     const projects = createProjectRegistry({ config, spawner, log: { write: (c) => void skipLog.push(c) } })
     const release = createReleaser({
       spawner,
+      record: (request, patch) => {
+        state.update(requestKey(request.origin, request.itemId), patch)
+        state.save()
+      },
       worktrees: realWorktrees,
       readStatus: async (request) => {
         const s = await nootedFor(request.origin).getStatus(request.itemId, { projectId: request.projectId })
@@ -367,7 +371,7 @@ async function startMulti(opts: Options) {
       originStatus: (origin) => clients.status(origin),
       projects,
       worktrees,
-      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
+      git: gitOps.bindGit(spawner),
       loadManifest,
       loadGuidance,
       slots,
@@ -644,7 +648,7 @@ describe('end to end: several Nooted origins and repos', () => {
       alpha.world.setStatus(ITEM, 'in_progress')
       await h.waitFor('needs attention', () => h.tracked(alpha)?.phase === 'needs_attention')
       assert.equal(h.tracked(alpha)!.settings?.costLimitUsd, 0.04)
-      assert.match(alpha.world.items.get(ITEM)!.comments.at(-1)!.body, /reaches the limit of \$0\.04/)
+      assert.match(alpha.world.items.get(ITEM)!.comments.at(-1)!.body, /used what one request may use/)
       assert.equal(h.turns().filter((t) => t.phase === 'implementing').length, 0, 'no implementing turn ran')
 
       // Revert the working tree, then MERGE a raised limit on the remote (what a reviewed change does).

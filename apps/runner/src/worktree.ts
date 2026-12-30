@@ -16,15 +16,15 @@ import type { Spawner } from './spawn.ts'
  *   worktree) prints an array: [{ "kind": "worktree", "branch", "path", "branch_outcome": "deleted", ... }].
  *   Exit 1 with "No branch named ..." when it does not exist (we treat that as already removed)
  *   and "has uncommitted changes" when dirty without -f. We rely on the exit code and stderr text only.
- * - `wt merge --no-hooks --format json` (run inside the worktree; squashes, rebases, fast-forwards the
- *   LOCAL default branch, removes worktree+branch in the background, never pushes) prints to stdout:
+ * - `wt merge --no-hooks --no-remove --format json` (run inside the worktree; squashes, rebases, fast-forwards
+ *   the LOCAL default branch, keeps worktree and branch, never pushes) prints to stdout:
  *     { "branch": "nooted/abc", "target": "main", "committed": bool, "squashed": bool,
- *       "rebased": bool, "merged": true, "removed": true }
+ *       "rebased": bool, "merged": true, "removed": false }
  *   On a rebase conflict it exits 1, stdout has the same shape with "merged": false and
  *   "removed": null, stderr contains "Rebase onto main incomplete" and "CONFLICT (content): ...",
  *   and the rebase is LEFT OPEN in the worktree. We abort that rebase (`git rebase --abort`) so the
  *   worktree is back to its pre-merge state, and report kind 'conflict' with the conflicting paths.
- *   Background removal means the worktree directory may linger for a moment after merge returns.
+ *   With the default branch already merged into the branch, the squash is one new commit on top of it.
  */
 
 export type WorktreeManager = ReturnType<typeof createWorktreeManager>
@@ -39,7 +39,6 @@ export type MergeResult =
       dryRun: boolean
       /** Tip SHA of the local default branch after the merge (the commit to report); the unchanged tip for a dry run. */
       commit: string
-      removed: boolean
     }
   | { ok: false; kind: 'conflict'; message: string; conflictedPaths: string[] }
   | { ok: false; kind: 'failed'; message: string }
@@ -176,7 +175,7 @@ export function createWorktreeManager(deps: {
 
     /**
      * Squash-merges the worktree's branch into the LOCAL default branch (no push). The worktree and
-     * branch are removed by wt. With `dryRun`, only checks (via `git merge-tree`) that it would merge cleanly.
+     * branch are kept until the push has succeeded (teardown removes them). With `dryRun`, only checks (via `git merge-tree`) that it would merge cleanly.
      */
     async merge({
       worktreePath,
@@ -202,18 +201,18 @@ export function createWorktreeManager(deps: {
           return { ok: false, kind: 'conflict', message: `would conflict with ${defaultBranch}`, conflictedPaths: paths }
         }
         if (r.code !== 0) return { ok: false, kind: 'failed', message: r.stderr.trim() || `git merge-tree exit ${r.code}` }
-        return { ok: true, merged: false, dryRun: true, commit: await defaultTip(), removed: false }
+        return { ok: true, merged: false, dryRun: true, commit: await defaultTip() }
       }
 
-      const r = await spawner.run('wt', ['merge', defaultBranch, '--no-hooks', '--format', 'json'], { cwd: worktreePath, env })
-      let parsed: { merged?: boolean; removed?: boolean | null } | null = null
+      const r = await spawner.run('wt', ['merge', defaultBranch, '--no-hooks', '--no-remove', '--format', 'json'], { cwd: worktreePath, env })
+      let parsed: { merged?: boolean } | null = null
       try {
         parsed = JSON.parse(r.stdout)
       } catch {
         // not JSON
       }
       if (r.code === 0 && parsed?.merged) {
-        return { ok: true, merged: true, dryRun: false, commit: await defaultTip(), removed: parsed.removed === true }
+        return { ok: true, merged: true, dryRun: false, commit: await defaultTip() }
       }
       const text = `${r.stderr}\n${r.stdout}`
       const rebasing = /Rebase onto .* incomplete|CONFLICT/.test(text)

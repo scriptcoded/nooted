@@ -33,7 +33,7 @@ const commentBody = z.object({ body: z.string().trim().min(1).max(4000) })
 export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createReportStore(deps)) {
   const projects = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
-  const activityRepo = createActivityRepo(deps.db)
+  const activityRepo = createActivityRepo(deps.db, { now: () => nowOf(deps) })
   const notFound = { error: 'not_found' as const }
 
   async function find(user: AuthEnv['Variables']['user'], projectId: string, itemId: string) {
@@ -78,6 +78,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       body: r.body,
       createdAt: r.createdAt,
       attachments: byComment.get(r.id) ?? [],
+      answers: r.answers,
     }))
   }
 
@@ -150,6 +151,15 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const result = await feedback.approve(c.req.param('id'), item.id, c.var.user.id)
       return result === 'ok' ? c.json({ status: 'approved' as const }) : c.json({ error: result }, result === 'not_found' ? 404 : 409)
     })
+    // A person's decision only: there is no agent tool for this.
+    .post('/:id/feedback/:itemId/run-anyway', async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      if (!c.var.user.isAdmin) return c.json({ error: 'forbidden' as const }, 403)
+      const finished = item.status === 'done' || item.status === 'dismissed'
+      if (finished || !(await activityRepo.runAnyway(item.id))) return c.json({ error: 'not_held' as const }, 409)
+      return c.body(null, 204)
+    })
     .post('/:id/feedback/:itemId/preview-token', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
@@ -183,7 +193,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const user = c.var.user
       const comment = await feedback.addComment(c.req.param('id'), item.id, { kind: 'user', userId: user.id, label: user.name }, c.req.valid('json').body)
       if (!comment) return c.json(notFound, 404)
-      return c.json({ id: comment.id, authorKind: comment.authorKind, authorLabel: comment.authorLabel, body: comment.body, createdAt: comment.createdAt, attachments: [] }, 201)
+      return c.json({ id: comment.id, authorKind: comment.authorKind, authorLabel: comment.authorLabel, body: comment.body, createdAt: comment.createdAt, attachments: [], answers: comment.answers }, 201)
     })
     .get('/:id/feedback/:itemId/attachments/:attId', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))

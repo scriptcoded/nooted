@@ -1,3 +1,4 @@
+import type { Hold } from '@nooted/shared/usage'
 import { NeedsLoginError } from './auth.ts'
 import type { Logger } from './log.ts'
 import type { AgentActivityState, NootedClient } from './nooted-client.ts'
@@ -17,6 +18,7 @@ export const ACTIVITY_TEXT = {
   releasingDryRun: 'Checking the release (dry run)',
   waitingReply: 'Waiting for your reply',
   waitingReview: 'Waiting for your review and approval',
+  held: 'Waiting for a usage limit',
 } as const
 
 /** Why a request needs attention. The reported detail is a fixed phrase per cause, never the reason text. */
@@ -73,7 +75,7 @@ export type ActivityReporterDeps = {
 
 export type ActivityReporter = {
   /** Records the request's current activity; sends it right away when the state or detail changed. Never throws. */
-  set(key: string, origin: string, itemId: string, state: AgentActivityState, detail: string): void
+  set(key: string, origin: string, itemId: string, state: AgentActivityState, detail: string, hold?: Hold): void
   /** Sends `clear` and forgets the request. */
   clear(key: string): void
   /** Clears every tracked request (clean shutdown), waits for the sends, and stops reporting. */
@@ -84,7 +86,7 @@ export type ActivityReporter = {
   inflight(): Promise<unknown>[]
 }
 
-type Entry = { origin: string; itemId: string; state: AgentActivityState; detail: string }
+type Entry = { origin: string; itemId: string; state: AgentActivityState; detail: string; hold?: Hold }
 
 const defaultSetInterval = (fn: () => void, ms: number): (() => void) => {
   const t = setInterval(fn, ms)
@@ -102,11 +104,11 @@ export function createActivityReporter(deps: ActivityReporterDeps): ActivityRepo
   let cancel: (() => void) | null = null
   let closed = false
 
-  function send(key: string, origin: string, itemId: string, state: AgentActivityState | 'clear', detail?: string): void {
+  function send(key: string, origin: string, itemId: string, state: AgentActivityState | 'clear', detail?: string, hold?: Hold): void {
     if (!deps.isUsable(origin)) return
     let p: Promise<void>
     try {
-      p = deps.nootedFor(origin).setAgentActivity(itemId, state, detail)
+      p = deps.nootedFor(origin).setAgentActivity(itemId, state, detail, ...(hold ? ([hold] as const) : []))
     } catch (e) {
       p = Promise.reject(e)
     }
@@ -136,7 +138,7 @@ export function createActivityReporter(deps: ActivityReporterDeps): ActivityRepo
         continue
       }
       if (pending.has(key)) continue
-      send(key, e.origin, e.itemId, e.state, e.detail)
+      send(key, e.origin, e.itemId, e.state, e.detail, e.hold)
     }
     stopTimerIfIdle()
   }
@@ -149,13 +151,13 @@ export function createActivityReporter(deps: ActivityReporterDeps): ActivityRepo
   }
 
   return {
-    set(key, origin, itemId, state, detail) {
+    set(key, origin, itemId, state, detail, hold) {
       if (closed) return
       const prev = entries.get(key)
-      entries.set(key, { origin, itemId, state, detail })
+      entries.set(key, { origin, itemId, state, detail, ...(hold ? { hold } : {}) })
       if (!cancel) cancel = startTimer(heartbeat, intervalMs)
-      if (prev && prev.state === state && prev.detail === detail) return
-      send(key, origin, itemId, state, detail)
+      if (prev && prev.state === state && prev.detail === detail && prev.hold?.reason === hold?.reason && prev.hold?.until === hold?.until) return
+      send(key, origin, itemId, state, detail, hold)
     },
     clear(key) {
       const e = entries.get(key)

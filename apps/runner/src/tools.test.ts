@@ -196,6 +196,26 @@ describe('tool server', () => {
     await c.close()
   })
 
+  it('passes suggested answers on with the comment and its screenshots, and refuses a bad list', async () => {
+    const s = reg('a')
+    const c = await connect(s.url)
+    const call = (args: Record<string, unknown>) => c.callTool({ name: 'comment', arguments: args }) as Promise<CallToolResult>
+    const sent = () => fake.calls.filter((x) => x.tool === 'add_comment').map((x) => x.args)
+    for (const answers of [['one'], ['1', '2', '3', '4', '5'], ['a', ''], ['a', 'a'], ['a', 'x'.repeat(61)], ['a', 'two\nlines']]) {
+      const res = await call({ body: 'Which?', answers })
+      assert.equal(res.isError, true, JSON.stringify(answers))
+      assert.match(textOf(res), /2 to 4 different answers/)
+    }
+    assert.deepEqual(sent(), [])
+    assert.equal(s.commentCount(), 0)
+    await call({ body: 'See [img1]. Which?', attachmentIds: ['att-1'], answers: [' Move the deck', 'Pile in front', 'Neither'] })
+    assert.deepEqual(sent().at(-1)!.attachmentIds, ['att-1'])
+    assert.deepEqual(sent().at(-1)!.answers, ['Move the deck', 'Pile in front', 'Neither'])
+    await call({ body: 'plain' })
+    assert.ok(!('answers' in sent().at(-1)!))
+    await c.close()
+  })
+
   it('listens on 127.0.0.1 only', async () => {
     const s = reg('a')
     assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+\/s\//)

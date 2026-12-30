@@ -126,7 +126,8 @@ describe('runTurn with a stub claude', () => {
     const { argv, env } = rec(s.record)
     assert.equal(argv[0], '-p')
     assert.equal(argv[1], 'do it')
-    assert.equal(val(argv, '--output-format'), 'json')
+    assert.equal(val(argv, '--output-format'), 'stream-json')
+    assert.ok(argv.includes('--verbose'))
     assert.equal(val(argv, '--session-id'), SID)
     assert.ok(!argv.includes('--resume'))
     assert.equal(val(argv, '--append-system-prompt'), 'RULES')
@@ -194,6 +195,26 @@ describe('runTurn with a stub claude', () => {
     const s = stub('console.log("not json"); process.exit(2)')
     const r = await createAgentDriver({ spawner, binary: s.binary }).runTurn(input())
     assert.ok(!r.ok && r.reason === 'error')
+  })
+
+  it('takes the result from the last result line and the figures from the latest event (made-up stream)', async () => {
+    const lines = [
+      { type: 'system', subtype: 'init' },
+      { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.1, resets_at: 1_800_000_000 } } } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'the file says {"type":"result"}' }] } },
+      { type: 'result', subtype: 'success', is_error: false, result: 'first', total_cost_usd: 0.1 },
+      { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.2, resets_at: 1_800_000_000 } } } },
+      { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },
+      { type: 'result', subtype: 'success', is_error: false, result: 'last', total_cost_usd: 0.3, session_id: SID },
+    ]
+    const s = stub(`process.stderr.write('warn\\n'); console.log(${JSON.stringify(lines.map((l) => JSON.stringify(l)).join('\n'))})`)
+    let logged = ''
+    let ended = 0
+    const r = await createAgentDriver({ spawner, binary: s.binary }).runTurn(input({ logTo: { write: (c) => void (logged += c), end: () => void ended++ } }))
+    assert.deepEqual(r, { ok: true, text: 'last', costUsd: 0.3, sessionId: SID, numTurns: undefined, usage: { fiveHour: { percent: 20, resetsAt: 1_800_000_000_000 } } })
+    assert.match(logged, /^warn\n\{.*"result":"last"/)
+    assert.ok(!logged.includes('the file says'))
+    assert.equal(ended, 1)
   })
 
   it('reports an unspawnable binary as an error', async () => {

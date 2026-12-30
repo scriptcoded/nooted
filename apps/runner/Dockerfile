@@ -20,7 +20,8 @@ ARG COREPACK_VERSION
 RUN npm install -g corepack@$COREPACK_VERSION && corepack enable
 WORKDIR /app
 
-# The runner's production dependencies only; it runs its .ts files, so there is nothing to build.
+# The production dependencies of the runner and of the shared package that it imports; it runs their .ts files, so there
+# is nothing to build.
 FROM base AS build
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/server/package.json apps/server/
@@ -28,7 +29,8 @@ COPY apps/runner/package.json apps/runner/
 COPY apps/web/package.json apps/web/
 COPY packages/shared/package.json packages/shared/
 COPY packages/sdk/package.json packages/sdk/
-RUN pnpm install --frozen-lockfile --prod --filter @nooted/runner
+RUN pnpm install --frozen-lockfile --prod --filter @nooted/runner...
+COPY packages/shared/src packages/shared/src
 COPY apps/runner/src apps/runner/src
 
 FROM base AS runtime
@@ -82,6 +84,8 @@ COPY --from=build /app /app
 RUN installed=$(node -p "require('/app/apps/runner/node_modules/playwright-core/package.json').version") \
   && [ "$installed" = "$PLAYWRIGHT_VERSION" ] || { echo "playwright-core is $installed, PLAYWRIGHT_VERSION is $PLAYWRIGHT_VERSION" >&2; exit 1; }
 COPY --chmod=755 apps/runner/start.sh /usr/local/bin/nooted-runner
+# A file that the runner imports and that is not copied above must fail the build, not the first start.
+RUN nooted-runner --help > /dev/null
 
 # Everything the runner keeps is on /data. The folders are made here so that a new volume starts with them owned by
 # node: Docker would otherwise create the parents of a mounted config file as root. /data is also node's home in

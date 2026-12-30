@@ -18,7 +18,7 @@ See `proposal.md` for why. What shapes the approach:
 
 ## Decisions
 
-**The app answers with a commit.** `GET <url>` gives `200` and `{"commit": "<full hash>"}`. A tag or release name is not accepted: it can move, and resolving it adds a second lookup. The app should send `Cache-Control: no-store`, and whatever is in front of it must not cache the URL. The URL must be reachable from the runner without signing in.
+**The app answers with a commit.** `GET <url>` gives `200` and `{"commit": "<full hash>"}`. A tag or release name is not accepted: it can move, and resolving it adds a second lookup. The URL is requested exactly as configured, with no parameter added. The app should send `Cache-Control: no-store`, and whatever is in front of it must not cache the URL. The URL must be reachable from the runner without signing in.
 
 **Settings live in the repo.**
 
@@ -31,7 +31,7 @@ deploy:
 
 The URLs belong to the app, are versioned with it, and need no server settings or screen. The release model is here too, so it is never guessed. The old-style `projects[]` entry gets no such key.
 
-**What Bung would need** (an example; its repo is not changed here). It has `/health` answering `ok`, and no commit: the image's `RELEASE` is the tag name for a GitHub release and the hash for a push to `main`. It would pass `COMMIT=${{ github.sha }}` as a second build argument and serve it at `/version`. For a `release` event GitHub documents `GITHUB_SHA` as the last commit in the tagged release, so the same line works for both.
+**What Bung needed** (an example; done in its commit `dac1ff0` on 2026-12-30, `deploy` not yet added to its `runner.yml`). It has `/health` answering `ok`, and no commit: the image's `RELEASE` is the tag name for a GitHub release and the hash for a push to `main`. It would pass `COMMIT=${{ github.sha }}` as a second build argument and serve it at `/version`. For a `release` event GitHub documents `GITHUB_SHA` as the last commit in the tagged release, so the same line works for both.
 
 **The server holds all state.** One table `deployments`: `item_id` (key, cascades), `merge_commit`, `merged_at`, `release` (null until first reported), `dev_live`, `dev_live_at`, `production_live`, `production_live_at`. A table of its own keeps it apart from status and `updated_at`. The runner asks `list_deployments`, compares and reports, so it remembers nothing across restarts and a lost state file loses nothing.
 
@@ -49,7 +49,7 @@ The URLs belong to the app, are versioned with it, and need no server settings o
 
 **URL restrictions.** `https` only, no user info, no redirects, 10 s, 4 KiB, no extra headers. Private addresses are allowed, since the home cluster may use them: the URL comes from a committed, protected file of a repo whose Nooted origin the owner trusts. The body is never passed on; only booleans reach the server.
 
-**Failures keep the last known value.** A log warning once per problem. Nothing in the console, so a wrong URL shows only as "Merged" (or for `push_to_main`, "Merged, releasing to production") that never moves. That is why the README says to check the log.
+**Failures keep the last known value.** A log warning once per problem. A 404 is expected until an environment runs a version that has the URL (production, until its next release), so it is logged as information, not as a warning. Nothing in the console, so a wrong URL shows only as "Merged" (or for `push_to_main`, "Merged, releasing to production") that never moves. That is why the README says to check the log.
 
 **Reporting the merge survives a failure.** The tracked request keeps `unreportedMerge` in the state file. The existing Done retry (`set_done_pending`) is widened: it records the merge and then sets Done, and the tombstone is not removed merely because the request already reads Done.
 

@@ -121,7 +121,10 @@ async function main() {
       if (!(await res.text()).includes('<h1>')) fail('dev server answered without the page')
     } catch (e) { fail('dev server not reachable on NOOTED_PORT: ' + e.message) }
     const file = path.join(process.cwd(), 'index.html')
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Old heading', 'New heading'))
+    const text = fs.readFileSync(file, 'utf8')
+    // 'clash': each request writes its own heading, so two of them conflict; an open merge is resolved to both.
+    const heading = cfg.mode === 'clash' ? 'New heading of ' + env.NOOTED_ITEM : 'New heading'
+    fs.writeFileSync(file, text.includes('<<<<<<<') ? '<html><body><h1>New heading of both</h1></body></html>\\n' : text.replace('Old heading', heading))
     if (cfg.mode === 'workflow') {
       fs.mkdirSync(path.join(process.cwd(), '.github', 'workflows'), { recursive: true })
       fs.writeFileSync(path.join(process.cwd(), '.github', 'workflows', 'ci.yml'), 'name: ci\\n')

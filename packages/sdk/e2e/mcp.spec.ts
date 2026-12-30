@@ -99,6 +99,7 @@ test('MCP lists tools, projects and the report, and the digest has the note, sel
     'set_agent_activity',
     'set_feedback_status',
     'set_preview_url',
+    'sync_usage',
     'upload_attachment',
   ])
 

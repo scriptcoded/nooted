@@ -29,6 +29,10 @@ The documentation of `/usage` covers only the interactive screen. It says the sc
 
 **Fallback in two steps.** The driver moves to `stream-json --verbose` and takes the last `result` line as the result and the latest `rate_limit_event` as figures. The runner keeps the newest figures from either source in its state file. A window past its reset counts as 0%; a weekly reset moves on 7 days. No figures means no waiting. Holding work because nothing is known would stop all work after a Claude Code update.
 
+**The event's shape is still unseen.** No real agent turn was run while building (it uses the owner's plan), so the parser is tolerant: any object in the event that names a window (`five_hour`, `session`, `seven_day`, `weekly_all` and the like, as its key or in a field) with a reset time and a `percent`, `used_percentage` or `utilization` counts. A `utilization` up to 1 is read as a fraction, above that as percent. The tests use made-up examples. The fallback only matters while `/usage` fails.
+
+**The agent log keeps the outcome, not the stream.** With `stream-json` the output holds everything the agent read, so the request's `agent.log` gets the error output and the `result` line, as before.
+
 **The arithmetic is one pure module** (`packages/shared/src/usage.ts`), used by the runner to decide and by the console to draw. With `W` = 7 days and `start` = weekly reset − `W`:
 
 - `mark(t) = min(95, 100 · (t − start) / W + ahead)`, the fraction clamped to 0..1.
@@ -58,9 +62,11 @@ At the computed time the mark equals the usage, so the runner checks one second 
 
 **Waiting is an activity state.** `held` joins `ACTIVITY_STATES`, with nullable columns `hold_reason`, `hold_until` and `run_anyway_at` on `agent_activity` (migration: the next free number). This gives the stale handling for free: with the runner off, the page says so instead of promising a time. `pause-and-models` adds the reason `paused` with no time; with several reasons the one without a time, else the latest, is reported.
 
-**One MCP tool.** `sync_usage(projectId, usage?)` stores the figures and returns settings and passes. The runner reads usage every 5 minutes and sends it for each project, so the Agent page stays current; while something is held it also calls without figures on every tick, so Run anyway and changed settings act within seconds. If the call fails, the runner uses the last settings it got, else 60 and 15. Settings and figures live in a table `project_agent` (next free number), which `pause-and-models` can extend.
+**One MCP tool.** `sync_usage(projectId, usage?)` (`usage` may be `"unknown"`) stores the figures and returns settings and passes. The runner also calls it before each step, so a changed setting applies to the next one. It reads usage every 5 minutes and sends it for each project, so the Agent page stays current; while something is held it also calls without figures on every tick, so Run anyway and changed settings act within seconds. If the call fails, the runner uses the last settings it got, else 60 and 15. Settings and figures live in a table `project_agent` (next free number), which `pause-and-models` can extend.
 
 **Run anyway is a mark on the held row.** `POST /api/projects/:id/feedback/:itemId/run-anyway` (session only, admin) sets `run_anyway_at` when the row is fresh, `held` and held by a limit. Any other state reported by the runner clears it. The runner takes it as a pass for the next step and drops it as that step starts. Pause is not a limit, so Run anyway won't override it.
+
+**While held.** A held round that was reviewed before keeps its preview, also when the hold follows a conflict found at release (phase `implementing`); the default branch is merged into the worktree only when the round may start. Approve is offered on a held request from round 2 when it has a preview and the last approval did not just end without a release (the console knows that from the status history).
 
 **Wording in the status module.** `held` comes after the stale and needs-attention branches. The reason texts are fixed there:
 

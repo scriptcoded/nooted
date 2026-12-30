@@ -1,3 +1,4 @@
+import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -21,6 +22,14 @@ export type AgentActivityState =
   | 'releasing'
   | 'waiting'
   | 'needs_attention'
+  | 'held'
+
+/** What the server keeps about a project's usage limits, as sync_usage answers. */
+export type UsageSync = {
+  settings: UsageSettings
+  /** Items whose held step an admin let run anyway. */
+  runAnyway: string[]
+}
 
 /** A tool call came back with isError. The message is the server's text. */
 export class NootedToolError extends Error {
@@ -74,13 +83,15 @@ export type NootedClient = {
     opts: { since: number; after?: string; limit?: number; shouldStop?: (entries: ChangeEntry[]) => boolean },
   ): Promise<ChangesPage>
   getRequest(itemId: string): Promise<RequestRead>
-  addComment(itemId: string, body: string, attachmentIds?: string[]): Promise<{ commentId: string }>
+  addComment(itemId: string, body: string, attachmentIds?: string[], answers?: string[]): Promise<{ commentId: string }>
   uploadAttachment(itemId: string, bytes: Uint8Array): Promise<string>
   /** Empty string clears the preview URL. `status` says whether the tunnel behind it answers (omitted: none). */
   setPreviewUrl(itemId: string, url: string, status?: PreviewStatus): Promise<void>
   setStatus(itemId: string, status: SettableStatus): Promise<void>
-  /** Report (or, with 'clear', remove) the agent's activity. Re-sending the same state is a heartbeat. */
-  setAgentActivity(itemId: string, state: AgentActivityState | 'clear', detail?: string): Promise<void>
+  /** Report (or, with 'clear', remove) the agent's activity. Re-sending the same state is a heartbeat. `hold` goes with 'held'. */
+  setAgentActivity(itemId: string, state: AgentActivityState | 'clear', detail?: string, hold?: Hold): Promise<void>
+  /** Stores the plan's usage (left out: nothing to store) and fetches the project's limits. Needs an instance admin. */
+  syncUsage(projectId: string, usage?: Usage | 'unknown'): Promise<UsageSync>
   /**
    * Fresh, authoritative status + approved flag of one item, read from list_changes' structured output
    * (the same source the poll uses). Needs the item's project; `sinceUpdatedAt` (the activity time last seen, default 0)
@@ -246,8 +257,8 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
       const first = r.content.find((b) => b.type === 'text')
       return { content: r.content, digest: first && first.type === 'text' ? first.text : '' }
     },
-    async addComment(itemId, body, attachmentIds) {
-      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}) })
+    async addComment(itemId, body, attachmentIds, answers) {
+      const r = await call('add_comment', { itemId, body, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(answers?.length ? { answers } : {}) })
       const id = structured('add_comment', r).commentId
       if (typeof id !== 'string') throw new Error('add_comment returned no comment id')
       return { commentId: id }
@@ -264,8 +275,20 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
     async setStatus(itemId, status) {
       await call('set_feedback_status', { itemId, status })
     },
-    async setAgentActivity(itemId, state, detail) {
-      await call('set_agent_activity', { itemId, state, ...(detail !== undefined && state !== 'clear' ? { detail } : {}) })
+    async setAgentActivity(itemId, state, detail, hold) {
+      await call('set_agent_activity', {
+        itemId,
+        state,
+        ...(detail !== undefined && state !== 'clear' ? { detail } : {}),
+        ...(hold && state === 'held' ? { reason: hold.reason, until: hold.until } : {}),
+      })
+    },
+    async syncUsage(projectId, usage) {
+      const s = structured('sync_usage', await call('sync_usage', { projectId, ...(usage !== undefined ? { usage } : {}) }))
+      const settings = isRecord(s.settings) ? s.settings : {}
+      const { fiveHourMark, aheadOfPace } = settings
+      if (typeof fiveHourMark !== 'number' || typeof aheadOfPace !== 'number' || !Array.isArray(s.runAnyway)) throw new Error('Unexpected sync_usage output')
+      return { settings: { fiveHourMark, aheadOfPace }, runAnyway: s.runAnyway.filter((id): id is string => typeof id === 'string') }
     },
     async getStatus(itemId, o) {
       // since is exclusive; step back one so an item whose activity time equals the last seen one is included.

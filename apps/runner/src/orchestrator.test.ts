@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, before, describe, it } from 'node:test'
 import type { TurnInput, TurnResult } from './agent.ts'
 import { NeedsLoginError } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
+import type { Hold, Usage } from '@nooted/shared/usage'
+import { bindGit } from './git.ts'
 import { parseManifest, type PreviewManifest } from './manifest.ts'
 import type { ChangeEntry, NootedClient } from './nooted-client.ts'
 import { createRepoLock } from './clones.ts'
@@ -13,6 +16,9 @@ import { createOrchestrator, NoUsableOriginError, type Orchestrator, type Orches
 import { sameOrigin } from './origin.ts'
 import { createSlotAllocator } from './procs.ts'
 import type { FailedCheck } from './procs.ts'
+import { createReleaser } from './release.ts'
+import { createSpawner } from './spawn.ts'
+import { createWorktreeManager } from './worktree.ts'
 import type { ResolvedProject } from './projects.ts'
 import type { ReleaseOptions, ReleaseOutcome } from './release-types.ts'
 import { createStateStore, projectKey, requestKey, type RequestPhase, type TrackedRequest } from './state.ts'
@@ -43,8 +49,8 @@ type Opts = {
   /** Settings of the default project (p1 on ORIGIN). */
   project?: Partial<ResolvedProject>
   previewDomain?: string
-  /** Extra orchestrator dependencies (lock, clones). */
-  deps?: Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'heartbeatFile'>
+  /** Extra orchestrator dependencies, replacing the fakes (lock, clones, or real git). */
+  deps?: Partial<Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'git' | 'worktrees' | 'pathExists' | 'release' | 'heartbeatFile'>>
 }
 
 function harness(o: Opts = {}) {
@@ -63,7 +69,12 @@ function harness(o: Opts = {}) {
     const statusCalls: { id: string; status: string }[] = []
     const previewUrls: { id: string; url: string; status?: string }[] = []
     const uploads: string[] = []
-    const activity: { id: string; state: string; detail?: string }[] = []
+    const activity: { id: string; state: string; detail?: string; hold?: Hold }[] = []
+    const sync = {
+      calls: [] as { projectId: string; usage?: Usage | 'unknown' }[],
+      fail: null as string | null,
+      result: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] as string[] },
+    }
     const o = {
       origin,
       needsLogin: false,
@@ -75,9 +86,17 @@ function harness(o: Opts = {}) {
       uploads,
       activity,
       activityFail: null as string | null,
-      setAgentActivity: async (id: string, state: string, detail?: string) => {
+      setAgentActivity: async (id: string, state: string, detail?: string, hold?: Hold) => {
         if (o.activityFail) throw new Error(o.activityFail)
-        activity.push({ id, state, ...(detail !== undefined ? { detail } : {}) })
+        activity.push({ id, state, ...(detail !== undefined ? { detail } : {}), ...(hold ? { hold } : {}) })
+        // As the server does: any other state uses a pass up.
+        if (state !== 'held') sync.result.runAnyway = sync.result.runAnyway.filter((x) => x !== id)
+      },
+      sync,
+      syncUsage: async (projectId: string, usage?: Usage | 'unknown') => {
+        sync.calls.push({ projectId, ...(usage !== undefined ? { usage } : {}) })
+        if (sync.fail) throw new Error(sync.fail)
+        return structuredClone(sync.result)
       },
       listProjects: async () => [],
       listChanges: async () => {
@@ -210,6 +229,13 @@ function harness(o: Opts = {}) {
   }
   const git = {
     snapshots,
+    // The default branch never moves here; see the tests with real repositories below.
+    bringIn: async () => ({ kind: 'none' as const }),
+    mergeInProgress: async () => false,
+    unmergedPaths: async () => [],
+    unresolvedPaths: async () => [],
+    abortMerge: async () => {},
+    restoreBranch: async () => true,
     saveWork: async (a: { branch: string; kind: string; worktree: string }) => {
       events.push('save')
       saveCtl.calls.push({ branch: a.branch, kind: a.kind, worktree: a.worktree })
@@ -321,7 +347,7 @@ function harness(o: Opts = {}) {
   const releaseCalls: { itemId: string; opts: ReleaseOptions }[] = []
   const releaseCtl: { outcome: ReleaseOutcome; stages: ('testing' | 'releasing')[] } = { stages: [], outcome: { kind: 'released', commit: 'deadbeefcafe', message: 'Merged.' } }
   const release = async (r: TrackedRequest, opts: ReleaseOptions) => {
-    const { onStage, ...plain } = opts
+    const { onStage, stopServer, ...plain } = opts
     releaseCalls.push({ itemId: r.itemId, opts: plain })
     for (const stage of releaseCtl.stages) onStage?.(stage)
     return releaseCtl.outcome
@@ -348,7 +374,9 @@ function harness(o: Opts = {}) {
     }
   }
   const manifest = o.manifest === undefined ? parseManifest(MANIFEST_TEXT) : o.manifest
-  const orch: Orchestrator = createOrchestrator({
+  /** What `claude -p /usage` would say now; null when it can't be read. */
+  const usageCtl = { reading: null as Usage | null }
+  const deps: Parameters<typeof createOrchestrator>[0] = {
     config: {
       maxActive: 2,
       pollIntervalMs: 5000,
@@ -389,11 +417,23 @@ function harness(o: Opts = {}) {
       return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
     })(),
     pathExists: () => o.worktreeExists !== false,
+    usage: { read: async () => usageCtl.reading },
     ...o.deps,
-  })
+  }
+  let orch: Orchestrator = createOrchestrator(deps)
 
   const h = {
-    orch,
+    get orch() {
+      return orch
+    },
+    /** A new runner process over the same state file. */
+    async restart() {
+      await orch.shutdown()
+      state.load()
+      orch = createOrchestrator(deps)
+    },
+    usageCtl,
+
     state,
     nooted,
     nootedB,
@@ -777,7 +817,9 @@ describe('needs attention', () => {
     await h.settle()
     assert.equal(h.turns.length, 1)
     assert.equal(h.phase('r1'), 'needs_attention')
-    assert.match(h.bodies().at(-1)!, /limit of \$1\.00/)
+    assert.match(h.bodies().at(-1)!, /used what one request may use[\s\S]*costLimitUsd/)
+    assert.ok(h.logs.some((l) => l.includes('reaches the limit of $1.00')))
+    assert.ok(![...h.bodies(), ...h.nooted.activity.map((a) => a.detail)].some((t) => t?.includes('$')), 'no amounts on the request')
     const n = h.nooted.comments.length
     await h.settle()
     assert.equal(h.nooted.comments.length, n)
@@ -1371,7 +1413,7 @@ describe('per-request settings', () => {
     h.humanComment('r1')
     await h.settle()
     assert.equal(h.phase('r1'), 'needs_attention')
-    assert.match(h.bodies().at(-1)!, /limit of \$0\.05/)
+    assert.match(h.bodies().at(-1)!, /used what one request may use/)
   })
 
   it('a settings change on the default branch applies from the next phase on, not mid-flight', async () => {
@@ -1660,7 +1702,8 @@ describe('activity reporting', () => {
       h.add('r1')
       await h.settle()
       assert.equal(lastDetail(h), phrase)
-      assert.ok(h.bodies().at(-1)!.includes('STATUS'), 'the comment text is unchanged')
+      // What a turn says about its budget can name amounts, so it stays in the log.
+      assert.equal(h.bodies().at(-1)!.includes('STATUS'), reason !== 'budget', 'the comment text is unchanged')
       noHostile(h)
       // resumed by a comment: thinking again, then waiting
       h.agentCtl.behave = (i) => ({ ok: true, text: 'ok', costUsd: 0, sessionId: i.sessionId })
@@ -2295,5 +2338,649 @@ describe('preview domain', () => {
       if (before === undefined) delete process.env.NOOTED_PREVIEW_HOST
       else process.env.NOOTED_PREVIEW_HOST = before
     }
+  })
+})
+
+// --- keeping up with the default branch: real git, fake agent and Nooted ----------------------------
+
+const lines = (first: string, last = 'four') => `${first}\ntwo\nthree\n${last}\n`
+const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+function commit(cwd: string, files: Record<string, string>) {
+  for (const [f, c] of Object.entries(files)) {
+    execFileSync('mkdir', ['-p', join(cwd, f, '..')])
+    writeFileSync(join(cwd, f), c)
+  }
+  g(cwd, 'add', '-A')
+  g(cwd, 'commit', '-qm', Object.keys(files).join(' '))
+  return g(cwd, 'rev-parse', 'HEAD')
+}
+
+const hasWt = (() => {
+  try {
+    execFileSync('wt', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+/** A bare remote, a checkout listed by path, and a harness whose git and worktrees are real. */
+function realHarness(o: Opts & { release?: 'real' } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orch-git-')))
+  dirs.push(root)
+  const remote = join(root, 'remote.git')
+  const repo = join(root, 'repo')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote])
+  execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'ignore' })
+  g(repo, 'config', 'user.name', 't')
+  g(repo, 'config', 'user.email', 't@t')
+  commit(repo, { 'a.txt': lines('one') })
+  g(repo, 'push', '-q', 'origin', 'main')
+  g(repo, 'remote', 'set-head', 'origin', 'main')
+
+  const spawner = createSpawner()
+  const manager = createWorktreeManager({ spawner })
+  const worktrees = {
+    prepareRepo: manager.prepareRepo,
+    uniqueBranch: manager.uniqueBranch,
+    create: async ({ branch }: { repo: string; branch: string }) => {
+      const path = join(root, branch.replace('/', '-'))
+      g(repo, 'worktree', 'add', '-q', '-b', branch, path)
+      return { path }
+    },
+    remove: async ({ branch }: { repo: string; branch: string }) => {
+      g(repo, 'worktree', 'remove', '--force', join(root, branch.replace('/', '-')))
+      g(repo, 'branch', '-qD', branch)
+    },
+  }
+  let h!: ReturnType<typeof harness>
+  const releaser = createReleaser({
+    spawner,
+    worktrees: manager,
+    readStatus: async (r) => h.nooted.getStatus(r.itemId),
+    isAgentTurnRunning: () => false,
+    manifest: () => null,
+    isolationEnv: () => ({}),
+    previewRunner: { runStep: async () => ({ code: 0, stdout: '', stderr: '', signal: null, timedOut: false }) },
+    log: () => ({ write() {} }),
+    record: (r, patch) => void h.state.update(requestKey(r.origin, r.itemId), patch),
+  })
+  h = harness({
+    ...o,
+    project: { repo },
+    deps: { git: bindGit(spawner), worktrees, pathExists: existsSync, ...(o.release ? { release: releaser } : {}) },
+  })
+
+  return {
+    ...h,
+    repo,
+    remote,
+    root,
+    /** Someone else's work lands on main. */
+    push(files: Record<string, string>) {
+      commit(repo, files)
+      g(repo, 'push', '-q', 'origin', 'main')
+    },
+    wt: (id = 'r1') => h.req(id)!.worktreePath!,
+    read: (file: string, id = 'r1') => readFileSync(join(h.req(id)!.worktreePath!, file), 'utf8'),
+    /** What the next agent turns do in the worktree. */
+    agentDoes(fn: (cwd: string, turn: TurnInput) => void, result?: Partial<TurnResult>) {
+      h.agentCtl.behave = (i) => {
+        fn(i.cwd, i)
+        const id = i.env?.NOOTED_ITEM ?? ''
+        h.agentComments.set(id, (h.agentComments.get(id) ?? 0) + 1)
+        return { ok: true, text: 'final', costUsd: 0.1, sessionId: i.sessionId, ...result } as TurnResult
+      }
+    },
+  }
+}
+type Real = ReturnType<typeof realHarness>
+
+/** A request in review whose commit changed the first line of a.txt. */
+async function realReview(h: Real) {
+  h.agentDoes((cwd, i) => {
+    if (i.phase === 'implementing') writeFileSync(join(cwd, 'a.txt'), lines('mine'))
+  })
+  await toReview(h)
+}
+
+/** One more round, asked for by a comment; returns the last comment. */
+async function round(h: Real): Promise<string> {
+  h.humanComment('r1')
+  await h.settle()
+  return h.bodies().at(-1)!
+}
+
+describe('keeping up with the default branch', () => {
+  before(() => {
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  })
+
+  it('brings main in before the agent works, installs again and keeps the preview address', async () => {
+    const h = realHarness()
+    await realReview(h)
+    const url = h.req('r1')!.previewUrl
+    h.preview.steps.length = 0
+    h.push({ 'dependency.txt': 'new package' })
+    let seen = ''
+    h.agentDoes(() => {
+      seen = h.read('dependency.txt')
+      assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'], 'installed before the turn')
+    })
+    const body = await round(h)
+    assert.equal(seen, 'new package')
+    assert.match(body, /Brought in 1 commit from `main`\./)
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(h.req('r1')!.needsInstall, false)
+    assert.equal(h.req('r1')!.previewUrl, url)
+    assert.equal(h.preview.servers.length, 2)
+    assert.equal(h.preview.servers[0]!.killed, true)
+    assert.equal(h.tunnels.tunnelHandles.length, 1)
+    assert.equal(h.tunnels.tunnelHandles[0]!.closed, false)
+  })
+
+  it('does nothing and says nothing when main has not moved', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.preview.steps.length = 0
+    const tip = h.req('r1')!.reviewedSha
+    const body = await round(h)
+    assert.equal(h.req('r1')!.reviewedSha, tip)
+    assert.doesNotMatch(body, /Brought in|brought in|main/)
+    assert.deepEqual(h.preview.steps, [])
+    assert.equal(h.preview.servers.length, 1)
+  })
+
+  it('commits what a failed turn left behind before merging', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.agentDoes((cwd) => writeFileSync(join(cwd, 'half.txt'), 'half'), { ok: false, reason: 'error', message: 'boom' } as never)
+    await round(h)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    h.push({ 'other.txt': 'o' })
+    h.agentDoes(() => {})
+    await round(h)
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(h.read('half.txt'), 'half')
+    assert.match(g(h.wt(), 'log', '--format=%s', 'HEAD^1', '-1'), /work from an earlier turn/)
+  })
+
+  it('works on the branch as it is when main cannot be fetched, and says so', async () => {
+    const h = realHarness()
+    await realReview(h)
+    renameSync(h.remote, `${h.remote}.gone`)
+    const turns = h.turns.length
+    const body = await round(h)
+    assert.equal(h.turns.length, turns + 1)
+    assert.match(body, /The default branch was not brought in: git fetch origin failed/)
+    assert.equal(h.phase('r1'), 'review')
+  })
+
+  it('has the agent resolve a conflict, commits the merge and then installs', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.preview.steps.length = 0
+    h.push({ 'a.txt': lines('theirs') })
+    const main = g(h.repo, 'rev-parse', 'main')
+    h.agentDoes((cwd, i) => {
+      assert.match(i.prompt, /git found conflicts in these files:\n- "a\.txt"/)
+      assert.deepEqual(h.preview.steps, [], 'nothing is installed or restarted on an open merge')
+      assert.equal(h.preview.servers[0]!.killed, false)
+      assert.match(h.read('a.txt'), /^<<<<<<< /m)
+      writeFileSync(join(cwd, 'a.txt'), lines('both'))
+    })
+    const body = await round(h)
+    assert.match(body, /conflicted with this change in a\.txt\. The conflicts were resolved.*check those files/)
+    assert.equal(g(h.wt(), 'rev-parse', 'HEAD^2'), main)
+    assert.equal(h.req('r1')!.reviewedSha, g(h.wt(), 'rev-parse', 'HEAD'))
+    assert.equal(h.req('r1')!.conflictPaths, null)
+    assert.equal(h.req('r1')!.needsInstall, false)
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+    assert.equal(h.preview.servers.length, 2)
+    assert.equal(h.tunnels.tunnelHandles.length, 1)
+  })
+
+  it('names the resolved files also when the preview then fails', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.push({ 'a.txt': lines('theirs') })
+    h.agentDoes((cwd) => writeFileSync(join(cwd, 'a.txt'), lines('both')))
+    h.previewCtl.notReady = true
+    await round(h)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.match(h.bodies().at(-1)!, /conflicted with this change in a\.txt.*check those files/)
+  })
+
+  it('keeps an unresolved merge open and continues it on the next comment', async () => {
+    const h = realHarness()
+    await realReview(h)
+    const reviewed = h.req('r1')!.reviewedSha
+    h.push({ 'a.txt': lines('theirs') })
+    h.agentDoes(() => {})
+    const body = await round(h)
+    assert.match(body, /not resolved: a\.txt still has conflict markers/)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.equal(h.req('r1')!.reviewedSha, reviewed)
+    assert.equal(g(h.wt(), 'rev-parse', 'HEAD'), reviewed)
+    assert.deepEqual(h.req('r1')!.conflictPaths, ['a.txt'])
+
+    // Main moves again meanwhile: the open merge is finished first, no other is started.
+    h.push({ 'later.txt': 'l' })
+    h.agentDoes((cwd, i) => {
+      assert.match(i.prompt, /found conflicts/)
+      writeFileSync(join(cwd, 'a.txt'), lines('both'))
+    })
+    await round(h)
+    assert.equal(h.phase('r1'), 'review')
+    assert.equal(existsSync(join(h.wt(), 'later.txt')), false)
+    assert.equal(h.read('a.txt'), lines('both'))
+  })
+
+  it('does not give the agent a conflict in a protected file', async () => {
+    const h = realHarness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.agentDoes((cwd) => commit(cwd, { '.github/workflows/ci.yml': 'mine\n' }))
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.settle()
+    const tip = g(h.wt(), 'rev-parse', 'HEAD')
+    h.push({ '.github/workflows/ci.yml': 'theirs\n' })
+    const turns = h.turns.length
+    const body = await round(h)
+    assert.equal(h.turns.length, turns)
+    assert.match(body, /protected files \(\.github\/workflows\/ci\.yml\)[\s\S]*outside the runner/)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.equal(g(h.wt(), 'rev-parse', 'HEAD'), tip)
+    assert.equal(g(h.wt(), 'status', '--porcelain'), '')
+    assert.throws(() => g(h.wt(), 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD'))
+    assert.equal(h.req('r1')!.conflictPaths, null)
+  })
+
+  it('treats a failing install after a merge as a failed preview, and tries again', async () => {
+    const h = realHarness()
+    await realReview(h)
+    h.push({ 'other.txt': 'o' })
+    const runStep = h.preview.runStep
+    h.preview.runStep = async (cmd, cwd, env) => ({ ...(await runStep(cmd, cwd, env)), code: cmd === 'pnpm i' ? 1 : 0 })
+    const turns = h.turns.length
+    const body = await round(h)
+    assert.match(body, /The install step failed/)
+    assert.equal(h.phase('r1'), 'needs_attention')
+    assert.equal(h.turns.length, turns)
+    assert.equal(h.req('r1')!.needsInstall, true)
+    h.preview.runStep = runStep
+    h.preview.steps.length = 0
+    await round(h)
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+    assert.equal(h.phase('r1'), 'review')
+  })
+
+  it('a conflict at release withdraws the approval and starts a round by itself; approving again releases', { skip: hasWt ? false : 'wt is not on PATH' }, async () => {
+    const h = realHarness({ release: 'real' })
+    await realReview(h)
+    h.push({ 'a.txt': lines('theirs') })
+    const main = g(h.remote, 'rev-parse', 'main')
+    h.agentDoes((cwd, i) => {
+      assert.match(i.prompt, /found conflicts/)
+      writeFileSync(join(cwd, 'a.txt'), lines('both'))
+    })
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(g(h.remote, 'rev-parse', 'main'), main, 'nothing released')
+    assert.deepEqual(h.nooted.statusCalls, [{ id: 'r1', status: 'in_progress' }])
+    assert.ok(h.bodies().some((b) => /approval no longer holds.*a\.txt.*resolve the conflicts/.test(b)))
+    assert.match(h.bodies().at(-1)!, /Ready for your review[\s\S]*check those files/)
+    assert.equal(h.phase('r1'), 'review')
+    await h.settle()
+    assert.equal(g(h.remote, 'rev-parse', 'main'), main)
+
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(g(h.remote, 'show', 'main:a.txt'), lines('both').trim())
+    assert.equal(g(h.remote, 'rev-parse', 'main^'), main)
+    assert.equal(h.req('r1'), undefined, 'torn down')
+  })
+
+  it('stops only the dev server for a release\'s install, and starts it again after a dry run', async () => {
+    const h = harness({
+      dryRun: true,
+      deps: {
+        release: async (_r, opts) => {
+          await opts.stopServer?.()
+          return { kind: 'dry_run', message: 'ok' }
+        },
+      },
+    })
+    await toReview(h)
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    assert.equal(h.preview.servers[0]!.killed, true)
+    assert.equal(h.preview.servers.length, 2)
+    assert.equal(h.tunnels.tunnelHandles.length, 1)
+    assert.equal(h.tunnels.tunnelHandles[0]!.closed, false)
+  })
+})
+
+describe('after a restart halfway', () => {
+  before(() => {
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  })
+
+  /** What a killed runner leaves: a worktree with a reviewed commit, and the state file\'s record. */
+  function killed(h: Real, record: Partial<TrackedRequest>, entry: Partial<ChangeEntry> = {}) {
+    const wt = join(h.root, 'nooted-r1')
+    g(h.repo, 'worktree', 'add', '-q', '-b', 'nooted/r1', wt)
+    const reviewed = commit(wt, { 'a.txt': lines('mine') })
+    h.state.put({
+      origin: ORIGIN,
+      itemId: 'r1',
+      projectId: 'p1',
+      phase: 'implementing',
+      branch: 'nooted/r1',
+      worktreePath: wt,
+      sessionId: '00000000-0000-4000-8000-000000000099',
+      slot: null,
+      previewUrl: null,
+      reviewedSha: reviewed,
+      handledCommentAt: 0,
+      costUsd: 0,
+      lastError: null,
+      attentionReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+      sessionStarted: true,
+      settings: { repo: h.repo, costLimitUsd: 10, protectedPaths: [], remote: 'origin' },
+      ...record,
+    })
+    h.add('r1', { status: 'in_progress', ...entry })
+    return { wt, reviewed }
+  }
+  const approvedEntry = { status: 'approved', approved: true }
+
+  it('continues an open merge and does not start another', async () => {
+    const h = realHarness()
+    const { wt } = killed(h, { conflictPaths: ['a.txt'], needsInstall: true })
+    h.push({ 'a.txt': lines('theirs') })
+    const theirs = g(h.repo, 'rev-parse', 'main')
+    assert.throws(() => execFileSync('git', ['merge', 'main'], { cwd: wt, stdio: 'ignore' }))
+    h.push({ 'later.txt': 'l' })
+    h.agentDoes((cwd) => writeFileSync(join(cwd, 'a.txt'), lines('both')))
+    await h.settle()
+    assert.equal(g(wt, 'rev-parse', 'HEAD^2'), theirs)
+    assert.equal(h.phase('r1'), 'review')
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+  })
+
+  it('installs again before the preview when it was killed during install', async () => {
+    const h = realHarness()
+    killed(h, { phase: 'review', needsInstall: true })
+    await h.settle()
+    assert.deepEqual(h.preview.steps, ['pnpm i', 'migrate'])
+    assert.equal(h.req('r1')!.needsInstall, false)
+    assert.equal(h.preview.servers.length, 1)
+  })
+
+  it('accepts, tests and releases a branch it had merged main into', { skip: hasWt ? false : 'wt is not on PATH' }, async () => {
+    const h = realHarness({ release: 'real' })
+    const { wt } = killed(h, { phase: 'releasing', needsInstall: true }, approvedEntry)
+    h.push({ 'other.txt': 'o' })
+    g(wt, 'merge', '-q', '--no-ff', '--no-edit', 'main')
+    await h.settle()
+    assert.equal(g(h.remote, 'show', 'main:a.txt'), lines('mine').trim(), h.bodies().join('\n'))
+    assert.equal(g(h.remote, 'show', 'main:other.txt'), 'o')
+  })
+
+  it('puts a squashed branch back and releases again', { skip: hasWt ? false : 'wt is not on PATH' }, async () => {
+    const h = realHarness({ release: 'real' })
+    const { wt, reviewed } = killed(h, { phase: 'releasing' }, approvedEntry)
+    h.state.update(requestKey(ORIGIN, 'r1'), { preMergeTip: reviewed })
+    g(wt, 'commit', '-q', '--amend', '-m', 'squashed')
+    await h.settle()
+    assert.equal(g(h.remote, 'show', 'main:a.txt'), lines('mine').trim(), h.bodies().join('\n'))
+  })
+
+  it('cleans up after a release that it was killed before tearing down', async () => {
+    const h = realHarness()
+    const { wt } = killed(h, { phase: 'done', slot: 0 }, { status: 'done' })
+    await h.settle()
+    await h.settle()
+    assert.equal(existsSync(wt), false)
+    assert.equal(h.req('r1'), undefined)
+    assert.deepEqual(h.slots.inUse(), [])
+  })
+
+  it('puts a squashed branch back when the release is not going to be finished', async () => {
+    const h = realHarness()
+    const { wt, reviewed } = killed(h, { phase: 'releasing' })
+    h.state.update(requestKey(ORIGIN, 'r1'), { preMergeTip: reviewed })
+    g(wt, 'commit', '-q', '--amend', '-m', 'squashed')
+    await h.settle()
+    assert.equal(g(wt, 'rev-parse', 'HEAD'), reviewed)
+    assert.equal(h.req('r1')!.preMergeTip, null)
+  })
+})
+
+describe('usage limits', () => {
+  const MIN = 60_000
+  type H = ReturnType<typeof harness>
+  /** The 5-hour window is at `percent` and resets in `resetIn`; the week is far from its mark. */
+  const five = (h: H, percent: number, resetIn = 60 * MIN) => {
+    h.usageCtl.reading = { readAt: h.now(), fiveHour: { percent, resetsAt: h.now() + resetIn }, weekly: null }
+    return h.usageCtl.reading.fiveHour!.resetsAt
+  }
+  const held = (h: H, id = 'r1') => h.reports(id).filter((a) => a.state === 'held').at(-1)?.hold
+  const state = (h: H, id = 'r1') => h.reports(id).at(-1)?.state
+
+  /** Lets the hold of `id` become due and gives the runner a tick. */
+  async function later(h: H, ms: number) {
+    h.advance(ms)
+    await h.settle()
+  }
+
+  it('holds a reply, collects the comments and starts it by itself', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    const handled = h.req('r1')!.handledCommentAt
+    const reset = five(h, 70, 20 * MIN)
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    assert.deepEqual([h.phase('r1'), h.req('r1')!.handledCommentAt, state(h)], ['discussion', handled, 'held'])
+    assert.deepEqual(held(h), { reason: 'five_hour', until: reset })
+    h.humanComment('r1')
+    await later(h, 10 * MIN)
+    assert.equal(h.turns.length, 1)
+    await later(h, 10 * MIN + 1000)
+    assert.equal(h.turns.length, 2)
+    assert.equal(h.req('r1')!.hold, null)
+    assert.equal(h.req('r1')!.handledCommentAt, h.nooted.entries[0]!.latestCommentAt)
+    assert.equal(state(h), 'waiting')
+  })
+
+  it('takes Start work while held, and starts the preview only with the round', async () => {
+    const h = harness()
+    const reset = five(h, 60, 30 * MIN)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.phase('r1'), h.worktrees.created.length, state(h)], [0, 'triage', 1, 'held'])
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.phase('r1'), h.preview.servers.length], [0, 'triage', 0])
+    await later(h, reset - h.now() + 1000)
+    assert.deepEqual([h.turns.map((t) => t.phase), h.phase('r1'), h.preview.servers.length], [['implementing'], 'review', 1])
+  })
+
+  it('keeps the preview up while the next round waits, and releases the reviewed one on approval', async () => {
+    const h = harness()
+    await toReview(h)
+    five(h, 90)
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual([h.phase('r1'), h.turns.length, state(h), h.preview.servers[0]!.killed], ['review', 2, 'held', false])
+    h.patchEntry('r1', { approved: true, status: 'approved' })
+    await h.settle()
+    assert.deepEqual([h.releaseCalls.length, h.turns.length], [1, 2])
+    assert.equal(h.req('r1'), undefined)
+  })
+
+  it('tears a held request down at once when it is dismissed', async () => {
+    const h = harness()
+    five(h, 90)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    assert.deepEqual([h.req('r1'), h.turns.length, h.worktrees.removed.length], [undefined, 0, 1])
+  })
+
+  it('shows a later time when more of the week is used, and starts when the mark is raised', async () => {
+    const h = harness()
+    const WEEK = 7 * 24 * 60 * MIN
+    const reset = h.now() + WEEK / 2
+    const week = (percent: number) => (h.usageCtl.reading = { readAt: h.now(), fiveHour: null, weekly: { percent, resetsAt: reset } })
+    week(70)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    const first = held(h)!
+    assert.equal(first.reason, 'weekly')
+    week(75)
+    await later(h, 5 * MIN)
+    assert.ok(held(h)!.until > first.until)
+    h.nooted.sync.result.settings = { fiveHourMark: 60, aheadOfPace: 40 }
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+  })
+
+  it('applies a raised 5-hour mark within a tick', async () => {
+    const h = harness()
+    five(h, 70)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 0)
+    h.nooted.sync.result.settings = { fiveHourMark: 80, aheadOfPace: 15 }
+    h.advance(1000)
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+  })
+
+  it('lets one step of one request run anyway', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    h.add('r2')
+    await h.settle()
+    five(h, 90)
+    h.humanComment('r1')
+    h.humanComment('r2')
+    await h.settle()
+    assert.equal(h.turns.length, 2)
+    h.nooted.sync.result.runAnyway = ['r1']
+    await h.settle()
+    assert.deepEqual(h.turns.slice(2).map((t) => t.env?.NOOTED_ITEM), ['r1'])
+    assert.equal(h.req('r2')!.hold?.reason, 'five_hour')
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 3)
+    assert.equal(state(h), 'held')
+  })
+
+  it('gives a queued request a place when it is run anyway and the others are held, and otherwise keeps to maxActive', async () => {
+    const h = harness()
+    five(h, 90, 30 * MIN)
+    await h.boot()
+    for (const id of ['r1', 'r2', 'r3', 'r4']) h.add(id)
+    await h.settle()
+    assert.equal(h.worktrees.created.length, 2)
+    for (const id of ['r1', 'r2', 'r3', 'r4']) assert.equal(state(h, id), 'held', id)
+    h.nooted.sync.result.runAnyway = ['r3']
+    await h.settle()
+    assert.deepEqual([h.worktrees.created.length, h.turns.map((t) => t.env?.NOOTED_ITEM)], [3, ['r3']])
+    await later(h, 31 * MIN)
+    await h.settle()
+    assert.equal(h.worktrees.created.length, 3)
+    assert.deepEqual(h.turns.map((t) => t.env?.NOOTED_ITEM).sort(), ['r1', 'r2', 'r3'])
+    assert.equal(state(h, 'r4'), 'queued')
+  })
+
+  it('keeps a held round through a restart, with its preview back', async () => {
+    const h = harness()
+    await toReview(h)
+    const reset = five(h, 90)
+    h.humanComment('r1')
+    await h.settle()
+    await h.restart()
+    await h.settle()
+    assert.deepEqual([h.preview.servers.length, h.turns.length, h.phase('r1'), state(h)], [2, 2, 'review', 'held'])
+    await later(h, reset - h.now() + 1000)
+    assert.equal(h.turns.length, 3)
+    assert.equal(h.req('r1')!.handledCommentAt, h.nooted.entries[0]!.latestCommentAt)
+  })
+
+  it('starts a release conflict round only when it may, and leaves the worktree alone until then', async () => {
+    let merges = 0
+    const h = harness()
+    h.git.bringIn = async () => (merges++, { kind: 'none' as const })
+    await toReview(h)
+    merges = 0
+    const reset = five(h, 90)
+    h.releaseCtl.outcome = { kind: 'conflict', paths: ['a.txt'], message: 'conflict' }
+    h.patchEntry('r1', { approved: true, status: 'approved' })
+    await h.settle()
+    assert.deepEqual([h.releaseCalls.length, h.turns.length, merges, h.phase('r1'), state(h)], [1, 2, 0, 'implementing', 'held'])
+    await later(h, MIN)
+    assert.deepEqual([h.turns.length, merges], [2, 0])
+    await later(h, reset - h.now() + 1000)
+    assert.deepEqual([h.turns.length, merges, h.phase('r1')], [3, 1, 'review'])
+  })
+
+  it('reports usage every 5 minutes, or that it is unknown', async () => {
+    const h = harness()
+    await h.boot()
+    assert.deepEqual(h.nooted.sync.calls, [{ projectId: 'p1', usage: 'unknown' }])
+    five(h, 10)
+    await later(h, MIN)
+    assert.equal(h.nooted.sync.calls.length, 1)
+    await later(h, 5 * MIN)
+    assert.deepEqual(h.nooted.sync.calls.at(-1), { projectId: 'p1', usage: h.usageCtl.reading })
+    // A clock that stepped back does not report again.
+    h.advance(-500)
+    await h.settle()
+    assert.equal(h.nooted.sync.calls.length, 2)
+  })
+
+  it('goes on with the last settings, or the defaults, when the call fails, and warns once', async () => {
+    const h = harness()
+    h.nooted.sync.result.settings = { fiveHourMark: 80, aheadOfPace: 15 }
+    await h.boot()
+    h.nooted.sync.fail = 'Only the agent of an instance admin can use the usage limits.'
+    five(h, 70)
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    five(h, 80)
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    assert.equal(h.logs.filter((l) => l.includes('could not get the usage limits')).length, 1)
+  })
+
+  it('keeps the figures of an agent turn for when usage can’t be read', async () => {
+    const h = harness()
+    h.agentCtl.behave = (i) => ({ ok: true, text: 'x', costUsd: 0, sessionId: i.sessionId, usage: { fiveHour: { percent: 95, resetsAt: h.now() + 30 * MIN } } })
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual([h.turns.length, state(h)], [1, 'held'])
+    await later(h, 31 * MIN)
+    assert.equal(h.turns.length, 2)
   })
 })

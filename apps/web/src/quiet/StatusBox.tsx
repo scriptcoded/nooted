@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import type { RequestStatusView } from '@nooted/shared/request-status'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import type { RequestKind, RequestStatusView } from '@nooted/shared/request-status'
 import { api } from '../api.ts'
-import { toApiError } from '../queries.ts'
+import { meQuery, toApiError } from '../queries.ts'
 import { useRequestActions } from './actions.ts'
-import { Button, ErrorLine, SplitButton, StatusSign } from './ui.tsx'
+import { Button, cx, ErrorLine, Icon, SplitButton, StatusSign } from './ui.tsx'
 
 export const MAX_COMMENT_LENGTH = 4000
 
@@ -20,6 +20,15 @@ const PREVIEW_ERRORS: Record<string, string> = {
   preview_connecting: 'The preview is still connecting. Try again in a moment.',
 }
 
+/** Where the agent's suggested answers can be picked: something is awaited from a person, or no agent says what it does. */
+const ANSWERABLE: RequestKind[] = ['question', 'review', 'start', 'idle']
+
+/** The answers suggested with the latest comment, when an agent wrote it. */
+export interface Answers {
+  commentId: string
+  list: string[]
+}
+
 interface StatusBoxProps {
   projectId: string
   itemId: string
@@ -27,11 +36,12 @@ interface StatusBoxProps {
   round: number | null
   /** What the agent said last, shown when it is what the person has to react to. */
   agentSaid: string | null
+  answers: Answers | null
   /** A feedback link can be made for the preview. */
   canOpenPreview: boolean
 }
 
-export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPreview }: StatusBoxProps) {
+export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, canOpenPreview }: StatusBoxProps) {
   const [draft, setDraft] = useState(() => drafts.get(itemId) ?? '')
   const field = useRef<HTMLTextAreaElement>(null)
   const change = (text: string) => {
@@ -39,8 +49,17 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
     else drafts.delete(itemId)
     setDraft(text)
   }
-  const { run, busy, error } = useRequestActions(projectId, itemId, () => change(''))
+  // The selected answer belongs to one comment, and is forgotten as soon as that comment's answers are gone.
+  const [picked, setPicked] = useState<{ commentId: string; answer: string } | null>(null)
+  const offered = ANSWERABLE.includes(view.kind) ? answers : null
+  if (picked && picked.commentId !== offered?.commentId) setPicked(null)
+  const selected = offered && picked?.commentId === offered.commentId ? picked.answer : null
+  const { run, busy, error } = useRequestActions(projectId, itemId, () => {
+    change('')
+    setPicked(null)
+  })
   const preview = useOpenPreview(projectId, itemId)
+  const isAdmin = useQuery(meQuery).data?.isAdmin === true
 
   // One line, growing with the text up to the height set in the class (8 lines).
   useEffect(() => {
@@ -50,7 +69,9 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
     el.style.height = `${el.scrollHeight}px`
   }, [draft])
 
-  const text = draft.trim()
+  // What every way of sending sends.
+  const written = draft.trim()
+  const text = [selected, written].filter(Boolean).join('\n\n')
   const tooLong = text.length > MAX_COMMENT_LENGTH
   const start = view.main === 'start'
   const comment = () => {
@@ -76,7 +97,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
       </div>
     )
   }
-  const says = (view.kind === 'question' || view.kind === 'review') && agentSaid
+  const says = (view.kind === 'question' || view.kind === 'review' || offered) && agentSaid
 
   return (
     <div className="flex flex-col gap-2">
@@ -103,12 +124,25 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
               {view.title}
             </strong>
             {says ? (
-              <p className={view.kind === 'question' ? 'line-clamp-6 whitespace-pre-line wrap-anywhere' : 'line-clamp-3 text-muted-foreground wrap-anywhere'}>{says}</p>
+              <p className={view.kind === 'question' || offered ? 'line-clamp-6 whitespace-pre-line wrap-anywhere' : 'line-clamp-3 text-muted-foreground wrap-anywhere'}>{says}</p>
             ) : (
               view.text && <p className="text-muted-foreground tabular-nums">{view.text}</p>
             )}
           </div>
         </div>
+        {offered && (
+          <div role="group" aria-label="Answers to the agent" className="flex flex-wrap gap-2 px-1">
+            {offered.list.map((answer) => (
+              <AnswerButton
+                key={answer}
+                selected={answer === selected}
+                onClick={() => setPicked(answer === selected ? null : { commentId: offered.commentId, answer })}
+              >
+                {answer}
+              </AnswerButton>
+            ))}
+          </div>
+        )}
         <textarea
           ref={field}
           autoFocus={finished && writing}
@@ -146,7 +180,12 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
               Comment
             </Button>
           )}
-          <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:[&>button]:flex-1">
+          <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:flex-wrap max-[760px]:[&>button]:flex-1">
+            {isAdmin && view.runAnyway && (
+              <Button variant="outline" disabled={busy || view.runAnyway === 'pressed'} onClick={() => run({ do: 'run_anyway' })} className="disabled:opacity-60" data-testid="run-anyway">
+                Run anyway
+              </Button>
+            )}
             {view.approve === 'blocked' && (
               <Button blocked aria-describedby="status-hint" data-testid="approve-button">
                 Approve
@@ -194,7 +233,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, canOpenPr
       </form>
       {view.hint && (
         <p id="status-hint" className="px-4 text-small text-muted-foreground">
-          {start && text ? 'Start work sends this answer, and the agent begins.' : view.hint}
+          {start && text ? `Start work sends ${selected ? (written ? 'the selected answer and your text' : 'the selected answer') : 'this answer'}, and the agent begins.` : view.hint}
         </p>
       )}
     </div>
@@ -224,6 +263,25 @@ function RetryButton({ label, busy, onRetry, onApprove, round }: { label: string
     >
       {label}
     </SplitButton>
+  )
+}
+
+/** A choice, not an action: it looks like the other outline buttons, and the check marks the selected one. */
+function AnswerButton({ selected, onClick, children }: { selected: boolean; onClick: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={cx(
+        // The room for the check is there on both sides all the time, so selecting moves nothing.
+        'relative min-h-control max-w-full rounded-button border border-solid px-8 py-1.5 font-medium wrap-anywhere',
+        selected ? 'border-foreground bg-accent shadow-[inset_0_0_0_1px_var(--nt-text)]' : 'border-muted-foreground hover:bg-accent',
+      )}
+    >
+      {selected && <Icon name="check" size={16} className="absolute top-1/2 left-2.5 -translate-y-1/2" />}
+      {children}
+    </button>
   )
 }
 

@@ -99,6 +99,17 @@ export interface AgentActivityTable {
   detail: string | null
   since: number
   heartbeat_at: number
+  // Migration 012: set while the state is 'held'.
+  hold_reason: Generated<string | null>
+  hold_until: Generated<number | null>
+  run_anyway_at: Generated<number | null> // an admin's pass for the held step
+}
+
+export interface ProjectAgentTable {
+  project_id: string
+  five_hour_mark: number
+  ahead_of_pace: number
+  usage: string | null // JSON of the plan's usage; null while unknown
 }
 
 export interface FeedbackCommentsTable {
@@ -117,6 +128,7 @@ export interface FeedbackCommentsTable {
   captured_at: number | null
   release: string | null
   client_report_id: string | null // unique per (item_id, client_report_id): idempotent follow-up reports
+  answers: Generated<string | null> // JSON array of an agent's suggested answers (migration 011)
 }
 
 export interface CommentAttachmentsTable {
@@ -205,6 +217,7 @@ export interface DB {
   feedback_items: FeedbackItemsTable
   feedback_comments: FeedbackCommentsTable
   agent_activity: AgentActivityTable
+  project_agent: ProjectAgentTable
   status_events: StatusEventsTable
   comment_attachments: CommentAttachmentsTable
   oauth_clients: OauthClientsTable

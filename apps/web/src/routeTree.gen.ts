@@ -18,6 +18,7 @@ import { Route as AuthedProjectsProjectIdRouteImport } from './routes/_authed/pr
 import { Route as AuthedSettingsAgentsRouteImport } from './routes/_authed/settings/agents'
 import { Route as AuthedProjectsProjectIdIndexRouteImport } from './routes/_authed/projects/$projectId/index'
 import { Route as AuthedProjectsProjectIdSettingsRouteImport } from './routes/_authed/projects/$projectId/settings'
+import { Route as QuietProjectsProjectIdAgentRouteImport } from './routes/_quiet/projects/$projectId/agent'
 import { Route as QuietProjectsProjectIdFeedbackItemIdRouteImport } from './routes/_quiet/projects/$projectId/feedback/$itemId'
 
 const AuthedRoute = AuthedRouteImport.update({
@@ -65,6 +66,12 @@ const AuthedProjectsProjectIdSettingsRoute =
     path: '/settings',
     getParentRoute: () => AuthedProjectsProjectIdRoute,
   } as any)
+const QuietProjectsProjectIdAgentRoute =
+  QuietProjectsProjectIdAgentRouteImport.update({
+    id: '/projects/$projectId/agent',
+    path: '/projects/$projectId/agent',
+    getParentRoute: () => QuietRoute,
+  } as any)
 const QuietProjectsProjectIdFeedbackItemIdRoute =
   QuietProjectsProjectIdFeedbackItemIdRouteImport.update({
     id: '/projects/$projectId/feedback/$itemId',
@@ -79,6 +86,7 @@ export interface FileRoutesByFullPath {
   '/projects/$projectId': typeof AuthedProjectsProjectIdRouteWithChildren
   '/settings/agents': typeof AuthedSettingsAgentsRoute
   '/projects/$projectId/settings': typeof AuthedProjectsProjectIdSettingsRoute
+  '/projects/$projectId/agent': typeof QuietProjectsProjectIdAgentRoute
   '/projects/$projectId/': typeof AuthedProjectsProjectIdIndexRoute
   '/projects/$projectId/feedback/$itemId': typeof QuietProjectsProjectIdFeedbackItemIdRoute
 }
@@ -88,6 +96,7 @@ export interface FileRoutesByTo {
   '/connect/$requestId': typeof ConnectRequestIdRoute
   '/settings/agents': typeof AuthedSettingsAgentsRoute
   '/projects/$projectId/settings': typeof AuthedProjectsProjectIdSettingsRoute
+  '/projects/$projectId/agent': typeof QuietProjectsProjectIdAgentRoute
   '/projects/$projectId': typeof AuthedProjectsProjectIdIndexRoute
   '/projects/$projectId/feedback/$itemId': typeof QuietProjectsProjectIdFeedbackItemIdRoute
 }
@@ -101,6 +110,7 @@ export interface FileRoutesById {
   '/_authed/projects/$projectId': typeof AuthedProjectsProjectIdRouteWithChildren
   '/_authed/settings/agents': typeof AuthedSettingsAgentsRoute
   '/_authed/projects/$projectId/settings': typeof AuthedProjectsProjectIdSettingsRoute
+  '/_quiet/projects/$projectId/agent': typeof QuietProjectsProjectIdAgentRoute
   '/_authed/projects/$projectId/': typeof AuthedProjectsProjectIdIndexRoute
   '/_quiet/projects/$projectId/feedback/$itemId': typeof QuietProjectsProjectIdFeedbackItemIdRoute
 }
@@ -113,6 +123,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId'
     | '/settings/agents'
     | '/projects/$projectId/settings'
+    | '/projects/$projectId/agent'
     | '/projects/$projectId/'
     | '/projects/$projectId/feedback/$itemId'
   fileRoutesByTo: FileRoutesByTo
@@ -122,6 +133,7 @@ export interface FileRouteTypes {
     | '/connect/$requestId'
     | '/settings/agents'
     | '/projects/$projectId/settings'
+    | '/projects/$projectId/agent'
     | '/projects/$projectId'
     | '/projects/$projectId/feedback/$itemId'
   id:
@@ -134,6 +146,7 @@ export interface FileRouteTypes {
     | '/_authed/projects/$projectId'
     | '/_authed/settings/agents'
     | '/_authed/projects/$projectId/settings'
+    | '/_quiet/projects/$projectId/agent'
     | '/_authed/projects/$projectId/'
     | '/_quiet/projects/$projectId/feedback/$itemId'
   fileRoutesById: FileRoutesById
@@ -210,6 +223,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedProjectsProjectIdSettingsRouteImport
       parentRoute: typeof AuthedProjectsProjectIdRoute
     }
+    '/_quiet/projects/$projectId/agent': {
+      id: '/_quiet/projects/$projectId/agent'
+      path: '/projects/$projectId/agent'
+      fullPath: '/projects/$projectId/agent'
+      preLoaderRoute: typeof QuietProjectsProjectIdAgentRouteImport
+      parentRoute: typeof QuietRoute
+    }
     '/_quiet/projects/$projectId/feedback/$itemId': {
       id: '/_quiet/projects/$projectId/feedback/$itemId'
       path: '/projects/$projectId/feedback/$itemId'
@@ -252,10 +272,12 @@ const AuthedRouteWithChildren =
   AuthedRoute._addFileChildren(AuthedRouteChildren)
 
 interface QuietRouteChildren {
+  QuietProjectsProjectIdAgentRoute: typeof QuietProjectsProjectIdAgentRoute
   QuietProjectsProjectIdFeedbackItemIdRoute: typeof QuietProjectsProjectIdFeedbackItemIdRoute
 }
 
 const QuietRouteChildren: QuietRouteChildren = {
+  QuietProjectsProjectIdAgentRoute: QuietProjectsProjectIdAgentRoute,
   QuietProjectsProjectIdFeedbackItemIdRoute:
     QuietProjectsProjectIdFeedbackItemIdRoute,
 }

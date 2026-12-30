@@ -37,7 +37,7 @@ export function ActivityChip({ activity }: { activity: { state: string; stale: b
     )
   }
   const icon =
-    activity.state === 'queued' ? <HourglassEmptyIcon /> : activity.state === 'waiting' ? <ChatBubbleOutlinedIcon /> : <WarningAmberIcon />
+    activity.state === 'queued' || activity.state === 'held' ? <HourglassEmptyIcon /> : activity.state === 'waiting' ? <ChatBubbleOutlinedIcon /> : <WarningAmberIcon />
   return (
     <Chip
       size="small"

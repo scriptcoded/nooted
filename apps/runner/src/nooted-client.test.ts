@@ -86,6 +86,15 @@ describe('nooted client', () => {
     assert.equal(r.content[1]!.type === 'image' && r.content[1]!.mimeType, 'image/png')
   })
 
+  it('sends a comment’s answers, and leaves the field out when there are none', async () => {
+    await client.addComment('i1', 'Which?', undefined, ['A', 'B'])
+    await client.addComment('i1', 'hello', [], [])
+    assert.deepEqual(
+      fake.calls.filter((c) => c.tool === 'add_comment').map((c) => c.args),
+      [{ itemId: 'i1', body: 'Which?', answers: ['A', 'B'] }, { itemId: 'i1', body: 'hello' }],
+    )
+  })
+
   it('comments, uploads, sets preview and status', async () => {
     assert.deepEqual(await client.addComment('i1', 'hello', ['att1']), { commentId: 'c1' })
     assert.equal(await client.uploadAttachment('i1', new Uint8Array([1, 2, 3])), 'att1')
@@ -136,6 +145,20 @@ describe('nooted client', () => {
       ['clear', null],
     ])
     assert.deepEqual(fake.calls.at(-1)!.args, { itemId: 'i1', state: 'clear' })
+  })
+
+  it('sends a hold with the state held, and syncs usage', async () => {
+    await client.setAgentActivity('i1', 'held', 'Waiting for a usage limit', { reason: 'weekly', until: 5000 })
+    assert.deepEqual(fake.calls.at(-1)!.args, { itemId: 'i1', state: 'held', detail: 'Waiting for a usage limit', reason: 'weekly', until: 5000 })
+
+    fake.usageSync = { settings: { fiveHourMark: 70, aheadOfPace: 5 }, runAnyway: ['i1'] }
+    const usage = { readAt: 1, fiveHour: { percent: 10, resetsAt: 2 }, weekly: null }
+    assert.deepEqual(await client.syncUsage('p1', usage), fake.usageSync)
+    assert.deepEqual(fake.calls.at(-1)!.args, { projectId: 'p1', usage })
+    await client.syncUsage('p1')
+    assert.deepEqual(fake.calls.at(-1)!.args, { projectId: 'p1' })
+    await client.syncUsage('p1', 'unknown')
+    assert.equal(fake.storedUsage, 'unknown')
   })
 
   it('maps a set_agent_activity error to NootedToolError', async () => {

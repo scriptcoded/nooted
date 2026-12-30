@@ -51,6 +51,20 @@ export type ToolServerOptions = {
 type Session = SessionRegistration & { secretHash: Buffer; comments: number; shots: Map<string, CaptureResult> }
 
 const MAX_COMMENT = 4000
+const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
+// The server's limits, repeated so the agent gets the error itself.
+const suggestedAnswers = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1, ANSWERS_RULE)
+      .max(60, ANSWERS_RULE)
+      .regex(/^[^\r\n\u2028\u2029]*$/, ANSWERS_RULE),
+  )
+  .min(2, ANSWERS_RULE)
+  .max(4, ANSWERS_RULE)
+  .refine((a) => new Set(a).size === a.length, ANSWERS_RULE)
 
 const describeShot = (r: CaptureResult) => `${r.finalUrl} - HTTP ${r.status ?? 'unknown'}, title "${r.title}"`
 
@@ -100,18 +114,19 @@ function buildMcp(session: Session, o: ToolServerOptions): McpServer {
     'comment',
     {
       description:
-        'Post a comment to the person on this change request. Reference attached screenshots in the body as [img1], [img2] (in the order of attachmentIds).',
+        'Post a comment to the person on this change request. Reference attached screenshots in the body as [img1], [img2] (in the order of attachmentIds). A question with a few likely answers can offer them in answers.',
       inputSchema: {
         body: z.string().min(1).max(4000),
         attachmentIds: z.array(z.string()).max(4).optional(),
+        answers: suggestedAnswers.optional().describe(`Suggested answers the person can send with a button: ${ANSWERS_RULE}`),
       },
     },
-    async ({ body, attachmentIds }) => {
+    async ({ body, attachmentIds, answers }) => {
       try {
         const footer = screenshotFooter(session.shots, attachmentIds)
         const room = MAX_COMMENT - footer.length
         const full = footer ? `${body.length > room ? `${body.slice(0, Math.max(0, room - 1))}…` : body}${footer}` : body
-        const r = await session.client.addComment(session.itemId, full, attachmentIds)
+        const r = await session.client.addComment(session.itemId, full, attachmentIds, answers)
         session.comments++
         try {
           session.onComment?.(body)

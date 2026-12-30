@@ -1,3 +1,4 @@
+import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
 import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -49,6 +50,17 @@ export type TrackedRequest = {
   attentionReason: string | null
   createdAt: number
   updatedAt: number
+  /** The default branch was merged in and `install` and `setup` have not both succeeded since. */
+  needsInstall?: boolean
+  /** Files of the merge of the default branch that is open in the worktree, waiting to be resolved. */
+  conflictPaths?: string[] | null
+  /** The branch's tip before a release squashed it; set until the change is pushed or the branch is put back. */
+  preMergeTip?: string | null
+  /**
+   * The next agent step waits for a usage limit: not checked again before `checkAt`. `pass`: an admin let it run
+   * anyway. Cleared as the agent turn starts.
+   */
+  hold?: (Hold & { checkAt: number; pass?: boolean }) | null
   /** A dry-run release was recorded; do not repeat it. */
   simulatedRelease?: boolean
   /** True once the Claude session exists (first turn ran): later turns pass --resume instead of --session-id. */
@@ -86,6 +98,10 @@ export type RunnerState = {
    * Additive: absent = nothing known.
    */
   origins?: Record<string, OriginSignIn>
+  /** The newest figures of the plan's usage, from a reading or from an agent turn. Additive. */
+  usage?: Usage
+  /** The limits the server last gave, keyed by projectKey(origin, projectId). Additive. */
+  usageSettings?: Record<string, UsageSettings>
 }
 
 export const STATE_VERSION = 2

@@ -53,7 +53,10 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
   }
 
   const round = thread.rounds.at(-1)?.n ?? null
-  const view = requestStatus({ ...data, round, now, merged: data.history.findLast((h) => h.to === 'done')?.from === 'approved' })
+  // An approval that ended without a release (a conflict, a failed test), with nothing written since.
+  const bounced = data.history.findLast((h) => h.from === 'approved' && h.to === 'in_progress' && h.byKind === 'agent')
+  const releaseFailed = !!bounced && !comments!.some((c) => c.authorKind !== 'agent' && c.createdAt > bounced.at)
+  const view = requestStatus({ ...data, round, now, releaseFailed, merged: data.history.findLast((h) => h.to === 'done')?.from === 'approved' })
   const last = comments!.at(-1)
   const facts = [previewFact(data), data.status === 'new' ? 'Nothing changed yet' : null].filter((f) => f !== null)
   const openable = ['new', 'in_progress', 'approved'].includes(data.status) && isHttps(data.previewUrl) && (data.previewStatus === 'ready' || data.previewStatus === null)
@@ -77,6 +80,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
         view={view}
         round={round}
         agentSaid={last?.authorKind === 'agent' ? last.body.replace(/\s*\[img\d+\]/g, '').trim() : null}
+        answers={last?.authorKind === 'agent' && last.answers ? { commentId: last.id, list: last.answers } : null}
         canOpenPreview={openable}
       />
       <Thread projectId={projectId} itemId={itemId} thread={thread} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />

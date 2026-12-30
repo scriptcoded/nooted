@@ -10,6 +10,7 @@
     "./comment": "./src/comment.ts",
     "./status": "./src/status.ts",
     "./activity": "./src/activity.ts",
+    "./usage": "./src/usage.ts",
     "./activity-format": "./src/activity-format.ts",
     "./ua": "./src/ua.ts",
     "./request-status": "./src/request-status.ts",

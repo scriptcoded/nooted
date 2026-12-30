@@ -1,7 +1,8 @@
+import { DEFAULT_USAGE_SETTINGS, holdFor, type Hold, type Usage } from '@nooted/shared/usage'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import type { AgentDriver, Phase, TurnInput } from './agent.ts'
-import type { SaveWorkOptions, SaveWorkResult } from './git.ts'
+import { matchesProtected, type BringInOptions, type BroughtIn, type SaveWorkOptions, type SaveWorkResult } from './git.ts'
 import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, type AttentionCause } from './activity.ts'
 import { NeedsLoginError } from './auth.ts'
 import type { OriginStatus } from './clients.ts'
@@ -21,6 +22,7 @@ import { projectKey, requestKey, type RequestPhase, type RequestSettings, type S
 import type { SessionHandle, ToolServer } from './tools.ts'
 import { waitForTunnel } from './tunnel-ready.ts'
 import type { TunnelHandle, TunnelManager } from './tunnel.ts'
+import type { UsageReader, UsageWindows } from './usage.ts'
 import { branchFor, type WorktreeManager } from './worktree.ts'
 
 const STEP_TIMEOUT_MS = 10 * 60_000
@@ -29,6 +31,10 @@ const PUSH_RETRY_MS = 30_000
 /** Pause between probes of an address that did not answer in time. */
 const LATE_PROBE_MS = 15_000
 const MAX_COMMENT = 4000
+/** How often the server is told the plan's usage. */
+const USAGE_REPORT_MS = 5 * 60_000
+/** A held step is checked again at least this often. */
+const HOLD_RECHECK_MS = 5 * 60_000
 const DEFAULT_TODO = 'Reply with a comment, or change the status of this request, and the runner will pick it up again.'
 
 // The default per-request spend cap now lives in the resolved settings (projects.ts); re-exported for callers.
@@ -47,7 +53,7 @@ export class NoUsableOriginError extends Error {
 /** The Nooted client calls the orchestrator makes (one client per origin, see OrchestratorDeps.nootedFor). */
 export type OrchestratorNooted = Pick<
   NootedClient,
-  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity'
+  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity' | 'syncUsage'
 >
 
 const settingsOf = (p: ResolvedProject): RequestSettings => ({
@@ -87,6 +93,13 @@ export type OrchestratorDeps = {
     snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }>
     /** Safety net before a dismissed or done request's worktree and branch are deleted. */
     saveWork(opts: SaveWorkOptions): Promise<SaveWorkResult>
+    /** Merges the default branch into a request's branch (see git.ts). */
+    bringIn(opts: BringInOptions): Promise<BroughtIn>
+    mergeInProgress(cwd: string): Promise<boolean>
+    unmergedPaths(cwd: string): Promise<string[]>
+    unresolvedPaths(cwd: string, paths: string[]): Promise<string[]>
+    abortMerge(cwd: string): Promise<void>
+    restoreBranch(opts: { cwd: string; sha: string }): Promise<boolean>
   }
   /** Read from the MAIN checkout (repo path), never a worktree. null = absent; may throw ManifestError. */
   loadManifest(repoPath: string): PreviewManifest | null
@@ -99,6 +112,8 @@ export type OrchestratorDeps = {
   agent: Pick<AgentDriver, 'runTurn'>
   tools: Pick<ToolServer, 'registerSession'>
   release: ReleaseFn
+  /** Reads how much of the Claude plan is used. Without it only the figures of agent turns are known. */
+  usage?: UsageReader
   logger: Pick<Logger, 'info' | 'warn' | 'error' | 'forRequest'>
   /** Release steps run, but nothing is merged or pushed. */
   dryRun?: boolean
@@ -147,6 +162,8 @@ type Action = () => Promise<void>
 type TurnOk = { ok: true; text: string; silent: boolean }
 type TurnOutcome = TurnOk | { ok: false }
 type PreviewOutcome = 'ok' | 'wait' | 'failed'
+/** What bringing the default branch in did before a round: the files to resolve, and what the closing comment says. */
+type Synced = { conflicts: string[]; note: string | null }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 /** One-line, length-limited form of a message for log lines. */
@@ -196,17 +213,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     ...(deps.activityTimer ? { setInterval: deps.activityTimer } : {}),
   })
   /** Report a request's current activity (text composed here, never from agent output). */
-  function act(id: string, s: AgentActivityState, detail: string): void {
+  function act(id: string, s: AgentActivityState, detail: string, hold?: Hold): void {
     const req = state.get(id)
     if (!req || stopping) return
-    activity.set(id, req.origin, req.itemId, s, detail)
+    activity.set(id, req.origin, req.itemId, s, detail, hold)
   }
+  const actHeld = (id: string, { reason, until }: Hold) => act(id, 'held', ACTIVITY_TEXT.held, { reason, until })
   /** What the request is doing when no job is working on it: waiting for a person, a slot, or needing attention. */
   function rest(id: string): void {
     const req = state.get(id)
     if (!req || stopping || req.phase === 'done' || lives.get(id)?.tunnelWaiting) return
     const e = cache.get(id)
     if (e && ended(e.status)) return
+    if (req.hold) return actHeld(id, req.hold)
     switch (req.phase) {
       case 'triage':
         if (!req.worktreePath) act(id, 'queued', ACTIVITY_TEXT.queued)
@@ -307,12 +326,113 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       attentionReason: what,
       lastError: what,
       attentionStatus: e?.status ?? null,
+      hold: null,
       ...(advanceHandled ? { handledCommentAt: userCommentAt(req, e) } : {}),
     })
     logger.warn(`${id} needs attention: ${what}`)
     causes.set(id, cause)
     act(id, 'needs_attention', attentionDetail(cause))
     await comment(id, `${what}\n\n${todo}`)
+  }
+
+  // --- usage limits ------------------------------------------------------------------------------
+
+  let reportedAt: number | null = null
+  let appliedReading: Usage | null = null
+  /** Origins whose limits could not be fetched (warned once until it works again). */
+  const syncWarned = new Set<string>()
+
+  /** Keeps the newest figures, whether read or given by an agent turn. */
+  async function readUsage(): Promise<void> {
+    const reading = await deps.usage?.read()
+    // A reading is shared for a while; a turn's newer figures must not be overwritten by it again.
+    if (!reading || reading === appliedReading) return
+    appliedReading = reading
+    state.state.usage = reading
+    state.save()
+  }
+
+  function noteTurnUsage(windows: UsageWindows): void {
+    const known = state.state.usage
+    state.state.usage = { readAt: now(), fiveHour: windows.fiveHour ?? known?.fiveHour ?? null, weekly: windows.weekly ?? known?.weekly ?? null }
+    state.save()
+  }
+
+  const holdNow = (req: TrackedRequest): Hold | null =>
+    holdFor(state.state.usage, state.state.usageSettings?.[projectKey(req.origin, req.projectId)] ?? DEFAULT_USAGE_SETTINGS, now())
+
+  /** Sends the figures (`report`) and takes the project's limits and passes. A failure leaves the last ones in force. */
+  async function syncUsage(p: { origin: string; projectId: string }, report: boolean): Promise<void> {
+    const key = projectKey(p.origin, p.projectId)
+    let result: Awaited<ReturnType<OrchestratorNooted['syncUsage']>>
+    try {
+      result = await deps.nootedFor(p.origin).syncUsage(p.projectId, report ? (state.state.usage ?? 'unknown') : undefined)
+    } catch (e) {
+      if (e instanceof NeedsLoginError || syncWarned.has(p.origin)) return
+      syncWarned.add(p.origin)
+      logger.warn(`could not get the usage limits from ${p.origin}, using the last ones: ${errMsg(e)}`)
+      return
+    }
+    syncWarned.delete(p.origin)
+    const settings = (state.state.usageSettings ??= {})
+    const before = settings[key] ?? DEFAULT_USAGE_SETTINGS
+    if (before.fiveHourMark !== result.settings.fiveHourMark || before.aheadOfPace !== result.settings.aheadOfPace) {
+      settings[key] = result.settings
+      state.save()
+      // A changed limit applies to what already waits.
+      for (const r of state.list()) if (r.hold && projectKey(r.origin, r.projectId) === key) patch(keyOf(r), { hold: { ...r.hold, checkAt: 0 } })
+    }
+    for (const itemId of result.runAnyway) {
+      const id = requestKey(p.origin, itemId)
+      const hold = state.get(id)?.hold
+      if (!hold || hold.pass) continue
+      logger.info(`${id}: an admin let it run despite the usage limit`)
+      patch(id, { hold: { ...hold, pass: true } })
+    }
+  }
+
+  function setHold(id: string, hold: Hold): void {
+    const before = state.get(id)!.hold
+    patch(id, { hold: { ...hold, checkAt: Math.min(now() + HOLD_RECHECK_MS, hold.until + 1000) } })
+    if (before?.reason !== hold.reason) logger.info(`${id}: waiting for the ${hold.reason === 'weekly' ? 'weekly' : '5-hour'} usage limit until ${new Date(hold.until).toISOString()}`)
+    actHeld(id, hold)
+  }
+
+  const clearHold = (id: string) => void (state.get(id)?.hold && patch(id, { hold: null }))
+
+  /**
+   * Whether an agent step may start now; asked before anything of the step is done. When a limit holds it, the hold is
+   * recorded and the phase and handled comments stay as they are, so the same step is found again later.
+   */
+  async function mayStart(id: string): Promise<boolean> {
+    if (state.get(id)!.hold?.pass) return true
+    await readUsage()
+    await syncUsage(state.get(id)!, true)
+    const req = state.get(id)
+    if (!req || stopping) return false
+    if (req.hold?.pass) return true
+    const hold = holdNow(req)
+    if (hold) setHold(id, hold)
+    else clearHold(id)
+    return !hold
+  }
+
+  /** While something waits, limits and passes are fetched on every tick; the figures are reported every 5 minutes. */
+  async function usageTick(projects: ResolvedProject[]): Promise<void> {
+    const waiting = new Map(state.list().filter((r) => r.hold && usable(r.origin)).map((r) => [projectKey(r.origin, r.projectId), r]))
+    for (const r of waiting.values()) await syncUsage(r, false)
+    // abs: a clock that stepped back must not stop the reports.
+    if (reportedAt !== null && Math.abs(now() - reportedAt) < USAGE_REPORT_MS) return
+    const reachable = projects.filter((p) => usable(p.origin))
+    if (!reachable.length) return
+    reportedAt = now()
+    // Not awaited: reading takes a few seconds, and every step reads for itself.
+    track(
+      (async () => {
+        await readUsage()
+        for (const p of reachable) await syncUsage(p, true)
+      })().catch((e) => logger.warn(`reporting usage failed: ${errMsg(e)}`)),
+    )
   }
 
   // --- tool session ------------------------------------------------------------------------------
@@ -422,6 +542,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     try {
       await proc?.kill()
+    } catch (e) {
+      logger.warn(`${id}: killing dev server failed: ${errMsg(e)}`)
+    }
+  }
+
+  /** Stops the dev server only, for dependencies to be installed again; the tunnel, and so the address, stays. */
+  async function stopServer(id: string): Promise<void> {
+    const l = lives.get(id)
+    const proc = l?.proc
+    if (!l || !proc) return
+    l.proc = undefined
+    try {
+      await proc.kill()
     } catch (e) {
       logger.warn(`${id}: killing dev server failed: ${errMsg(e)}`)
     }
@@ -540,13 +673,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       return null
     }
     try {
-      if (opts.fresh) {
+      // Not while a merge is open: its files may hold conflict markers.
+      const merged = req.needsInstall === true && !req.conflictPaths
+      if (opts.fresh || merged) {
         const f = await step('install', manifest.install)
         if (f) return failPreview(id, f, false)
       }
       ranSetup = true
       const f = await step('setup', manifest.setup)
       if (f) return failPreview(id, f, true)
+      if (merged) patch(id, { needsInstall: false })
     } catch (e) {
       return failPreview(id, `The preview could not run its steps: ${errMsg(e)}`, ranSetup)
     }
@@ -565,7 +701,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     } catch (e) {
       return failPreview(id, `The preview did not start: ${errMsg(e)}`, true)
     }
-    l.tunnel = deps.tunnels.open({
+    // A tunnel that stayed up through a restart of the server keeps its address.
+    l.tunnel ??= deps.tunnels.open({
       port,
       ...(previewHost ? { host: previewHost } : {}),
       logSink: rlog(req, 'tunnel'),
@@ -615,7 +752,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- agent turns -------------------------------------------------------------------------------
 
-  async function runAgent(id: string, phase: Phase): Promise<TurnOutcome> {
+  async function runAgent(id: string, phase: Phase, conflicts: string[] = []): Promise<TurnOutcome> {
     const req = state.get(id)!
     const p = req.settings
     if (!p) {
@@ -625,10 +762,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const handle = ensureSession(id)
     const l = live(id)
     const limit = p.costLimitUsd
+    // The amounts are for the runner's owner: they go to the log, never to the request.
     if (req.costUsd >= limit) {
+      logger.warn(`${id}: the agent has spent $${req.costUsd.toFixed(2)}, which reaches the limit of $${limit.toFixed(2)}`)
       await attend(
         id,
-        `I stopped working on this request: the agent has spent $${req.costUsd.toFixed(2)}, which reaches the limit of $${limit.toFixed(2)}.`,
+        'I stopped working on this request: the agent has used what one request may use.',
         'Raise costLimitUsd in the project settings (.nooted/runner.yml on the default branch; the global maxCostLimitUsd still caps it) and comment here to continue, or take over by hand.',
         undefined,
         true,
@@ -645,7 +784,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       cwd: req.worktreePath!,
       sessionId: req.sessionId,
       resume: req.sessionStarted === true,
-      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn }),
+      prompt: turnPrompt({ phase, newCommentCount: 1, isFirstTurn, conflicts }),
       appendSystemPrompt: systemPrompt({
         phase,
         guidance: deps.loadGuidance(p.repo),
@@ -660,6 +799,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       ...(p.model ? { model: p.model } : {}),
       budgetUsd: limit - req.costUsd,
     }
+    clearHold(id)
     turnBatch.set(id, batchAt)
     if (phase === 'implementing') act(id, 'implementing', ACTIVITY_TEXT.implementing)
     else act(id, 'thinking', phase === 'triage' ? ACTIVITY_TEXT.triage : ACTIVITY_TEXT.discussion)
@@ -682,6 +822,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     } finally {
       turnBatch.delete(id)
     }
+    if (res.usage) noteTurnUsage(res.usage)
     const costUsd = req.costUsd + res.costUsd
     if (res.ok) {
       patch(id, { costUsd, sessionStarted: true, ...(stopping ? {} : { handledCommentAt: batchAt }) })
@@ -697,14 +838,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       res.reason === 'timeout'
         ? `The agent turn timed out: ${res.message}.`
         : res.reason === 'budget'
-          ? `The agent turn hit its cost allowance: ${res.message}.`
+          ? 'The agent turn stopped because it used what one request may use.'
           : `The agent turn failed: ${res.message}.`
+    if (res.reason === 'budget') logger.warn(`${id}: the turn used what was left of $${limit.toFixed(2)}: ${res.message}`)
     await attend(id, what, 'Comment here to retry (the same agent session is resumed), or change the status of the request.', undefined, false, cause)
     return { ok: false }
   }
 
   /** Triage or discussion turn: read-only, replies by comment, silent-turn fallback. */
   async function discussionTurn(id: string): Promise<void> {
+    if (!(await mayStart(id))) return
     await refreshSettings(id)
     const req = state.get(id)!
     const phase: Phase = req.phase === 'triage' ? 'triage' : 'discussion'
@@ -717,47 +860,150 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     patch(id, { phase: 'discussion' })
   }
 
-  /** After an implementing turn: commit, record the reviewed commit, make sure the thread shows the SHA. */
-  async function reviewAfterTurn(id: string, out: TurnOk): Promise<void> {
+  // --- keeping up with the default branch ----------------------------------------------------------
+
+  /** Puts a branch that a release squashed but did not push back to what it was. */
+  async function restoreSquashed(id: string): Promise<void> {
     const req = state.get(id)!
+    if (!req.preMergeTip || !req.worktreePath) return
+    if (await deps.git.restoreBranch({ cwd: req.worktreePath, sha: req.preMergeTip })) patch(id, { preMergeTip: null })
+    else logger.warn(`${id}: the branch was not put back on ${req.preMergeTip.slice(0, 7)}: the worktree has uncommitted changes`)
+  }
+
+  /**
+   * Brings the default branch into the request's branch before a round, or takes up a merge left open. A failure to
+   * update the default branch does not stop the round. null when the round must not run (it then needs attention).
+   */
+  async function bringMainIn(id: string): Promise<Synced | null> {
+    const req = state.get(id)!
+    const p = req.settings
+    const cwd = req.worktreePath
+    if (!p || !cwd) return { conflicts: [], note: null } // startPreview says what is wrong
+    await restoreSquashed(id)
+    if (await deps.git.mergeInProgress(cwd)) {
+      // git forgets which files conflicted once they are added, so what was recorded counts as well.
+      const conflicts = [...new Set([...(req.conflictPaths ?? []), ...(await deps.git.unmergedPaths(cwd))])]
+      patch(id, { conflictPaths: conflicts })
+      return { conflicts, note: null }
+    }
+    if (req.conflictPaths) patch(id, { conflictPaths: null })
+    const prep = await lock.run(p.repo, () => deps.worktrees.prepareRepo({ repo: p.repo, remote: p.remote }))
+    if (!prep.ok) return { conflicts: [], note: `The default branch was not brought in: ${prep.reason}.` }
+    const branch = prep.defaultBranch
+    const short = req.itemId.slice(0, 8)
+    const before = req.needsInstall === true
+    const result = await deps.git.bringIn({
+      cwd,
+      ref: `refs/heads/${branch}`,
+      message: `Merge ${branch} into ${req.branch ?? 'the branch'}`,
+      leftovers: `Nooted request ${short}: work from an earlier turn`,
+      leaveConflict: true,
+      // Recorded first, so that a runner killed during the merge still knows.
+      before: (conflicts) => void patch(id, { needsInstall: true, ...(conflicts.length ? { conflictPaths: conflicts } : {}) }),
+    })
+    if (result.kind === 'none') return { conflicts: [], note: null }
+    if (result.kind === 'merged') {
+      const n = result.commits
+      return { conflicts: [], note: `Brought in ${n} commit${n === 1 ? '' : 's'} from \`${branch}\`.` }
+    }
+    const hits = matchesProtected(result.paths, p.protectedPaths)
+    if (hits.length) {
+      await deps.git.abortMerge(cwd)
+      patch(id, { conflictPaths: null, needsInstall: before })
+      await attend(
+        id,
+        `\`${branch}\` conflicts with this change in protected files (${hits.join(', ')}), which the agent may not resolve. The worktree is as it was before the merge.`,
+        'Merge this change outside the runner, or dismiss the request.',
+      )
+      return null
+    }
+    patch(id, { conflictPaths: result.paths })
+    return { conflicts: result.paths, note: null }
+  }
+
+  // --- implementation ----------------------------------------------------------------------------
+
+  /** After an implementing turn: commit, record the reviewed commit, make sure the thread shows the SHA. */
+  async function reviewAfterTurn(id: string, out: TurnOk, synced: Synced): Promise<void> {
+    const req = state.get(id)!
+    const cwd = req.worktreePath!
     let snap: { sha: string; committed: boolean }
     try {
-      snap = await deps.git.snapshotCommit({ cwd: req.worktreePath!, message: `Nooted request ${req.itemId.slice(0, 8)}: changes from the agent` })
+      if (await deps.git.mergeInProgress(cwd)) {
+        const files = [...new Set([...(req.conflictPaths ?? []), ...(await deps.git.unmergedPaths(cwd))])]
+        const unresolved = await deps.git.unresolvedPaths(cwd, files)
+        if (unresolved.length) {
+          await attend(
+            id,
+            `The conflict with the default branch is not resolved: ${unresolved.join(', ')} still has conflict markers. Nothing was committed, and the merge is still open.`,
+            'Comment here and I will continue with the same merge.',
+          )
+          return
+        }
+      }
+      snap = await deps.git.snapshotCommit({ cwd, message: `Nooted request ${req.itemId.slice(0, 8)}: changes from the agent` })
     } catch (e) {
       await attend(id, `Could not commit the agent's changes: ${errMsg(e)}`)
       return
     }
-    patch(id, { phase: 'review', reviewedSha: snap.sha, simulatedRelease: false })
+    const resolved = state.get(id)!.conflictPaths ?? []
+    patch(id, { phase: 'review', reviewedSha: snap.sha, simulatedRelease: false, conflictPaths: null })
     const short = snap.sha.slice(0, 7)
+    const conflictLine = `The default branch conflicted with this change in ${resolved.join(', ')}. The conflicts were resolved in this round; please check those files.`
+    // After a conflict, install and the preview follow the merge only now.
+    if (resolved.length) {
+      if (state.get(id)!.needsInstall) await stopServer(id)
+      if ((await startPreview(id, { fresh: false })) === 'failed') {
+        // Still to be said: the resolution can be approved.
+        await comment(id, `${conflictLine} The resolution is commit \`${short}\`.`)
+        return
+      }
+    }
     // The agent cannot know a SHA the runner creates after its turn, so its comments never carry it: always close with a call to action.
     const next = 'Check the preview link, then press Approve to release it, or comment to ask for changes.'
-    const closing = snap.committed ? `Ready for your review: commit \`${short}\`. ${next}` : `No new changes were made in this round (commit \`${short}\`). ${next}`
+    const closing = [
+      snap.committed ? `Ready for your review: commit \`${short}\`. ${next}` : `No new changes were made in this round (commit \`${short}\`). ${next}`,
+      ...(synced.note ? [synced.note] : []),
+      ...(resolved.length ? [conflictLine] : []),
+    ].join('\n\n')
     const body = out.silent && out.text.trim() ? `${out.text.trim()}\n\n${closing}` : closing
     await comment(id, body)
   }
 
   async function implementJob(id: string, opts: { fresh: boolean }): Promise<void> {
+    if (!(await mayStart(id))) return
     patch(id, { phase: 'implementing' })
     await refreshSettings(id)
-    const pv = await startPreview(id, opts)
-    if (pv !== 'ok') return
-    const out = await runAgent(id, 'implementing')
+    const synced = await bringMainIn(id)
+    if (!synced) return
+    // With a merge open the running server is left alone, and none is started on files with conflict markers.
+    if (!synced.conflicts.length) {
+      if (state.get(id)!.needsInstall) await stopServer(id)
+      if ((await startPreview(id, opts)) !== 'ok') return
+    }
+    const out = await runAgent(id, 'implementing', synced.conflicts)
     if (!out.ok) return
-    await reviewAfterTurn(id, out)
+    await reviewAfterTurn(id, out, synced)
   }
 
   // --- release -----------------------------------------------------------------------------------
 
   async function releaseJob(id: string, resumePush: boolean): Promise<void> {
-    patch(id, { phase: resumePush ? 'push_pending' : 'releasing' })
+    // A round that was waiting gives way to the approval.
+    patch(id, { phase: resumePush ? 'push_pending' : 'releasing', hold: null })
     const releasingText = !resumePush && deps.dryRun === true ? ACTIVITY_TEXT.releasingDryRun : ACTIVITY_TEXT.releasing
     act(id, 'releasing', releasingText)
     if (!resumePush) await refreshSettings(id)
     let outcome: ReleaseOutcome
+    let stopped = false
     try {
       outcome = await deps.release(state.get(id)!, {
         dryRun: resumePush ? false : deps.dryRun === true,
         ...(resumePush ? { resumePush: true } : {}),
+        stopServer: () => {
+          stopped = true
+          return stopServer(id)
+        },
         onStage: (stage) => (stage === 'testing' ? act(id, 'testing', ACTIVITY_TEXT.testing) : act(id, 'releasing', releasingText)),
       })
     } catch (e) {
@@ -782,7 +1028,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       case 'dry_run':
         patch(id, { phase: 'review', simulatedRelease: true })
         await comment(id, `Dry run (nothing merged or pushed): ${outcome.message}`)
+        // Otherwise nothing starts it again while the request stays approved.
+        if (stopped) await startPreview(id, { fresh: false })
         return
+      case 'conflict': {
+        patch(id, { phase: 'implementing' })
+        const req = state.get(id)!
+        await comment(
+          id,
+          `Not released: the approval no longer holds, because the default branch conflicts with this change in ${outcome.paths.join(', ') || 'some files'}. I will resolve the conflicts; try the result and approve again after that.`,
+        )
+        try {
+          await nc(req).setStatus(req.itemId, 'in_progress')
+        } catch (e) {
+          await attend(id, `Could not set the request back to In progress: ${errMsg(e)}`, DEFAULT_TODO, 'implementing')
+          return
+        }
+        // Until the next poll; a round that needs attention must not take the old status for a later change of it.
+        const entry = cache.get(id)
+        if (entry) cache.set(id, { ...entry, status: 'in_progress', approved: false })
+        await implementJob(id, { fresh: false })
+        return
+      }
       case 'gate_failed':
         patch(id, { phase: 'review' })
         await comment(id, `Not released: ${outcome.message}\n\nThe request is back In progress. Approve again after it is fixed.`)
@@ -892,9 +1159,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     await comment(id, EARLY_APPROVAL_COMMENT)
   }
 
+  /** Whether there is a step for the agent to take, held or not. */
+  function agentStepDue(req: TrackedRequest, e: ChangeEntry): boolean {
+    switch (req.phase) {
+      case 'triage':
+      case 'implementing':
+        return true
+      case 'discussion':
+        return e.status === 'in_progress' || newComment(req, e)
+      case 'review':
+        return !e.approved && newComment(req, e)
+      default:
+        return false
+    }
+  }
+
+  /** False while a held step is not to be checked again yet. */
+  const ready = (req: TrackedRequest) => !req.hold || req.hold.pass === true || now() >= req.hold.checkAt
+
   function decide(id: string): Action | null {
     const req = state.get(id)
     const e = cache.get(id)
+    if (req?.hold && e && (ended(e.status) || !agentStepDue(req, e))) clearHold(id)
     const next = decideCore(id)
     if (!req || stopping || !e) return next
     if (!e.approved) {
@@ -915,6 +1201,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const e = cache.get(id)
 
     if (req.phase === 'done') {
+      // A runner killed between the release and the clean-up: the worktree is still there.
+      if (req.worktreePath) return () => teardown(id, 'released')
       if (e && ended(e.status)) {
         activity.clear(id)
         state.remove(id)
@@ -959,6 +1247,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     switch (req.phase) {
       case 'triage':
       case 'discussion': {
+        if (!ready(req)) return null
         // The ONLY go-ahead: a human set the status to In progress. Comment text never starts anything.
         if (e.status === 'in_progress') return () => implementJob(id, { fresh: true })
         if (req.phase === 'triage') return () => discussionTurn(id)
@@ -966,22 +1255,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return null
       }
       case 'implementing':
-        return () => implementJob(id, { fresh: !live(id).proc })
+        if (ready(req)) return () => implementJob(id, { fresh: !live(id).proc })
+        // A reviewed change stays up to be tried while its next round waits.
+        if (req.reviewedSha === null || req.conflictPaths || live(id).proc) return null
+        return async () => {
+          await startPreview(id, { fresh: false })
+        }
       case 'review': {
         if (e.approved) {
           if (req.simulatedRelease) return null
           return () => releaseJob(id, false)
         }
         if (req.simulatedRelease) patch(id, { simulatedRelease: false })
-        if (newComment(req, e) && settled(id, e)) {
-          return async () => {
-            patch(id, { phase: 'implementing' })
-            await refreshSettings(id)
-            const pv = await startPreview(id, { fresh: false })
-            if (pv !== 'ok') return
-            const out = await runAgent(id, 'implementing')
-            if (out.ok) await reviewAfterTurn(id, out)
-          }
+        if (newComment(req, e) && settled(id, e) && ready(req)) {
+          return () => implementJob(id, { fresh: false })
         }
         if (!live(id).proc) {
           return async () => {
@@ -1077,7 +1364,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   function startQueue(): void {
     const all = state.list().filter((r) => r.phase !== 'done')
-    let active = all.filter((r) => !untrusted(r.origin) && (r.worktreePath !== null || starting.has(keyOf(r)))).length
+    const placed = all.filter((r) => !untrusted(r.origin) && (r.worktreePath !== null || starting.has(keyOf(r))))
+    let active = placed.length
+    const held = placed.filter((r) => r.hold && !r.hold.pass).length
     const queued = all
       .filter((r) => r.phase === 'triage' && r.worktreePath === null && !running.has(keyOf(r)))
       .sort((a, b) => a.createdAt - b.createdAt || (keyOf(a) < keyOf(b) ? -1 : 1))
@@ -1091,7 +1380,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         continue
       }
       if (!usable(r.origin)) continue
-      if (active >= config.maxActive) break
+      // A request let run anyway does not wait behind those that are held.
+      const pass = r.hold?.pass === true
+      if (active - (pass ? held : 0) >= config.maxActive) {
+        // Without a place it is queued, or, while a limit holds, waiting for that.
+        if (!pass) {
+          const hold = holdNow(r)
+          if (hold) setHold(id, hold)
+          else clearHold(id)
+        }
+        continue
+      }
       if ((nextPrepareAt.get(id) ?? 0) > now()) continue
       active++
       starting.add(id)
@@ -1234,6 +1533,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     await fillCache()
     const merged = await settleInterruptedMerges()
     for (const r of state.list()) {
+      if (r.phase === 'done' && r.slot !== null) deps.slots.reserve(r.slot) // held until it is torn down
       if (r.phase === 'done' || !r.worktreePath) continue
       const id = keyOf(r)
       if (untrusted(r.origin)) {
@@ -1247,7 +1547,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           continue
         }
         if (r.slot !== null) deps.slots.release(r.slot)
-        patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false })
+        patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false, needsInstall: false, conflictPaths: null, preMergeTip: null })
         spawnJob(id, () =>
           attend(
             id,
@@ -1262,9 +1562,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       if (r.slot !== null) deps.slots.reserve(r.slot)
       ensureSession(id)
+      const e = cache.get(id)
+      // A release killed after its squash: put the branch back, unless that release is about to be finished.
+      if (r.preMergeTip && r.phase !== 'push_pending' && !(r.phase === 'releasing' && e?.approved)) {
+        try {
+          await restoreSquashed(id)
+        } catch (err) {
+          logger.warn(`${id}: could not put the branch back: ${errMsg(err)}`)
+        }
+      }
       // Processes died with the previous runner; they are never adopted. Only a request in review that is
       // not approved gets its preview back (implementing restarts it in its own job; approved goes to release).
-      const e = cache.get(id)
       if (r.phase === 'review' && e && !e.approved && !ended(e.status)) {
         spawnJob(id, async () => {
           await startPreview(id, { fresh: false })
@@ -1354,6 +1662,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
     }
     if (state.list().some((r) => r.phase !== 'done' && !cache.has(keyOf(r)) && !unfound.has(keyOf(r)) && usable(r.origin))) await fillCache()
+    await usageTick(resolved.projects)
     for (const r of state.list()) {
       const id = keyOf(r)
       if (running.has(id) || !usable(r.origin)) continue

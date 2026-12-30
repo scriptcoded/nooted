@@ -148,6 +148,8 @@ The agent runner is a process on your own workstation that does the work on chan
 It lives in `apps/runner` (`@nooted/runner`, command `nooted-runner`). It is a Nooted client like any other MCP agent, and nothing runs until you start `nooted-runner run`.
 
 > **This is not a sandbox.** The agent runs as your user, on your machine, with your files. The layers in [Safety model](#safety-model) reduce what a confused or manipulated agent can do. They do not make it harmless. Run it only on repositories you trust.
+>
+> To keep it away from the rest of your account, run it from its image: [docs/runner-container.md](docs/runner-container.md).
 
 ### How a request moves
 

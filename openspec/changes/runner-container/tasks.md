@@ -18,9 +18,10 @@
 ## 3. Guide
 
 - [ ] 3.1 `docs/runner-container.md`: build or pull, the `docker run` command, sign-ins, git token, config, tunnel file, moving from a host runner, extending the image, the Security and Kubernetes sections from design.md; link from the README; verify that every command in it has been run as written
+  - Open: written and linked. The commands marked in the guide (sign-ins, `ls-remote`, `adopt`, `pull`, `doctor` on a request) have not been run
 
 ## 4. Together
 
-- [ ] 4.1 `pnpm typecheck` and `pnpm -r test` pass
+- [x] 4.1 `pnpm typecheck` and `pnpm -r test` pass
 - [ ] 4.2 With the owner, who stops the host runner and signs in: follow the guide on an empty volume and take one real request to release; record whether `claude auth login` and the Nooted server were reachable from the container
 - [ ] 4.3 On that container, check `docker stop` during an implementing turn and `docker kill` during release tests recover as specified; then check `claude -p "/usage"` with a `setup-token` and tell the result to `usage-limits`

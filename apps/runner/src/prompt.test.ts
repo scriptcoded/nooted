@@ -28,6 +28,10 @@ describe('systemPrompt', () => {
     const s = systemPrompt({ ...base, phase: 'implementing' })
     assert.ok(s.includes('Phase: implementing') && s.includes('run the relevant tests') && s.includes('summarizing what changed'))
   })
+  it('mentions delegating only while implementing', () => {
+    for (const phase of ['triage', 'discussion', 'init'] as const) assert.doesNotMatch(systemPrompt({ ...base, phase }), /subagent/i, phase)
+    assert.match(systemPrompt({ ...base, phase: 'implementing' }), /hand bounded parts of the work to subagents/)
+  })
 })
 
 describe('turnPrompt', () => {

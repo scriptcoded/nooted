@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { agentEnv, buildArgs, createAgentDriver, toolPolicy, type Phase, type TurnInput } from './agent.ts'
+import { agentEnv, buildArgs, createAgentDriver, modelEnv, toolPolicy, type Phase, type TurnInput } from './agent.ts'
 import { createSpawner } from './spawn.ts'
 
 const spawner = createSpawner({ killGraceMs: 300 })
@@ -114,6 +114,52 @@ describe('agentEnv', () => {
     const e = agentEnv(base, { NOOTED_PORT: '4901' })
     assert.equal(base.GH_TOKEN, 'x')
     assert.equal(e.NOOTED_PORT, '4901')
+  })
+})
+
+describe('delegation and models', () => {
+  const PHASES: Phase[] = ['triage', 'discussion', 'implementing', 'init']
+  const inherited = {
+    CLAUDE_CODE_SUBAGENT_MODEL: 'haiku',
+    CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '0',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-4-5',
+    ANTHROPIC_SMALL_FAST_MODEL: 'claude-haiku-4-5',
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+    CLAUDE_CODE_FORK_SUBAGENT: '1',
+  }
+  const expected = {
+    CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet',
+    CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-sonnet-5-6',
+    ANTHROPIC_SMALL_FAST_MODEL: 'claude-sonnet-5-6',
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+    CLAUDE_CODE_FORK_SUBAGENT: '0',
+  }
+
+  it('has the Agent tool only while implementing', () => {
+    for (const phase of PHASES) {
+      const t = toolPolicy(phase)
+      assert.deepEqual([t.tools.includes('Agent'), t.allowed.includes('Agent')], [phase === 'implementing', phase === 'implementing'], phase)
+    }
+  })
+
+  it('replaces inherited and manifest values, in the environment and in --settings, in every phase', async () => {
+    for (const phase of PHASES) {
+      const s = stub(OK)
+      const d = createAgentDriver({ spawner, binary: s.binary, baseEnv: { PATH: process.env.PATH, ...inherited } })
+      await d.runTurn(input({ phase, env: { CLAUDE_CODE_SUBAGENT_MODEL: 'opus' } }))
+      const { argv, env } = rec(s.record)
+      for (const [k, v] of Object.entries(expected)) assert.equal(env[k], v, `${phase}: ${k}`)
+      assert.deepEqual(JSON.parse(val(argv, '--settings')), { env: expected }, phase)
+    }
+  })
+
+  it('takes the Sonnet model the environment names for the background calls', () => {
+    assert.equal(modelEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'eu.sonnet' }).ANTHROPIC_DEFAULT_HAIKU_MODEL, 'eu.sonnet')
+  })
+
+  it('never passes a Haiku model', () => {
+    for (const model of ['haiku', 'claude-haiku-4-5', 'Haiku']) assert.ok(!buildArgs(input({ model })).includes('--model'), model)
   })
 })
 

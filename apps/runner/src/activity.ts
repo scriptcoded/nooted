@@ -19,6 +19,7 @@ export const ACTIVITY_TEXT = {
   waitingReply: 'Waiting for your reply',
   waitingReview: 'Waiting for your review and approval',
   held: 'Waiting for a usage limit',
+  paused: 'Agent work is paused',
 } as const
 
 /** Why a request needs attention. The reported detail is a fixed phrase per cause, never the reason text. */

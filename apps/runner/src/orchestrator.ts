@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_MODELS, type AgentSettings } from '@nooted/shared/agent-settings'
 import { DEFAULT_USAGE_SETTINGS, holdFor, type Hold, type Usage } from '@nooted/shared/usage'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -36,6 +37,8 @@ const MAX_COMMENT = 4000
 const USAGE_REPORT_MS = 5 * 60_000
 /** A held step is checked again at least this often. */
 const HOLD_RECHECK_MS = 5 * 60_000
+/** The hold of an admin's pause: no end time, and nothing runs past it. */
+const PAUSED: Hold = { reason: 'paused', until: null }
 const DEFAULT_TODO = 'Reply with a comment, or change the status of this request, and the runner will pick it up again.'
 
 // The default per-request spend cap now lives in the resolved settings (projects.ts); re-exported for callers.
@@ -187,6 +190,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   /** Latest list_changes entry per item (the cheap source for status, approved and comment info). */
   const cache = new Map<string, ChangeEntry>()
+  /**
+   * What Nooted last said about each project's agent, by project key; null from a server that says nothing. In
+   * memory only: no agent step starts before the project has been heard from.
+   */
+  const agents = new Map<string, AgentSettings | null>()
+  /** `model` settings of files that are not used, logged once each. */
+  const modelNoted = new Set<string>()
   const lives = new Map<string, Live>()
   const running = new Map<string, Promise<void>>()
   const background = new Set<Promise<unknown>>()
@@ -221,7 +231,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (!req || stopping) return
     activity.set(id, req.origin, req.itemId, s, detail, hold)
   }
-  const actHeld = (id: string, { reason, until }: Hold) => act(id, 'held', ACTIVITY_TEXT.held, { reason, until })
+  const actHeld = (id: string, hold: Hold) =>
+    hold.reason === 'paused' ? act(id, 'held', ACTIVITY_TEXT.paused, PAUSED) : act(id, 'held', ACTIVITY_TEXT.held, { reason: hold.reason, until: hold.until })
   /** What the request is doing when no job is working on it: waiting for a person, a slot, or needing attention. */
   function rest(id: string): void {
     const req = state.get(id)
@@ -338,6 +349,30 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     await comment(id, `${what}\n\n${todo}`)
   }
 
+  // --- what an admin set in Nooted ----------------------------------------------------------------
+
+  const agentKey = (r: Pick<TrackedRequest, 'origin' | 'projectId'>) => projectKey(r.origin, r.projectId)
+  const noteAgent = (p: { origin: string; projectId: string }, agent: AgentSettings | undefined) => void agents.set(agentKey(p), agent ?? null)
+  const paused = (r: TrackedRequest) => agents.get(agentKey(r))?.paused === true
+
+  /**
+   * The model of a turn: what Nooted says for its phase, over anything a file says. A server that says nothing
+   * leaves it to the files, except that no session runs on Haiku.
+   */
+  function modelFor(req: TrackedRequest, settings: RequestSettings, phase: Phase): string {
+    const agent = agents.get(agentKey(req))
+    const file = settings.model
+    const usable = !agent && file && !/haiku/i.test(file) ? file : null
+    if (file && !usable && !modelNoted.has(`${settings.repo}\0${file}`)) {
+      modelNoted.add(`${settings.repo}\0${file}`)
+      const why = agent ? 'the models are chosen in Nooted' : 'no session runs on Haiku'
+      logger.info(`the model "${file}" in the settings of ${settings.repo} is not used: ${why}`)
+    }
+    if (usable) return usable
+    const models = agent ?? DEFAULT_AGENT_MODELS
+    return phase === 'implementing' ? models.workModel : models.triageModel
+  }
+
   // --- usage limits ------------------------------------------------------------------------------
 
   let reportedAt: number | null = null
@@ -362,7 +397,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   }
 
   const holdNow = (req: TrackedRequest): Hold | null =>
-    holdFor(state.state.usage, state.state.usageSettings?.[projectKey(req.origin, req.projectId)] ?? DEFAULT_USAGE_SETTINGS, now())
+    paused(req) ? PAUSED : holdFor(state.state.usage, state.state.usageSettings?.[projectKey(req.origin, req.projectId)] ?? DEFAULT_USAGE_SETTINGS, now())
 
   /** Sends the figures (`report`) and takes the project's limits and passes. A failure leaves the last ones in force. */
   async function syncUsage(p: { origin: string; projectId: string }, report: boolean): Promise<void> {
@@ -388,7 +423,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     for (const itemId of result.runAnyway) {
       const id = requestKey(p.origin, itemId)
       const hold = state.get(id)?.hold
-      if (!hold || hold.pass) continue
+      if (!hold || hold.pass || hold.reason === 'paused') continue
       logger.info(`${id}: an admin let it run despite the usage limit`)
       patch(id, { hold: { ...hold, pass: true } })
     }
@@ -396,23 +431,40 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   function setHold(id: string, hold: Hold): void {
     const before = state.get(id)!.hold
-    patch(id, { hold: { ...hold, checkAt: Math.min(now() + HOLD_RECHECK_MS, hold.until + 1000) } })
-    if (before?.reason !== hold.reason) logger.info(`${id}: waiting for the ${hold.reason === 'weekly' ? 'weekly' : '5-hour'} usage limit until ${new Date(hold.until).toISOString()}`)
+    if (hold.reason === 'paused') {
+      // Checked again on every tick, and a pass given earlier is gone.
+      patch(id, { hold: { ...hold, checkAt: 0 } })
+      if (before?.reason !== hold.reason) logger.info(`${id}: waiting, agent work is paused`)
+    } else {
+      patch(id, { hold: { ...hold, checkAt: Math.min(now() + HOLD_RECHECK_MS, hold.until + 1000) } })
+      if (before?.reason !== hold.reason) logger.info(`${id}: waiting for the ${hold.reason === 'weekly' ? 'weekly' : '5-hour'} usage limit until ${new Date(hold.until).toISOString()}`)
+    }
     actHeld(id, hold)
+  }
+
+  /** Records the pause as what holds the step, when work is paused. */
+  function heldByPause(id: string): boolean {
+    const req = state.get(id)
+    if (!req || !paused(req)) return false
+    setHold(id, PAUSED)
+    return true
   }
 
   const clearHold = (id: string) => void (state.get(id)?.hold && patch(id, { hold: null }))
 
   /**
-   * Whether an agent step may start now; asked before anything of the step is done. When a limit holds it, the hold is
+   * Whether an agent step may start now; asked before anything of the step is done. When a pause or a limit holds it, the hold is
    * recorded and the phase and handled comments stay as they are, so the same step is found again later.
    */
   async function mayStart(id: string): Promise<boolean> {
+    // Not before Nooted has said whether work is paused.
+    if (!agents.has(agentKey(state.get(id)!)) || heldByPause(id)) return false
     if (state.get(id)!.hold?.pass) return true
     await readUsage()
     await syncUsage(state.get(id)!, true)
     const req = state.get(id)
-    if (!req || stopping) return false
+    // A poll may have brought a pause while the usage was read.
+    if (!req || stopping || heldByPause(id)) return false
     if (req.hold?.pass) return true
     const hold = holdNow(req)
     if (hold) setHold(id, hold)
@@ -422,7 +474,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   /** While something waits, limits and passes are fetched on every tick; the figures are reported every 5 minutes. */
   async function usageTick(projects: ResolvedProject[]): Promise<void> {
-    const waiting = new Map(state.list().filter((r) => r.hold && usable(r.origin)).map((r) => [projectKey(r.origin, r.projectId), r]))
+    const waiting = new Map(state.list().filter((r) => r.hold && r.hold.reason !== 'paused' && usable(r.origin)).map((r) => [projectKey(r.origin, r.projectId), r]))
     for (const r of waiting.values()) await syncUsage(r, false)
     // abs: a clock that stepped back must not stop the reports.
     if (reportedAt !== null && Math.abs(now() - reportedAt) < USAGE_REPORT_MS) return
@@ -799,7 +851,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       timeoutMs: phase === 'implementing' ? config.turnTimeoutMs : config.triageTimeoutMs,
       logTo: rlog(req, 'agent'),
       env: l.env ?? { NOOTED_ITEM: req.itemId },
-      ...(p.model ? { model: p.model } : {}),
+      model: modelFor(req, p, phase),
       budgetUsd: limit - req.costUsd,
     }
     clearHold(id)
@@ -813,6 +865,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       try {
         const cached = cache.get(id)
         const page = await nc(req).listChangesAll(req.projectId, { since: Math.max(0, (cached?.updatedAt ?? 0) - 1) })
+        noteAgent(req, page.agent)
         const fresh = page.entries.find((x) => x.id === req.itemId)
         if (fresh) {
           noteDuringTurn(id, fresh)
@@ -852,6 +905,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   async function discussionTurn(id: string): Promise<void> {
     if (!(await mayStart(id))) return
     await refreshSettings(id)
+    if (heldByPause(id)) return
     const req = state.get(id)!
     const phase: Phase = req.phase === 'triage' ? 'triage' : 'discussion'
     const out = await runAgent(id, phase)
@@ -975,6 +1029,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   async function implementJob(id: string, opts: { fresh: boolean }): Promise<void> {
     if (!(await mayStart(id))) return
+    const before = state.get(id)!.phase
     patch(id, { phase: 'implementing' })
     await refreshSettings(id)
     const synced = await bringMainIn(id)
@@ -983,6 +1038,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (!synced.conflicts.length) {
       if (state.get(id)!.needsInstall) await stopServer(id)
       if ((await startPreview(id, opts)) !== 'ok') return
+    }
+    // Paused while the preview was started: the request goes back, so that an approval still releases it. With a
+    // merge open it stays, for the conflicts to be resolved first.
+    if (paused(state.get(id)!)) {
+      if (!synced.conflicts.length) patch(id, { phase: before })
+      heldByPause(id)
+      return
     }
     const out = await runAgent(id, 'implementing', synced.conflicts)
     if (!out.ok) return
@@ -1199,7 +1261,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   }
 
   /** False while a held step is not to be checked again yet. */
-  const ready = (req: TrackedRequest) => !req.hold || req.hold.pass === true || now() >= req.hold.checkAt
+  const ready = (req: TrackedRequest) =>
+    paused(req) ? req.hold?.reason !== 'paused' : !req.hold || req.hold.pass === true || now() >= req.hold.checkAt
 
   function decide(id: string): Action | null {
     const req = state.get(id)
@@ -1461,6 +1524,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     // since is exclusive on the server: step back one ms and reprocess equal-time entries (idempotent).
     const since = Math.max(0, (ps.watermark ? ps.watermark.updatedAt : ps.startedAt) - 1)
     const page = await deps.nootedFor(p.origin).listChangesAll(p.projectId, { since })
+    noteAgent(p, page.agent)
     let wm = ps.watermark
     for (const e of page.entries) {
       const id = requestKey(p.origin, e.id)
@@ -1489,6 +1553,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     for (const g of groups.values()) {
       try {
         const page = await deps.nootedFor(g.origin).listChangesAll(g.projectId, { since: 0, shouldStop: (es) => [...g.keys.keys()].every((i) => es.some((e) => e.id === i)) })
+        noteAgent(g, page.agent)
         for (const e of page.entries) {
           const id = g.keys.get(e.id)
           if (id) cache.set(id, e)

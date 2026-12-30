@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_MODELS, isAgentModel, type AgentSettings } from '@nooted/shared/agent-settings'
 import type { ReleaseModel } from '@nooted/shared/request-status'
 import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
@@ -71,6 +72,8 @@ export type ChangesPage = {
   entries: ChangeEntry[]
   /** Pass as `after` to continue; null when there is nothing more. */
   nextCursor: string | null
+  /** Whether agent work is paused and which models to use; left out by a server that doesn't say. */
+  agent?: AgentSettings
 }
 
 /** MCP content block as returned by the server (text and image), passed through untouched. */
@@ -162,6 +165,17 @@ function parseEntry(raw: unknown): ChangeEntry {
   }
 }
 
+function parseAgent(raw: unknown): AgentSettings | undefined {
+  if (raw === undefined) return undefined
+  if (!isRecord(raw) || typeof raw.paused !== 'boolean') throw new Error('Unexpected list_changes agent shape')
+  // Only ever a model the runner knows: one it doesn't is taken as the default.
+  return {
+    paused: raw.paused,
+    triageModel: isAgentModel(raw.triageModel) ? raw.triageModel : DEFAULT_AGENT_MODELS.triageModel,
+    workModel: isAgentModel(raw.workModel) ? raw.workModel : DEFAULT_AGENT_MODELS.workModel,
+  }
+}
+
 function parseDeployment(raw: unknown): DeploymentEntry {
   if (!isRecord(raw) || typeof raw.itemId !== 'string' || typeof raw.mergeCommit !== 'string') throw new Error('Unexpected list_deployments entry shape')
   const release = raw.release === 'github_release' || raw.release === 'push_to_main' ? raw.release : null
@@ -245,7 +259,8 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
     })
     const s = structured('list_changes', r)
     if (!Array.isArray(s.entries)) throw new Error('Unexpected list_changes output')
-    return { entries: s.entries.map(parseEntry), nextCursor: typeof s.nextCursor === 'string' ? s.nextCursor : null }
+    const agent = parseAgent(s.agent)
+    return { entries: s.entries.map(parseEntry), nextCursor: typeof s.nextCursor === 'string' ? s.nextCursor : null, ...(agent ? { agent } : {}) }
   }
 
   async function listChangesAll(
@@ -257,9 +272,11 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
     for (;;) {
       const page = await listChanges(projectId, { since: o.since, ...(after ? { after } : {}), ...(o.limit ? { limit: o.limit } : {}) })
       entries.push(...page.entries)
-      if (page.nextCursor === null) return { entries, nextCursor: null }
+      // The last page's is the newest.
+      const agent = page.agent ? { agent: page.agent } : {}
+      if (page.nextCursor === null) return { entries, nextCursor: null, ...agent }
       after = page.nextCursor
-      if (o.shouldStop?.(entries)) return { entries, nextCursor: after }
+      if (o.shouldStop?.(entries)) return { entries, nextCursor: after, ...agent }
     }
   }
 
@@ -304,7 +321,7 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
         itemId,
         state,
         ...(detail !== undefined && state !== 'clear' ? { detail } : {}),
-        ...(hold && state === 'held' ? { reason: hold.reason, until: hold.until } : {}),
+        ...(hold && state === 'held' ? { reason: hold.reason, ...(hold.until === null ? {} : { until: hold.until }) } : {}),
       })
     },
     async syncUsage(projectId, usage) {

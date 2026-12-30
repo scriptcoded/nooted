@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, before, describe, it } from 'node:test'
+import type { AgentSettings } from '@nooted/shared/agent-settings'
 import type { TurnInput, TurnResult } from './agent.ts'
 import { NeedsLoginError } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
@@ -77,8 +78,11 @@ function harness(o: Opts = {}) {
     }
     /** `fail`: what record_merge and set_feedback_status answer with while set. */
     const merges = { recorded: [] as { id: string; commit: string }[], fail: null as Error | null, statusFail: null as Error | null }
+    /** What the poll says about the project's agent (nothing: an older server); `fail` makes the poll fail. */
+    const says = { agent: undefined as AgentSettings | undefined, fail: false }
     const o = {
       origin,
+      says,
       merges,
       recordMerge: async (id: string, commit: string) => {
         if (merges.fail) throw merges.fail
@@ -110,10 +114,14 @@ function harness(o: Opts = {}) {
       listChanges: async () => {
         throw new Error('unused')
       },
-      listChangesAll: async (_pid: string, opts: { since: number }) => ({
-        entries: entries.filter((e) => e.updatedAt > opts.since).sort((a, b) => a.updatedAt - b.updatedAt || (a.id < b.id ? -1 : 1)),
-        nextCursor: null,
-      }),
+      listChangesAll: async (_pid: string, opts: { since: number }) => {
+        if (says.fail) throw new Error('unreachable')
+        return {
+          entries: entries.filter((e) => e.updatedAt > opts.since).sort((a, b) => a.updatedAt - b.updatedAt || (a.id < b.id ? -1 : 1)),
+          nextCursor: null,
+          ...(says.agent ? { agent: says.agent } : {}),
+        }
+      },
       getStatus: async (id: string) => {
         const e = entries.find((x) => x.id === id)
         if (!e) throw new Error('not found')
@@ -2861,7 +2869,7 @@ describe('usage limits', () => {
     assert.equal(first.reason, 'weekly')
     week(75)
     await later(h, 5 * MIN)
-    assert.ok(held(h)!.until > first.until)
+    assert.ok(held(h)!.until! > first.until!)
     h.nooted.sync.result.settings = { fiveHourMark: 60, aheadOfPace: 40 }
     await h.settle()
     assert.equal(h.turns.length, 1)
@@ -2992,6 +3000,217 @@ describe('usage limits', () => {
     assert.deepEqual([h.turns.length, state(h)], [1, 'held'])
     await later(h, 31 * MIN)
     assert.equal(h.turns.length, 2)
+  })
+})
+
+describe('pause', () => {
+  type H = ReturnType<typeof harness>
+  const says = (h: H, paused: boolean, on = h.nooted) => void (on.says.agent = { paused, triageModel: 'sonnet', workModel: 'opus' })
+  const held = (h: H, id = 'r1', on = h.nooted) => h.reports(id, on).at(-1)
+  const PAUSED = { reason: 'paused', until: null }
+
+  it('lets a running step finish, and starts no further one', async () => {
+    const h = harness()
+    says(h, false)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    let open!: () => void
+    h.agentCtl.gate = new Promise<void>((r) => (open = r))
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.orch.tick()
+    while (h.turns.length < 2) await flush()
+    says(h, true)
+    h.humanComment('r1')
+    await h.orch.tick()
+    open()
+    await h.orch.idle()
+    assert.deepEqual([h.phase('r1'), h.git.snapshots.length], ['review', 1])
+    assert.ok(h.bodies().some((b) => b.includes('Ready for your review')))
+    await h.settle()
+    await h.settle()
+    assert.equal(h.turns.length, 2)
+    assert.deepEqual([held(h)!.state, held(h)!.hold, held(h)!.detail], ['held', PAUSED, 'Agent work is paused'])
+  })
+
+  it('keeps the comments and handles them once after resume', async () => {
+    const h = harness()
+    says(h, false)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    const handled = h.req('r1')!.handledCommentAt
+    says(h, true)
+    h.humanComment('r1')
+    await h.settle()
+    h.humanComment('r1')
+    h.advance(60 * 60_000)
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.phase('r1'), h.req('r1')!.handledCommentAt], [1, 'discussion', handled])
+    assert.deepEqual(held(h)!.hold, PAUSED)
+    assert.equal(h.logs.filter((l) => l.includes('agent work is paused')).length, 1)
+    says(h, false)
+    await h.settle()
+    await h.settle()
+    assert.equal(h.turns.length, 2)
+    assert.equal(h.req('r1')!.hold, null)
+    assert.equal(h.req('r1')!.handledCommentAt, h.nooted.entries[0]!.latestCommentAt)
+  })
+
+  it('holds a new request before its first reply and before Start work, without a preview', async () => {
+    const h = harness()
+    says(h, true)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.phase('r1'), held(h)!.hold], [0, 'triage', PAUSED])
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.preview.servers.length], [0, 0])
+    says(h, false)
+    await h.settle()
+    assert.deepEqual(h.turns.map((t) => t.phase), ['implementing'])
+  })
+
+  it('releases an approved change as usual', async () => {
+    const h = harness()
+    says(h, false)
+    await toReview(h)
+    says(h, true)
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual([h.phase('r1'), h.turns.length, held(h)!.hold, h.preview.servers[0]!.killed], ['review', 2, PAUSED, false])
+    h.patchEntry('r1', { approved: true, status: 'approved' })
+    await h.settle()
+    assert.deepEqual([h.releaseCalls.length, h.turns.length], [1, 2])
+  })
+
+  it('starts no turn when the pause comes while the round is prepared, and the request goes back', async () => {
+    const h = harness()
+    says(h, false)
+    await toReview(h)
+    let open!: () => void
+    const prepared = new Promise<boolean>((r) => (open = () => r(false)))
+    let waiting = false
+    h.git.mergeInProgress = () => ((waiting = true), prepared)
+    h.humanComment('r1')
+    await h.orch.tick()
+    while (!waiting) await flush()
+    assert.equal(h.phase('r1'), 'implementing')
+    says(h, true)
+    await h.orch.tick()
+    open()
+    await h.orch.idle()
+    assert.deepEqual([h.phase('r1'), h.turns.length, held(h)!.hold], ['review', 2, PAUSED])
+  })
+
+  it('is not passed by Run anyway, given before or during the pause, and a limit still holds after it', async () => {
+    const h = harness()
+    says(h, false)
+    const reset = h.now() + 60 * 60_000
+    h.usageCtl.reading = { readAt: h.now(), fiveHour: { percent: 80, resetsAt: reset }, weekly: null }
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.req('r1')!.hold!.reason, 'five_hour')
+    // The pause takes over at once, not at the limit's next check.
+    says(h, true)
+    await h.settle()
+    assert.deepEqual(held(h)!.hold, PAUSED)
+    h.nooted.sync.result.runAnyway = ['r1']
+    await h.settle()
+    await h.settle()
+    assert.equal(h.turns.length, 0)
+    h.nooted.sync.result.runAnyway = []
+    says(h, false)
+    await h.settle()
+    assert.equal(h.turns.length, 0)
+    assert.deepEqual(held(h)!.hold, { reason: 'five_hour', until: reset })
+  })
+
+  it('shows as paused what only waits for a place', async () => {
+    const h = harness({ config: { maxActive: 1 } })
+    says(h, true)
+    await h.boot()
+    h.add('r1')
+    h.add('r2')
+    await h.settle()
+    assert.deepEqual([h.req('r2')!.worktreePath, held(h, 'r2')!.hold], [null, PAUSED])
+  })
+
+  it('holds only the requests of the Nooted that is paused', async () => {
+    const h = harness({ second: true, config: { maxActive: 5 } })
+    says(h, true)
+    says(h, false, h.nootedB)
+    await h.boot()
+    h.add('r1')
+    h.add('r2', {}, h.nootedB)
+    await h.settle()
+    assert.deepEqual(h.turns.map((t) => t.env?.NOOTED_ITEM), ['r2'])
+    assert.deepEqual(held(h)!.hold, PAUSED)
+  })
+
+  it('starts nothing after a restart before Nooted has answered', async () => {
+    const h = harness()
+    says(h, false)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    says(h, true)
+    h.humanComment('r1')
+    await h.settle()
+    await h.restart()
+    h.nooted.says.fail = true
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    h.nooted.says.fail = false
+    await h.settle()
+    assert.deepEqual([h.turns.length, held(h)!.hold], [1, PAUSED])
+    // A poll that fails keeps what was last said.
+    h.nooted.says.fail = true
+    says(h, false)
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+  })
+})
+
+describe('models', () => {
+  const says = (h: ReturnType<typeof harness>, triageModel: 'sonnet' | 'opus', workModel: 'sonnet' | 'opus') => void (h.nooted.says.agent = { paused: false, triageModel, workModel })
+  const notes = (h: ReturnType<typeof harness>) => h.logs.filter((l) => l.includes('is not used'))
+
+  it('takes the model of the turn’s phase from Nooted, and a change from the next turn on', async () => {
+    const h = harness()
+    says(h, 'sonnet', 'opus')
+    await toReview(h)
+    assert.deepEqual(h.turns.map((t) => [t.phase, t.model, t.resume]), [['triage', 'sonnet', false], ['implementing', 'opus', true]])
+    says(h, 'sonnet', 'sonnet')
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.at(-1)!.model, 'sonnet')
+  })
+
+  it('does not use a file’s model when Nooted says which, and says so once', async () => {
+    const h = harness({ project: { model: 'sonnet' } })
+    says(h, 'sonnet', 'opus')
+    await toReview(h)
+    assert.equal(h.turns.at(-1)!.model, 'opus')
+    assert.equal(notes(h).length, 1)
+  })
+
+  it('with an older server takes the file’s model, else Sonnet and then Opus', async () => {
+    const file = harness({ project: { model: 'model-a' } })
+    await toReview(file)
+    assert.deepEqual(file.turns.map((t) => t.model), ['model-a', 'model-a'])
+    const none = harness()
+    await toReview(none)
+    assert.deepEqual(none.turns.map((t) => t.model), ['sonnet', 'opus'])
+  })
+
+  it('with an older server drops a Haiku model from a file, and says so once', async () => {
+    const h = harness({ project: { model: 'claude-haiku-4-5' } })
+    await toReview(h)
+    assert.deepEqual(h.turns.map((t) => t.model), ['sonnet', 'opus'])
+    assert.equal(notes(h).length, 1)
   })
 })
 

@@ -27,7 +27,7 @@ function phaseText(phase: Phase): string {
     case 'discussion':
       return `Phase: discussion. You are still read-only and implementation has not been approved. Continue the conversation: read the new comments with \`read_request\` and reply with a comment (an answer, a question or an updated plan). Then end your turn.`
     case 'implementing':
-      return `Phase: implementing. The person approved starting work. Make the change in the worktree, run the relevant tests, take screenshots of the running preview, and finish with a comment summarizing what changed (attach the screenshots). Do not commit; the runner commits your changes.`
+      return `Phase: implementing. The person approved starting work. Make the change in the worktree, run the relevant tests, take screenshots of the running preview, and finish with a comment summarizing what changed (attach the screenshots). Do not commit; the runner commits your changes. You may hand bounded parts of the work to subagents with the Agent tool; talking to the person, and the result, stay yours.`
     case 'init':
       return `Phase: init. You are preparing a repository for the Nooted runner. You may read the repo and write only .nooted/preview.yml and NOOTED.md.`
   }

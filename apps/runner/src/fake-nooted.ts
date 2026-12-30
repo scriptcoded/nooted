@@ -58,6 +58,9 @@ export type FakeNooted = {
   /** When set, set_agent_activity answers with a tool error carrying this text. */
   failActivity: string | null
 
+  /** What list_changes says about the project's agent; null, as an older server, says nothing. */
+  agent: { paused: boolean; triageModel: string; workModel: string } | null
+
   /** What sync_usage answers, and what it was last sent. */
   usageSync: { settings: { fiveHourMark: number; aheadOfPace: number }; runAnyway: string[] }
   storedUsage: unknown
@@ -138,6 +141,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     activity: new Map(),
     activityRows: new Map(),
     failActivity: null,
+    agent: null,
     usageSync: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] },
     storedUsage: undefined,
     world: null,
@@ -163,6 +167,8 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     return Buffer.concat(chunks).toString('utf8')
   }
 
+  const agentSays = () => (fake.agent ? { agent: fake.agent } : {})
+
   function buildMcp() {
     const mcp = new McpServer({ name: 'fake-nooted', version: '0' })
     const rec = (tool: string, args: Record<string, unknown>) => fake.calls.push({ tool, args })
@@ -178,7 +184,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
           itemId: z.string(),
           state: z.enum(['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention', 'held', 'clear']),
           detail: z.string().max(120).optional(),
-          reason: z.enum(['five_hour', 'weekly']).optional(),
+          reason: z.enum(['five_hour', 'weekly', 'paused']).optional(),
           until: z.number().optional(),
         },
       },
@@ -229,7 +235,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
             }
           })
           const nextCursor = start + limit < sorted.length ? Buffer.from(String(start + limit)).toString('base64url') : null
-          return text('changes', { structuredContent: { entries, nextCursor } })
+          return text('changes', { structuredContent: { entries, nextCursor, ...agentSays() } })
         },
       )
       mcp.registerTool('record_merge', { inputSchema: { itemId: z.string(), commit: z.string() } }, async (args) => {
@@ -323,7 +329,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
         const limit = args.limit ?? 20
         const entries = sorted.slice(start, start + limit)
         const nextCursor = start + limit < sorted.length ? Buffer.from(String(start + limit)).toString('base64url') : null
-        return text('changes', { structuredContent: { entries, nextCursor } })
+        return text('changes', { structuredContent: { entries, nextCursor, ...agentSays() } })
       },
     )
     mcp.registerTool('get_feedback', { inputSchema: { itemId: z.string() } }, async (args) => {

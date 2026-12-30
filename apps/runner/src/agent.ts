@@ -9,7 +9,7 @@ import { jsonLines, parseRateLimitEvent, type UsageWindows } from './usage.ts'
  * --verbose,
  * --session-id <uuid>, --resume <id>, --append-system-prompt, --mcp-config,
  * --strict-mcp-config, --permission-mode dontAsk, --allowedTools,
- * --disallowedTools, --tools, --model, --max-budget-usd.
+ * --disallowedTools, --tools, --model, --max-budget-usd, --settings.
  *
  * - `--max-budget-usd` is documented as "Maximum dollar amount to spend on API
  *   calls (only works with --print)": it applies to ONE invocation, not to a
@@ -26,6 +26,8 @@ import { jsonLines, parseRateLimitEvent, type UsageWindows } from './usage.ts'
  *   it could not be exercised without a model call, so the caller of `init`
  *   MUST still check `git status` afterwards for files other than
  *   NOOTED.md and .nooted/.
+ * - `--settings` outranks the user's and the repo's settings files, so its `env`
+ *   holds there too; see modelEnv for what keeps a session away from Haiku.
  * - Not passed: --setting-sources. The user's own settings (and their
  *   permission allow rules) still load; the hard limits come from --tools and
  *   the deny list.
@@ -92,9 +94,10 @@ export function toolPolicy(phase: Phase): ToolPolicy {
         disallowed: [...ALWAYS_DISALLOWED, 'Edit', 'Write', 'NotebookEdit'],
       }
     case 'implementing':
+      // Agent: it may hand parts of the work to subagents, which are under the same denials.
       return {
-        tools: ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write'],
-        allowed: ['Read', 'Grep', 'Glob', 'Edit', 'Write', ...DEV_SHELL, ...SESSION_TOOLS],
+        tools: ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write', 'Agent'],
+        allowed: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Agent', ...DEV_SHELL, ...SESSION_TOOLS],
         disallowed: [...ALWAYS_DISALLOWED, 'NotebookEdit'],
       }
     case 'init':
@@ -138,10 +141,32 @@ const ALWAYS_REMOVED = new Set([
 ])
 const SECRETISH = /(TOKEN|SECRET|PASSWORD|API_KEY)/i
 
+/** What Claude Code's own background calls use when the environment doesn't name a Sonnet model. */
+const SONNET_MODEL_ID = 'claude-sonnet-5-6'
+
+/**
+ * Settings that keep every part of a session off Haiku: all subagents run on Sonnet whatever their definitions or
+ * the model say, and the `haiku` alias, which background calls use, means Sonnet. No forks, which would run on the
+ * session's own model, and no background tasks, which would outlive the turn.
+ */
+export function modelEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const sonnet = base.ANTHROPIC_DEFAULT_SONNET_MODEL || SONNET_MODEL_ID
+  return {
+    CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet',
+    CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: sonnet,
+    // The deprecated name of the same, in case somebody's settings still have it.
+    ANTHROPIC_SMALL_FAST_MODEL: sonnet,
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+    CLAUDE_CODE_FORK_SUBAGENT: '0',
+  }
+}
+
 /**
  * Environment for the agent process: base env minus credentials, plus settings
  * that make git fail rather than prompt or authenticate. `extra` (the isolation
- * env: NOOTED_PORT, NOOTED_SLOT, ...) is applied last.
+ * env: NOOTED_PORT, NOOTED_SLOT, ...) is applied after the base, and the model
+ * settings last, so that neither replaces them.
  */
 export function agentEnv(base: NodeJS.ProcessEnv = process.env, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
@@ -164,7 +189,7 @@ export function agentEnv(base: NodeJS.ProcessEnv = process.env, extra: Record<st
     GIT_CONFIG_KEY_1: 'core.hooksPath',
     GIT_CONFIG_VALUE_1: '/dev/null',
   })
-  Object.assign(env, extra)
+  Object.assign(env, extra, modelEnv(base))
   return env
 }
 
@@ -204,7 +229,7 @@ export function mcpConfig(toolUrl: string | undefined): string {
   return JSON.stringify({ mcpServers: toolUrl ? { nooted: { type: 'http', url: toolUrl } } : {} })
 }
 
-export function buildArgs(input: TurnInput): string[] {
+export function buildArgs(input: TurnInput, baseEnv: NodeJS.ProcessEnv = process.env): string[] {
   const policy = toolPolicy(input.phase)
   const args = ['-p', input.prompt, '--output-format', 'stream-json', '--verbose']
   args.push(input.resume ? '--resume' : '--session-id', input.sessionId)
@@ -215,7 +240,8 @@ export function buildArgs(input: TurnInput): string[] {
   // Single comma-separated value each: the options are variadic and would swallow later args otherwise.
   args.push('--allowedTools', policy.allowed.join(','))
   args.push('--disallowedTools', policy.disallowed.join(','))
-  if (input.model) args.push('--model', input.model)
+  if (input.model && !/haiku/i.test(input.model)) args.push('--model', input.model)
+  args.push('--settings', JSON.stringify({ env: modelEnv(baseEnv) }))
   if (input.budgetUsd !== undefined) args.push('--max-budget-usd', String(Math.max(0.01, input.budgetUsd)))
   return args
 }
@@ -251,7 +277,7 @@ export function createAgentDriver(deps: {
       for (const c of inflight) c.abort()
     },
     async runTurn(input) {
-      const args = buildArgs(input)
+      const args = buildArgs(input, deps.baseEnv ?? process.env)
       const controller = new AbortController()
       inflight.add(controller)
       let r

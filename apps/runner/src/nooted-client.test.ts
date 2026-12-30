@@ -67,6 +67,17 @@ describe('nooted client', () => {
     assert.equal(next.entries[0]!.id, 'i2')
   })
 
+  it('takes what list_changes says about the agent, from a server that says it', async () => {
+    assert.equal((await client.listChanges('p1', { since: 0 })).agent, undefined)
+    fake.agent = { paused: true, triageModel: 'opus', workModel: 'sonnet' }
+    assert.deepEqual((await client.listChanges('p1', { since: 0 })).agent, fake.agent)
+    assert.deepEqual((await client.listChangesAll('p1', { since: 0, limit: 2 })).agent, fake.agent)
+    // A model the runner doesn't know is never passed on.
+    fake.agent = { paused: false, triageModel: 'haiku', workModel: 'fable' }
+    assert.deepEqual((await client.listChanges('p1', { since: 0 })).agent, { paused: false, triageModel: 'sonnet', workModel: 'opus' })
+    fake.agent = null
+  })
+
   it('pages through everything, or stops when asked and returns the resume cursor', async () => {
     const all = await client.listChangesAll('p1', { since: 0, limit: 2 })
     assert.deepEqual(all.entries.map((e) => e.id), ['i0', 'i1', 'i2', 'i3', 'i4'])

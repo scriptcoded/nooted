@@ -1,10 +1,25 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { changedPaths, isClean, matchesProtected, mergeBase, push, saveWork, snapshotCommit, tip } from './git.ts'
+import {
+  abortMerge,
+  bringIn,
+  changedPaths,
+  isApprovedTip,
+  isClean,
+  matchesProtected,
+  mergeBase,
+  mergeInProgress,
+  push,
+  restoreBranch,
+  saveWork,
+  snapshotCommit,
+  tip,
+  unresolvedPaths,
+} from './git.ts'
 import { createSpawner, type Spawner } from './spawn.ts'
 
 const gitEnv = {
@@ -252,5 +267,250 @@ describe('saveWork', () => {
     writeFileSync(join(s.wt, 'wip.txt'), 'x')
     await assert.rejects(saveWork(spawner, opts(s, { defaultBranch: 'no-such-branch' })), /merge-base failed/)
     await assert.rejects(saveWork(spawner, opts({ repo: join(s.root, 'missing'), wt: s.wt })))
+  })
+})
+
+/** `repo` with a reviewed commit on branch `change` (checked out in `wt`), and `main` to move. */
+function branched(files: Record<string, string> = { 'feature.txt': 'x\n' }) {
+  const s = setup()
+  const wt = join(s.root, 'wt')
+  g(s.repo, 'worktree', 'add', '-q', '-b', 'change', wt)
+  const commit = (cwd: string, set: Record<string, string>) => {
+    for (const [f, c] of Object.entries(set)) writeFileSync(join(cwd, f), c)
+    g(cwd, 'add', '-A')
+    g(cwd, 'commit', '-qm', Object.keys(set).join(' '))
+    return g(cwd, 'rev-parse', 'HEAD')
+  }
+  const reviewed = commit(wt, files)
+  const onMain = (set: Record<string, string>) => commit(s.repo, set)
+  const bring = (more: Partial<Parameters<typeof bringIn>[1]> = {}) => bringIn(spawner, { cwd: wt, ref: 'main', message: 'Merge main', ...more })
+  const approved = async () => isApprovedTip(spawner, wt, { tip: g(wt, 'rev-parse', 'HEAD'), reviewed, main: g(s.repo, 'rev-parse', 'main') })
+  return { ...s, wt, reviewed, commit, onMain, bring, approved }
+}
+const lines = (first: string, last = 'line four') => `${first}\nline two\nline three\n${last}\n`
+
+describe('bringIn', () => {
+  it('reports nothing new and touches nothing', async () => {
+    const s = branched()
+    writeFileSync(join(s.wt, 'left.txt'), 'l')
+    assert.deepEqual(await s.bring({ leftovers: 'left', noFastForward: true }), { kind: 'none' })
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD'), s.reviewed)
+    assert.equal(await isClean(spawner, s.wt), false, 'leftovers are only committed when something comes in')
+  })
+
+  it('merges with the commit count and the files both sides changed', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    s.onMain({ 'a.txt': lines('line one', 'theirs') })
+    s.onMain({ 'other.txt': 'o' })
+    assert.deepEqual(await s.bring(), { kind: 'merged', commits: 2, shared: ['a.txt'] })
+    assert.equal(readFileSync(join(s.wt, 'a.txt'), 'utf8'), lines('mine', 'theirs'))
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD^1'), s.reviewed)
+    assert.equal(g(s.wt, 'log', '-1', '--format=%s'), 'Merge main')
+  })
+
+  it('commits uncommitted work before merging', async () => {
+    const s = branched()
+    s.onMain({ 'other.txt': 'o' })
+    writeFileSync(join(s.wt, 'left.txt'), 'l')
+    assert.equal((await s.bring({ leftovers: 'left over' })).kind, 'merged')
+    assert.equal(g(s.wt, 'log', '-1', '--format=%s', 'HEAD^1'), 'left over')
+    assert.equal(await isClean(spawner, s.wt), true)
+  })
+
+  it('checks for a conflict without touching the worktree, or leaves the merge open', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    s.onMain({ 'a.txt': lines('theirs') })
+    const expected: string[][] = []
+    assert.deepEqual(await s.bring({ before: (p) => expected.push(p) }), { kind: 'conflict', paths: ['a.txt'] })
+    assert.deepEqual(expected, [], 'nothing was about to be merged')
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD'), s.reviewed)
+    assert.equal(await isClean(spawner, s.wt), true)
+    assert.equal(await mergeInProgress(spawner, s.wt), false)
+
+    assert.deepEqual(await s.bring({ leaveConflict: true, before: (p) => expected.push(p) }), { kind: 'conflict', paths: ['a.txt'] })
+    assert.deepEqual(expected, [['a.txt']])
+    assert.equal(await mergeInProgress(spawner, s.wt), true)
+    assert.deepEqual(unresolvedPaths(s.wt, ['a.txt', 'gone.txt']), ['a.txt'])
+    await abortMerge(spawner, s.wt)
+    assert.equal(await isClean(spawner, s.wt), true)
+  })
+
+  it('runs no hook', async () => {
+    const s = branched()
+    s.onMain({ 'other.txt': 'o' })
+    const hooks = join(s.root, 'hooks')
+    mkdirSync(hooks)
+    const ran = join(s.root, 'ran')
+    for (const name of ['pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-merge', 'post-commit']) {
+      writeFileSync(join(hooks, name), `#!/bin/sh\necho ${name} >> '${ran}'\n`)
+      chmodSync(join(hooks, name), 0o755)
+    }
+    g(s.repo, 'config', 'core.hooksPath', hooks)
+    assert.equal((await s.bring()).kind, 'merged')
+    assert.equal(existsSync(ran), false, existsSync(ran) ? readFileSync(ran, 'utf8') : '')
+  })
+
+  it('does not use a recorded rerere resolution', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    s.onMain({ 'a.txt': lines('theirs') })
+    g(s.repo, 'config', 'rerere.enabled', 'true')
+    g(s.repo, 'config', 'rerere.autoUpdate', 'true')
+    // Record a resolution the way a person would, then undo the merge.
+    assert.throws(() => execFileSync('git', ['merge', 'main'], { cwd: s.wt, env: gitEnv, stdio: 'ignore' }))
+    writeFileSync(join(s.wt, 'a.txt'), lines('remembered'))
+    g(s.wt, 'commit', '-qam', 'resolved by hand')
+    g(s.wt, 'reset', '-q', '--hard', s.reviewed)
+    assert.equal((await s.bring({ leaveConflict: true })).kind, 'conflict')
+    assert.deepEqual(unresolvedPaths(s.wt, ['a.txt']), ['a.txt'])
+  })
+
+  it('merges the same way whatever strategy the config asks for', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    g(s.repo, 'config', 'pull.twohead', 'resolve')
+    g(s.repo, 'mv', 'a.txt', 'z.txt')
+    s.onMain({ 'other.txt': 'o' })
+    assert.equal((await s.bring()).kind, 'merged')
+    assert.equal(await s.approved(), true)
+  })
+})
+
+describe('snapshotCommit with an open merge', () => {
+  it('commits it, also when the resolution equals HEAD', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    const main = s.onMain({ 'a.txt': lines('theirs') })
+    await s.bring({ leaveConflict: true })
+    writeFileSync(join(s.wt, 'a.txt'), lines('mine'))
+    const r = await snapshotCommit(spawner, { cwd: s.wt, message: 'resolved' })
+    assert.equal(r.committed, true)
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD^2'), main)
+    assert.equal(await mergeInProgress(spawner, s.wt), false)
+  })
+})
+
+describe('isApprovedTip', () => {
+  it('accepts the reviewed commit, and one and two clean merges of main on it', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    assert.equal(await s.approved(), true)
+    s.onMain({ 'a.txt': lines('line one', 'theirs') })
+    await s.bring()
+    assert.equal(await s.approved(), true)
+    s.onMain({ 'other.txt': 'o' })
+    await s.bring()
+    assert.equal(await s.approved(), true)
+    // Main moving further does not change what was merged.
+    s.onMain({ 'later.txt': 'l' })
+    assert.equal(await s.approved(), true)
+  })
+
+  it('accepts clean merges across renames, on either side, and an attribute that main removes', async () => {
+    const theirs = branched({ 'a.txt': lines('mine') })
+    g(theirs.repo, 'mv', 'a.txt', 'z.txt')
+    g(theirs.repo, 'commit', '-qm', 'rename')
+    await theirs.bring()
+    assert.equal(await theirs.approved(), true)
+
+    const ours = branched()
+    g(ours.wt, 'mv', 'a.txt', 'z.txt')
+    g(ours.wt, 'commit', '-qm', 'rename')
+    ours.onMain({ 'a.txt': lines('line one', 'theirs') })
+    await ours.bring()
+    const tipNow = g(ours.wt, 'rev-parse', 'HEAD')
+    const main = g(ours.repo, 'rev-parse', 'main')
+    assert.equal(await isApprovedTip(spawner, ours.wt, { tip: tipNow, reviewed: g(ours.wt, 'rev-parse', 'HEAD^1'), main }), true)
+
+    const attrs = setup()
+    const write = (cwd: string, f: string, c: string) => {
+      writeFileSync(join(cwd, f), c)
+      g(cwd, 'add', '-A')
+      g(cwd, 'commit', '-qm', f)
+    }
+    write(attrs.repo, '.gitattributes', 'a.txt merge=union\n')
+    const wt = join(attrs.root, 'wt')
+    g(attrs.repo, 'worktree', 'add', '-q', '-b', 'change', wt)
+    write(wt, 'a.txt', lines('mine'))
+    const reviewed = g(wt, 'rev-parse', 'HEAD')
+    g(attrs.repo, 'rm', '-q', '.gitattributes')
+    write(attrs.repo, 'a.txt', lines('theirs'))
+    assert.equal((await bringIn(spawner, { cwd: wt, ref: 'main', message: 'm' })).kind, 'merged')
+    assert.equal(await isApprovedTip(spawner, wt, { tip: g(wt, 'rev-parse', 'HEAD'), reviewed, main: g(attrs.repo, 'rev-parse', 'main') }), true)
+  })
+
+  it('refuses a normal commit on top, also below a merge', async () => {
+    const s = branched()
+    s.commit(s.wt, { 'late.txt': 'l' })
+    assert.equal(await s.approved(), false)
+    s.onMain({ 'other.txt': 'o' })
+    await s.bring()
+    assert.equal(await s.approved(), false)
+  })
+
+  it('refuses a merge with an edit added', async () => {
+    const s = branched()
+    s.onMain({ 'other.txt': 'o' })
+    await s.bring()
+    writeFileSync(join(s.wt, 'sneaked.txt'), 's')
+    g(s.wt, 'add', '-A')
+    g(s.wt, 'commit', '-q', '--amend', '--no-edit')
+    assert.equal(await s.approved(), false)
+  })
+
+  it('refuses a merge that dropped what main did', async () => {
+    const s = branched()
+    s.onMain({ 'other.txt': 'o' })
+    g(s.wt, 'merge', '-q', '-s', 'ours', '--no-edit', 'main')
+    assert.equal(await s.approved(), false)
+  })
+
+  it('refuses a resolved conflict', async () => {
+    const s = branched({ 'a.txt': lines('mine') })
+    s.onMain({ 'a.txt': lines('theirs') })
+    await s.bring({ leaveConflict: true })
+    writeFileSync(join(s.wt, 'a.txt'), lines('both'))
+    await snapshotCommit(spawner, { cwd: s.wt, message: 'resolved' })
+    assert.equal(await s.approved(), false)
+  })
+
+  it('refuses a merge of something that is not on main', async () => {
+    const s = branched()
+    g(s.repo, 'checkout', '-qb', 'side')
+    s.commit(s.repo, { 'side.txt': 's' })
+    g(s.repo, 'checkout', '-q', 'main')
+    g(s.wt, 'merge', '-q', '--no-edit', 'side')
+    assert.equal(await s.approved(), false)
+  })
+})
+
+describe('restoreBranch', () => {
+  const squash = (s: ReturnType<typeof branched>) => {
+    s.commit(s.wt, { 'second.txt': '2' })
+    const before = g(s.wt, 'rev-parse', 'HEAD')
+    g(s.wt, 'reset', '-q', '--soft', 'main')
+    return before
+  }
+
+  it('puts a squashed or half-squashed branch back', async () => {
+    const s = branched()
+    const before = squash(s)
+    assert.equal(await restoreBranch(spawner, { cwd: s.wt, sha: before }), true)
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD'), before)
+    g(s.wt, 'reset', '-q', '--soft', 'main')
+    g(s.wt, 'commit', '-qm', 'squashed')
+    assert.equal(await restoreBranch(spawner, { cwd: s.wt, sha: before }), true)
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD'), before)
+  })
+
+  it('never over uncommitted work', async () => {
+    const s = branched()
+    const before = squash(s)
+    g(s.wt, 'commit', '-qm', 'squashed')
+    const squashed = g(s.wt, 'rev-parse', 'HEAD')
+    for (const file of ['feature.txt', 'untracked.txt']) {
+      writeFileSync(join(s.wt, file), 'unsaved')
+      assert.equal(await restoreBranch(spawner, { cwd: s.wt, sha: before }), false)
+      assert.equal(g(s.wt, 'rev-parse', 'HEAD'), squashed)
+      assert.equal(readFileSync(join(s.wt, file), 'utf8'), 'unsaved')
+      g(s.wt, 'checkout', '-q', '.')
+      rmSync(join(s.wt, 'untracked.txt'), { force: true })
+    }
   })
 })

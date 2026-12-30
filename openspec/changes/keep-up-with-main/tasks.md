@@ -4,10 +4,10 @@
 
 Tests use real repositories, as `git.test.ts` does.
 
-- [ ] 1.1 Merge the default branch into a worktree (hooks and rerere off), reporting nothing new, merged with the commit count and shared files, or conflicted with the paths; plus a check without touching the worktree; verify in `git.test.ts`, including that a hook does not run and a recorded rerere resolution is not used
-- [ ] 1.2 `isApprovedTip(tip, reviewed, main)` as in the design; verify in `git.test.ts` for the reviewed commit, one and two clean merges, a normal commit on top, a merge with an added edit, a resolved conflict and a second parent that is not on `main`
-- [ ] 1.3 `snapshotCommit` commits an open merge; a marker check over given paths; verify in `git.test.ts`, including a resolution equal to `HEAD`
-- [ ] 1.4 `worktrees.merge` passes `--no-remove` and no longer reports removal; verify in `worktree.test.ts` with the real `wt`, with a merge of `main` already on the branch giving one new commit and the worktree still there
+- [x] 1.1 Merge the default branch into a worktree (hooks and rerere off), reporting nothing new, merged with the commit count and shared files, or conflicted with the paths; plus a check without touching the worktree; verify in `git.test.ts`, including that a hook does not run and a recorded rerere resolution is not used
+- [x] 1.2 `isApprovedTip(tip, reviewed, main)` as in the design; verify in `git.test.ts` for the reviewed commit, one and two clean merges, a normal commit on top, a merge with an added edit, a resolved conflict and a second parent that is not on `main`
+- [x] 1.3 `snapshotCommit` commits an open merge; a marker check over given paths; verify in `git.test.ts`, including a resolution equal to `HEAD`
+- [x] 1.4 `worktrees.merge` passes `--no-remove` and no longer reports removal; verify in `worktree.test.ts` with the real `wt`, with a merge of `main` already on the branch giving one new commit and the worktree still there
 
 ## 2. Release
 

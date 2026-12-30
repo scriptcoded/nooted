@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Spawner } from './spawn.ts'
 
 /** Git helpers over the Spawner. None of them ever force-pushes. */
@@ -20,22 +21,172 @@ export async function tip(spawner: Spawner, cwd: string): Promise<string> {
   return must(spawner, cwd, ['rev-parse', 'HEAD'])
 }
 
-/** True when there are no uncommitted (staged or not) and no untracked changes. */
-export async function isClean(spawner: Spawner, cwd: string): Promise<boolean> {
-  const r = await must(spawner, cwd, ['status', '--porcelain', '--untracked-files=all'])
-  return r === ''
+/** Paths with uncommitted (staged or not) or untracked changes; a rename lists both names. */
+export async function dirtyPaths(spawner: Spawner, cwd: string): Promise<string[]> {
+  // Not `must`: it trims, and a porcelain line may start with a space.
+  const r = await git(spawner, cwd, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])
+  if (r.code !== 0) throw new Error(`git status failed: ${r.stderr.trim() || `exit ${r.code}`}`)
+  return r.stdout.split('\0').filter(Boolean).map((line) => line.slice(3))
 }
 
-/** `git add -A`, then commits if anything is staged. Returns the resulting tip. */
+/** True when there are no uncommitted (staged or not) and no untracked changes. */
+export async function isClean(spawner: Spawner, cwd: string): Promise<boolean> {
+  return (await dirtyPaths(spawner, cwd)).length === 0
+}
+
+/**
+ * Settings of every merge the runner makes or re-computes. Hooks would run outside its control, a remembered
+ * resolution would look like a clean merge, and the rest must be the same for the merge and for the check of it.
+ */
+const MERGE_CONFIG = ['-c', 'core.hooksPath=/dev/null', '-c', 'rerere.enabled=false', '-c', 'merge.renormalize=false']
+
+export async function mergeInProgress(spawner: Spawner, cwd: string): Promise<boolean> {
+  return (await git(spawner, cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0
+}
+
+export async function unmergedPaths(spawner: Spawner, cwd: string): Promise<string[]> {
+  const out = await must(spawner, cwd, ['diff', '--name-only', '--diff-filter=U', '-z'])
+  return [...new Set(out.split('\0').filter(Boolean))]
+}
+
+export async function abortMerge(spawner: Spawner, cwd: string): Promise<void> {
+  await must(spawner, cwd, ['merge', '--abort'])
+}
+
+async function isAncestor(spawner: Spawner, cwd: string, commit: string, of: string): Promise<boolean> {
+  return (await git(spawner, cwd, ['merge-base', '--is-ancestor', commit, of])).code === 0
+}
+
+/**
+ * Git's automatic merge of two commits, without touching the worktree. Attributes are read from `ours`, which is
+ * what a merge made with `ours` checked out reads. git before 2.41 cannot be told that and reads the worktree,
+ * which only differs when a merge changed .gitattributes, and then a merge is refused rather than accepted.
+ */
+async function mergeTree(spawner: Spawner, cwd: string, ours: string, theirs: string): Promise<{ tree: string; conflicts: string[] }> {
+  const args = [...MERGE_CONFIG, 'merge-tree', '--write-tree', '--name-only', '-z', ours, theirs]
+  let r = await git(spawner, cwd, [`--attr-source=${ours}`, ...args])
+  if (r.code === 129 && /attr-source/.test(r.stderr)) r = await git(spawner, cwd, args)
+  if (r.code !== 0 && r.code !== 1) throw new Error(`git merge-tree failed: ${r.stderr.trim() || `exit ${r.code}`}`)
+  // Output: tree oid, the conflicted paths, an empty field and informational messages.
+  const [tree = '', ...rest] = r.stdout.split('\0')
+  const end = rest.indexOf('')
+  return { tree: tree.trim(), conflicts: r.code === 0 ? [] : rest.slice(0, end === -1 ? rest.length : end) }
+}
+
+export type BroughtIn =
+  /** The branch already had everything. */
+  | { kind: 'none' }
+  | { kind: 'merged'; commits: number; /** Files that both sides changed. */ shared: string[] }
+  | { kind: 'conflict'; paths: string[] }
+
+export type BringInOptions = {
+  cwd: string
+  /** What to merge in: the default branch or a commit of it. */
+  ref: string
+  /** Subject of the merge commit. */
+  message: string
+  /** Make a merge commit even where git would fast-forward, so the reviewed commit stays the first parent. */
+  noFastForward?: boolean
+  /** On a conflict, leave the merge open in the worktree for it to be resolved. Otherwise the worktree is untouched. */
+  leaveConflict?: boolean
+  /** Commit uncommitted work under this subject before merging. */
+  leftovers?: string
+  /** Told before anything is merged, with the paths that are expected to conflict. */
+  before?: (conflicts: string[]) => void
+}
+
+/** Merges `ref` into the branch checked out in `cwd`. */
+export async function bringIn(spawner: Spawner, o: BringInOptions): Promise<BroughtIn> {
+  const { cwd } = o
+  const theirs = await must(spawner, cwd, ['rev-parse', '--verify', `${o.ref}^{commit}`])
+  if (await isAncestor(spawner, cwd, theirs, 'HEAD')) return { kind: 'none' }
+  if (o.leftovers !== undefined && !(await isClean(spawner, cwd))) await snapshotCommit(spawner, { cwd, message: o.leftovers })
+  const ours = await tip(spawner, cwd)
+  const predicted = (await mergeTree(spawner, cwd, ours, theirs)).conflicts
+  if (predicted.length && !o.leaveConflict) return { kind: 'conflict', paths: predicted }
+  const commits = Number(await must(spawner, cwd, ['rev-list', '--count', `${ours}..${theirs}`]))
+  const base = await must(spawner, cwd, ['merge-base', ours, theirs])
+  const mine = new Set(await changedPaths(spawner, cwd, base, ours))
+  const shared = (await changedPaths(spawner, cwd, base, theirs)).filter((p) => mine.has(p))
+  o.before?.(predicted)
+  const r = await git(spawner, cwd, [
+    ...MERGE_CONFIG,
+    'merge',
+    '--strategy=ort',
+    o.noFastForward ? '--no-ff' : '--ff',
+    '--no-squash',
+    '--commit',
+    '--no-edit',
+    '--no-autostash',
+    '-m',
+    o.message,
+    theirs,
+  ])
+  if (r.code === 0) return { kind: 'merged', commits, shared }
+  if (!(await mergeInProgress(spawner, cwd))) throw new Error(`git merge failed: ${r.stderr.trim() || r.out || `exit ${r.code}`}`)
+  const paths = [...new Set([...predicted, ...(await unmergedPaths(spawner, cwd))])]
+  if (!o.leaveConflict) await abortMerge(spawner, cwd)
+  return { kind: 'conflict', paths }
+}
+
+/** Those of `paths` that still hold conflict markers. A deleted file, a link or a folder holds none. */
+export function unresolvedPaths(cwd: string, paths: string[]): string[] {
+  return paths.filter((p) => {
+    const file = join(cwd, p)
+    let regular = false
+    try {
+      regular = lstatSync(file).isFile()
+    } catch {
+      // deleted
+    }
+    return regular && /^(<{7}|>{7})/m.test(readFileSync(file, 'utf8'))
+  })
+}
+
+/**
+ * The release gate: `tip` is the reviewed commit, or that commit with only clean merges of `main` on it. Derived
+ * from git alone: walking first parents down to `reviewed`, every commit is a merge of something on `main` whose
+ * content is exactly what git's automatic merge of its parents gives.
+ */
+export async function isApprovedTip(spawner: Spawner, cwd: string, o: { tip: string; reviewed: string; main: string }): Promise<boolean> {
+  let commit = o.tip
+  while (commit !== o.reviewed) {
+    const [, first, second, ...more] = (await must(spawner, cwd, ['rev-list', '--parents', '-n', '1', commit])).split(' ')
+    if (!first || !second || more.length) return false
+    if (!(await isAncestor(spawner, cwd, second, o.main))) return false
+    const auto = await mergeTree(spawner, cwd, first, second)
+    if (auto.conflicts.length || auto.tree !== (await must(spawner, cwd, ['rev-parse', `${commit}^{tree}`]))) return false
+    commit = first
+  }
+  return true
+}
+
+/**
+ * Puts a branch that was squashed, but not released, back on `sha`. Only when the index and the files are exactly
+ * that commit's content, so nothing uncommitted can be lost. False when the branch was left alone.
+ */
+export async function restoreBranch(spawner: Spawner, { cwd, sha }: { cwd: string; sha: string }): Promise<boolean> {
+  if ((await tip(spawner, cwd)) === sha) return true
+  if ((await git(spawner, cwd, ['symbolic-ref', '--quiet', 'HEAD'])).code !== 0) return false
+  if ((await git(spawner, cwd, ['diff', '--cached', '--quiet', sha])).code !== 0) return false
+  if ((await git(spawner, cwd, ['diff', '--quiet', sha])).code !== 0) return false
+  if ((await must(spawner, cwd, ['ls-files', '--others', '--exclude-standard'])) !== '') return false
+  await must(spawner, cwd, ['reset', '--quiet', '--hard', sha])
+  return true
+}
+
+/** `git add -A`, then commits if anything is staged or a merge is open. Returns the resulting tip. */
 export async function snapshotCommit(
   spawner: Spawner,
   { cwd, message }: { cwd: string; message: string },
 ): Promise<{ sha: string; committed: boolean }> {
   await must(spawner, cwd, ['add', '-A'])
+  // A merge is committed even when its resolution equals HEAD: the commit is what records it.
+  const merging = await mergeInProgress(spawner, cwd)
   const diff = await git(spawner, cwd, ['diff', '--cached', '--quiet'])
-  if (diff.code === 0) return { sha: await tip(spawner, cwd), committed: false }
-  if (diff.code !== 1) throw new Error(`git diff --cached failed: ${diff.stderr.trim()}`)
-  await must(spawner, cwd, ['commit', '--no-verify', '-m', message])
+  if (diff.code === 0 && !merging) return { sha: await tip(spawner, cwd), committed: false }
+  if (diff.code !== 0 && diff.code !== 1) throw new Error(`git diff --cached failed: ${diff.stderr.trim()}`)
+  await must(spawner, cwd, [...(merging ? MERGE_CONFIG : []), 'commit', '--no-verify', '-m', message])
   return { sha: await tip(spawner, cwd), committed: true }
 }
 
@@ -209,4 +360,18 @@ export async function saveWork(spawner: Spawner, o: SaveWorkOptions): Promise<Sa
   const ref = `refs/nooted/saved/${short}-${Math.floor(now() / 1000)}`
   await must(spawner, o.repo, ['update-ref', ref, sha])
   return { saved: true, ref, sha }
+}
+
+/** The helpers a round needs (see OrchestratorDeps.git), over one spawner. */
+export function bindGit(spawner: Spawner) {
+  return {
+    snapshotCommit: (o: { cwd: string; message: string }) => snapshotCommit(spawner, o),
+    saveWork: (o: SaveWorkOptions) => saveWork(spawner, o),
+    bringIn: (o: BringInOptions) => bringIn(spawner, o),
+    mergeInProgress: (cwd: string) => mergeInProgress(spawner, cwd),
+    unmergedPaths: (cwd: string) => unmergedPaths(spawner, cwd),
+    unresolvedPaths: async (cwd: string, paths: string[]) => unresolvedPaths(cwd, paths),
+    abortMerge: (cwd: string) => abortMerge(spawner, cwd),
+    restoreBranch: (o: { cwd: string; sha: string }) => restoreBranch(spawner, o),
+  }
 }

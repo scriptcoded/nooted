@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { isGitAddress, parseGitAddress, redactEntry } from './clones.ts'
 import { normalizeOrigin } from './origin.ts'
+import { readTunnelId } from './preview-domain.ts'
 
 const MINUTE = 60_000
 
@@ -49,6 +50,19 @@ const projectSchema = z.strictObject({
   remote: z.string().min(1).default('origin'),
 })
 
+/** A bare host name of at least two labels, short enough for `nooted-<26>.` in front of it. */
+const DOMAIN_RE = /^(?=.{1,219}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
+
+const previewDomainSchema = z.strictObject({
+  /** Previews are reached at `https://nooted-<random>.<domain>`. */
+  domain: z
+    .string()
+    .transform((d) => d.toLowerCase())
+    .refine((d) => DOMAIN_RE.test(d), 'must be a bare domain name such as example.com (no scheme, port, path or wildcard)'),
+  /** Absolute path of the named tunnel's credentials file, written by `cloudflared tunnel create`. */
+  credentialsFile: z.string().min(1),
+})
+
 const configSchema = z.strictObject({
   /** Old-style: the Nooted origin of the `projects[]` entries (no trailing slash). Also an implicit trusted origin. */
   url: z.url().transform((u) => u.replace(/\/+$/, '')).optional(),
@@ -80,6 +94,8 @@ const configSchema = z.strictObject({
   portBase: z.number().int().min(1).max(65535).default(4900),
   portCount: z.number().int().positive().default(100),
   chromiumPath: z.string().min(1).optional(),
+  /** Without it every preview gets its own quick tunnel. */
+  previewDomain: previewDomainSchema.optional(),
   stateDir: z.string().min(1).optional(),
   logDir: z.string().min(1).optional(),
 })
@@ -132,6 +148,15 @@ export function loadConfig(path: string = defaultPaths().configFile): Config {
     if (!existsSync(join(r, '.git'))) throw bad(`${r} is not a git repository (no .git)`)
     return true
   })
+  if (config.previewDomain) {
+    const file = config.previewDomain.credentialsFile
+    if (!isAbsolute(file)) throw bad('previewDomain.credentialsFile: must be an absolute path')
+    try {
+      readTunnelId(file)
+    } catch (err) {
+      throw bad(`previewDomain.credentialsFile: ${file} ${(err as Error).message}`)
+    }
+  }
   const seen = new Set<string>()
   for (const p of config.projects) {
     const label = `project "${p.name ?? p.id}" (${p.id})`

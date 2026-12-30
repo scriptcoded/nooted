@@ -191,7 +191,7 @@ The console refreshes this on its own, without a reload. While a request has fre
 - **Claude Code**: `claude`, logged in on this machine.
 - **Worktrunk**: `wt`, from [worktrunk.dev](https://worktrunk.dev).
 - **git**, with access to the repository and a user name and email configured. A repository listed by address is cloned by the runner. A checkout listed by path must have a local default branch that matches its remote; the runner refuses to create worktrees until it does.
-- **cloudflared**, for the quick tunnel that gives the preview a public `https://*.trycloudflare.com` address. `run` checks for it, along with `claude`, `git` and `wt`.
+- **cloudflared**, for the tunnel that gives the preview a public address: a quick tunnel (`https://*.trycloudflare.com`), or one of your own for a [preview domain](#preview-domain). `run` checks for it, along with `claude`, `git` and `wt`.
 - **Chromium** for screenshots: `pnpm --filter @nooted/runner exec playwright-core install chromium-headless-shell`, or point `chromiumPath` at one you have.
 
 The examples below use `nooted-runner`. From a checkout, `node apps/runner/src/cli.ts <command>` runs the same thing.
@@ -228,6 +228,7 @@ The global config file is `~/.config/nooted-runner/config.json` (under `$XDG_CON
 | `portBase` | `4900` | First port of the preview range. Slot `n` gets port `portBase + n`. |
 | `portCount` | `100` | Number of slots in the preview range. |
 | `chromiumPath` | unset | Chromium executable used for screenshots. |
+| `previewDomain` | unset | `{ "domain", "credentialsFile" }`: serve previews on a domain of your own instead of quick tunnels. See [Preview domain](#preview-domain). |
 | `stateDir` | `$XDG_STATE_HOME/nooted-runner` (`~/.local/state/nooted-runner`) | Holds `state.json`, the `adopt` queue and the runner's clones. |
 | `logDir` | `<stateDir>/logs` | Holds the logs. |
 
@@ -387,7 +388,7 @@ Options: `--config <path>` and `-h`/`--help`. Exit codes are `0` for success, `1
 - **`init <project>`** prepares a repository. It needs a checkout of your own listed by path, because you review and commit the files it writes; it refuses a repository listed by address. See [Preview manifest](#preview-manifest). It also proposes `.nooted/runner.yml`. While the agent works it prints the log path and a `...agent still working (45s)` line every 15 seconds, then a line per validation step (worktree, requires checks, install, setup, dev server, waiting for the preview, tear-down); multi-line manifest steps are shown as their first line. A failed required-service check names the check, its command and the tail of its output, and a failed validation lists the files it left in place for you to edit.
 - **`run`** polls every project and works on requests until you press Ctrl+C. It starts with a banner (projects, origins, poll interval, log location) and then echoes events as `HH:MM:SS message` lines: a request being tracked, phase changes, the preview URL, agent comments, release outcomes, and warnings such as an origin needing login. Ctrl+C finishes the current step and keeps the state, so a restart carries on. On its first run for a project it records the time and ignores requests that were already open. Use `adopt` to take one of those on.
 - **`run --dry-run`** does every release step, including the gates and the test command, but does not merge or push. It comments what it would have released, and the request stays Approved. Try this first, on a throwaway clone of your repository and a throwaway Nooted project, before you let it near real work.
-- **`doctor [item-id]`** checks, for one tracked request, why a preview might show nothing, one line per check (PASS, FAIL or SKIP): whether a `run` process is running, whether the worktree exists, whether the dev server answers on its port (`portBase` plus the request's slot), and whether the preview address answers. It recognises a tunnel that is up but not connected yet, prints the tail of `preview.log` or `tunnel.log` for whichever part fails, and always lists the log paths for that request. The item id can be a unique prefix, or left out when only one request is tracked. It reads the state file and makes a few short requests; it exits 0 when nothing failed and 1 otherwise.
+- **`doctor [item-id]`** checks, for one tracked request, why a preview might show nothing, one line per check (PASS, FAIL or SKIP): whether a `run` process is running, whether the worktree exists, whether the dev server answers on its port (`portBase` plus the request's slot), and whether the preview address answers. With a [preview domain](#preview-domain) it also checks that an unused name under the domain reaches a runner, and does that even when no request is tracked. It recognises a tunnel that is up but not connected yet, prints the tail of `preview.log` or `tunnel.log` for whichever part fails, and always lists the log paths for that request. The item id can be a unique prefix, or left out when only one request is tracked. It reads the state file and makes a few short requests; it exits 0 when nothing failed and 1 otherwise.
 - **`status`** lists the tracked requests from the state file, and does not need a running `run`. Columns are ITEM, ORIGIN, PROJECT, PHASE, BRANCH, PREVIEW and NOTE. Phases are `triage`, `discussion`, `implementing`, `review`, `releasing`, `push_pending`, `needs_attention` and `done`. Below the table, an `origins:` line shows each origin that has tracked requests as `signed in`, `not signed in` (no token file) or `needs login (...) — run: nooted-runner login <origin>`. The last one is written by a running `run` when an origin's sign-in fails, and is ignored once a newer token file shows you logged in again. `signed in` only means a token file exists and nothing current is recorded against it.
 - **`adopt <item-id>`** queues an older request for tracking. A running `run` picks it up within a few seconds, or the next `run` does at startup. Pass `--project <id>` (an id or a name) when the config has several projects. If that id or name exists on more than one origin, `adopt` stops with an error; pass `--origin <url>` (a trusted origin) to choose. `init` takes `--origin` the same way. A request that is already Done or Dismissed is logged as an error and skipped.
 
@@ -415,6 +416,7 @@ The order is `requires`, `install`, `setup`, `start`, then wait for `ready`, the
 - `NOOTED_SLOT`: a small integer, unique among the live requests.
 - `NOOTED_PORT`: the slot's port from `portBase` and `portCount`.
 - `NOOTED_ITEM`: the request id.
+- `NOOTED_PREVIEW_HOST`: the host name of the request's public address. Set only with a [preview domain](#preview-domain); a quick tunnel's name is not known in advance.
 
 Use them to give each worktree its own port and database. A sample for a Vite app:
 
@@ -448,19 +450,54 @@ requires:
     check: pg_isready -q
 ```
 
-The runner puts the tunnel's address on the request as soon as `cloudflared` prints it, marked **Connecting…**, because a quick tunnel only answers some seconds later (longer on networks that block the QUIC port, where `cloudflared` falls back to HTTP/2). Once the address answers it flips to **Ready**; if it has not answered after 90 seconds it is marked **Not responding** and a warning is logged. The console's **Open preview and leave feedback** button waits for it.
+The runner puts the tunnel's address on the request as soon as `cloudflared` prints it, marked **Connecting…**, because a quick tunnel only answers some seconds later (longer on networks that block the QUIC port, where `cloudflared` falls back to HTTP/2). Once the address answers it flips to **Ready**; if it has not answered after 90 seconds it is marked **Not responding** and a warning is logged. The runner then keeps checking every 15 seconds and marks it **Ready** as soon as it answers. The console's **Open preview and leave feedback** button waits for it.
 
-Quick tunnels answer to a random `*.trycloudflare.com` host name, which Vite rejects unless you allow it. Add this to `vite.config.ts`:
+Vite rejects a host name it has not been told about. Add this to `vite.config.ts`; it covers a [preview domain](#preview-domain) and quick tunnels, whose names are random:
 
 ```ts
 export default defineConfig({
   server: {
-    allowedHosts: ['.trycloudflare.com'],
+    allowedHosts: [
+      '.trycloudflare.com',
+      ...(process.env.NOOTED_PREVIEW_HOST ? [process.env.NOOTED_PREVIEW_HOST] : []),
+    ],
   },
 })
 ```
 
 `nooted-runner init <project>` can write this file for you. It starts an agent in the main checkout that may write only `.nooted/preview.yml`, `NOOTED.md` and `.nooted/runner.yml`. It then starts a throwaway worktree and waits for the preview to become ready, and reports the result. When the project's Nooted origin is known, `init` also proposes [`.nooted/runner.yml`](#repo-settings). It writes only `url` and `project`, plus `remote` when the repository's remote is not named `origin`, and leaves `model`, `costLimitUsd` and `protectedPaths` to you. If the origin is not known, you write the file by hand. The output warns when the `url` is not in `origins`, because the runner would then ignore the repository. Review the files and commit them yourself. `init` does not commit or push. Its permission rules limit the agent to those files, but the runner enforces that only by checking afterwards: any other changed file is listed for you to revert.
+
+### Preview domain
+
+A quick tunnel gets a new name for every preview, and that name can take minutes to appear in DNS. With a domain of your own on Cloudflare, each request gets the address `https://nooted-<random>.<domain>`, which works as soon as its dev server does. The random part is 128 bits from a cryptographic source. A request keeps its address until it is finished, also when the dev server, the tunnel or the runner restarts. One `cloudflared` serves all previews and hands every request to the runner, which passes each address to the right dev server, WebSockets included. Any other name under the domain gets a "no preview here" page.
+
+Anyone who has a preview's address can open it. **Use a domain that hosts nothing else**: all previews on it count as the same site to a browser, so one preview can set cookies that the others, and anything else on the domain, receive.
+
+Set it up once, with `example.com` standing for your domain:
+
+1. Create a named tunnel. This needs `cloudflared tunnel login` first, and prints the tunnel's id and the path of its credentials file.
+
+   ```sh
+   cloudflared tunnel create nooted-previews
+   ```
+
+2. In the Cloudflare dashboard, open the DNS records of `example.com` and add a **proxied** `CNAME` record with name `*` and target `<tunnel id>.cfargotunnel.com`. Do not use `cloudflared tunnel route dns` for this: it creates the record in the zone you chose at `cloudflared tunnel login`, which may be another domain.
+3. Add this to the runner config and restart the runner:
+
+   ```json
+   "previewDomain": {
+     "domain": "example.com",
+     "credentialsFile": "/home/me/.cloudflared/<tunnel id>.json"
+   }
+   ```
+
+At startup `run` checks that an unused name under the domain reaches it, and warns when the name does not resolve, the tunnel is not connected, another runner answered or something else did. It does not fall back to quick tunnels. `doctor` runs the same check. The shared `cloudflared` writes to `logs/preview-domain/tunnel.log`.
+
+- Cloudflare's free certificate covers one level only, so use the domain itself (`*.example.com`), not a name under it (`*.preview.example.com`).
+- One runner per tunnel. Two runners on one tunnel would get each other's visitors, so create a second tunnel and domain for a second machine.
+- The wildcard does not affect records that exist: they win over `*`.
+- The credentials file holds the tunnel's secret. The runner passes its path to `cloudflared` only.
+- To go back to quick tunnels, remove `previewDomain` and restart.
 
 ### NOOTED.md
 

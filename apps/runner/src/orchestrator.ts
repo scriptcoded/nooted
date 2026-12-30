@@ -10,8 +10,9 @@ import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
 import type { AgentActivityState, ChangeEntry, NootedClient } from './nooted-client.ts'
 import { sameOrigin } from './origin.ts'
+import { previewHostFor } from './preview-domain.ts'
 import { DEFAULT_COST_LIMIT_USD, type ProjectRegistry, type ResolvedProject } from './projects.ts'
-import { describeFailedCheck, isolationEnv, SlotsExhaustedError, tailLines, type PreviewRunner, type SlotAllocator } from './procs.ts'
+import { commandEnv, describeFailedCheck, isolationEnv, SlotsExhaustedError, tailLines, type PreviewRunner, type SlotAllocator } from './procs.ts'
 import { systemPrompt, turnPrompt } from './prompt.ts'
 import type { ReleaseFn, ReleaseOutcome } from './release-types.ts'
 import type { RunningProcess } from './spawn.ts'
@@ -24,6 +25,8 @@ import { branchFor, type WorktreeManager } from './worktree.ts'
 const STEP_TIMEOUT_MS = 10 * 60_000
 const PREPARE_RETRY_MS = 60_000
 const PUSH_RETRY_MS = 30_000
+/** Pause between probes of an address that did not answer in time. */
+const LATE_PROBE_MS = 15_000
 const MAX_COMMENT = 4000
 const DEFAULT_TODO = 'Reply with a comment, or change the status of this request, and the runner will pick it up again.'
 
@@ -90,6 +93,8 @@ export type OrchestratorDeps = {
   slots: SlotAllocator
   preview: PreviewRunner
   tunnels: TunnelManager
+  /** Set when previews are served under the user's own domain: each request then has a lasting host name. */
+  previewDomain?: string
   agent: Pick<AgentDriver, 'runTurn'>
   tools: Pick<ToolServer, 'registerSession'>
   release: ReleaseFn
@@ -344,7 +349,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   /**
    * cloudflared prints the URL before the tunnel has connected. The URL is published at once with status 'connecting'
    * (so there is a link right away), then a background wait polls until the tunnel answers ('ready') or gives up after 90 s
-   * ('unreachable'). The wait is replaced by a newer URL (tunnel restart) and cancelled by stopProcesses (teardown, shutdown);
+   * ('unreachable'), after which it goes on at a slower pace and can still say 'ready'. The wait is replaced by a newer URL (tunnel restart) and cancelled by stopProcesses (teardown, shutdown);
    * a stale wait never sets a status on a newer URL.
    */
   function onTunnelUrl(id: string, url: string): void {
@@ -371,19 +376,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         else logger.info(`${id}: preview URL ${url} (connecting)`)
         await setStatus('connecting')
         if (!current()) return
-        const r = await waitForTunnel({
-          url,
-          signal: ac.signal,
-          now,
-          ...(deps.fetch ? { fetch: deps.fetch } : {}),
-          ...(deps.sleep ? { sleep: deps.sleep } : {}),
-        }).catch(() => 'cancelled' as const)
+        const wait = (pace: { timeoutMs?: number; intervalMs?: number } = {}) =>
+          waitForTunnel({
+            url,
+            signal: ac.signal,
+            now,
+            ...pace,
+            ...(deps.fetch ? { fetch: deps.fetch } : {}),
+            ...(deps.sleep ? { sleep: deps.sleep } : {}),
+          }).catch(() => 'cancelled' as const)
+        const r = await wait()
         if (l.tunnelAbort === ac) l.tunnelWaiting = false
         if (r === 'cancelled' || !current()) return
-        l.tunnelAbort = undefined
         if (r === 'timeout') logger.warn(`${id}: tunnel URL did not answer within 90s; marked not responding`)
         await setStatus(r === 'ready' ? 'ready' : 'unreachable')
         if (!running.has(id)) rest(id)
+        if (r === 'ready' || !current()) return
+        // Not tracked: it may go on for as long as the preview runs, and stopProcesses cancels it.
+        void wait({ timeoutMs: Infinity, intervalMs: LATE_PROBE_MS }).then((late) => {
+          if (late !== 'ready' || !current()) return
+          logger.info(`${id}: preview URL ${url} answers now`)
+          return track(setStatus('ready'))
+        })
       })().catch((e) => logger.error(`${id}: waiting for the tunnel failed: ${errMsg(e)}`)),
     )
   }
@@ -422,10 +436,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (!manifest?.teardown) return
     const l = live(id)
     const port = l.port ?? deps.slots.portFor(req.slot)
-    const env = isolationEnv({ slot: req.slot, port, itemId: req.itemId, manifestEnv: manifest.env })
+    const previewHost = previewHostFor(state, deps.previewDomain, id)
+    const env = isolationEnv({ slot: req.slot, port, itemId: req.itemId, manifestEnv: manifest.env, previewHost })
     const cwd = req.worktreePath && pathExists(req.worktreePath) ? req.worktreePath : p.repo
     try {
-      const r = await deps.preview.runStep(manifest.teardown, cwd, { ...process.env, ...env }, rlog(req, 'preview'), STEP_TIMEOUT_MS)
+      const r = await deps.preview.runStep(manifest.teardown, cwd, commandEnv(env), rlog(req, 'preview'), STEP_TIMEOUT_MS)
       if (r.code !== 0) logger.warn(`${id}: manifest teardown exited ${r.code}`)
     } catch (e) {
       logger.warn(`${id}: manifest teardown failed: ${errMsg(e)}`)
@@ -497,8 +512,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       port = deps.slots.portFor(slot)
     }
     act(id, 'starting_preview', ACTIVITY_TEXT.startingPreview)
-    const env = isolationEnv({ slot, port, itemId: req.itemId, manifestEnv: manifest.env })
-    const procEnv = { ...process.env, ...env }
+    // Chosen before anything runs, so that every preview command can be told.
+    const previewHost = previewHostFor(state, deps.previewDomain, id)
+    const env = isolationEnv({ slot, port, itemId: req.itemId, manifestEnv: manifest.env, previewHost })
+    const procEnv = commandEnv(env)
     const cwd = req.worktreePath
     const sink = rlog(req, 'preview')
     l.port = port
@@ -547,6 +564,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     l.tunnel = deps.tunnels.open({
       port,
+      ...(previewHost ? { host: previewHost } : {}),
       logSink: rlog(req, 'tunnel'),
       onUrl: (url) => onTunnelUrl(id, url),
     })

@@ -39,6 +39,8 @@ export type TrackedRequest = {
   sessionId: string
   slot: number | null
   previewUrl: string | null
+  /** This request's host name under the preview domain, kept for as long as it is tracked. */
+  previewHost?: string | null
   reviewedSha: string | null
   /** Latest human comment time already handed to the agent. */
   handledCommentAt: number

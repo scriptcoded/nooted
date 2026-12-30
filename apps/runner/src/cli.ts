@@ -7,11 +7,12 @@ import { adoptLegacyAuth, authFileFor, login as defaultLogin, NeedsLoginError } 
 import { createRepoLock, isGitAddress, parseGitAddress, repoName } from './clones.ts'
 import { defaultPaths, legacyOriginOf, loadConfig, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
-import { defaultDoctorDeps, runDoctor } from './doctor.ts'
+import { checkDomain, defaultDoctorDeps, runDoctor } from './doctor.ts'
 import type { DoctorDeps } from './doctor.ts'
 import { runInit } from './init.ts'
 import { NoUsableOriginError } from './orchestrator.ts'
 import { normalizeOrigin, sameOrigin } from './origin.ts'
+import { readTunnelId } from './preview-domain.ts'
 import { createProjectRegistry } from './projects.ts'
 import { createBasics, createClones, createRuntime, enqueueAdoption, resolveDirs } from './runtime.ts'
 import type { Runtime, RuntimeOptions } from './runtime.ts'
@@ -430,14 +431,26 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
           config = loadConfig(configPath)
         } catch (e) {
           if (args.config) throw e
+          // The other checks still work without a config, but a broken preview domain has to be said.
+          if (errMsg(e).includes('previewDomain')) deps.stderr(`${errMsg(e)}\n`)
         }
         const dirs = config ? resolveDirs(config, deps.env) : { ...defaultPaths(deps.env) }
+        const doctorDeps = deps.doctor ?? defaultDoctorDeps()
+        const previewDomain = config?.previewDomain
+          ? { domain: config.previewDomain.domain, tunnelId: readTunnelId(config.previewDomain.credentialsFile) }
+          : undefined
         const store = createStateStore(dirs.stateFile, Date.now, { ...(config && legacyOriginOf(config) ? { legacyOrigin: legacyOriginOf(config)! } : {}) })
         store.load()
         const requests = store.list()
         if (requests.length === 0) {
-          deps.stdout(`No tracked requests (${dirs.stateFile}); nothing to check.\n`)
-          return 1
+          if (!previewDomain) {
+            deps.stdout(`No tracked requests (${dirs.stateFile}); nothing to check.\n`)
+            return 1
+          }
+          // The domain can be checked before there is any request.
+          const domain = await checkDomain({ domain: previewDomain, logDir: dirs.logDir }, doctorDeps)
+          deps.stdout(`No tracked requests (${dirs.stateFile}).\n${domain.line}\n`)
+          return domain.ok ? 0 : 1
         }
         const want = args.positionals[0]
         let chosen: (typeof requests)[number]
@@ -451,7 +464,10 @@ export async function main(argv: string[], deps: CliDeps = defaultDeps()): Promi
           if (found.length > 1) return usage(`${want} matches several requests (${found.map((r) => r.itemId).join(', ')}); give more of the id.`)
           chosen = found[0]!
         }
-        const report = await runDoctor({ request: chosen, portBase: config?.portBase ?? 4900, logDir: dirs.logDir }, deps.doctor ?? defaultDoctorDeps())
+        const report = await runDoctor(
+          { request: chosen, portBase: config?.portBase ?? 4900, logDir: dirs.logDir, ...(previewDomain ? { previewDomain } : {}) },
+          doctorDeps,
+        )
         deps.stdout(report.lines.join('\n') + '\n')
         return report.ok ? 0 : 1
       }

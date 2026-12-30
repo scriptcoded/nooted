@@ -48,19 +48,28 @@ export function createSlotAllocator(opts: { portBase: number; portCount: number 
   }
 }
 
-/** Manifest env first; NOOTED_* always win. */
+/** Manifest env first; NOOTED_* always win. NOOTED_PREVIEW_HOST is set only when the preview's host name is known. */
 export function isolationEnv(opts: {
   slot: number
   port: number
   itemId: string
   manifestEnv?: Record<string, string>
+  previewHost?: string | undefined
 }): Record<string, string> {
+  const { NOOTED_PREVIEW_HOST: _, ...manifestEnv } = opts.manifestEnv ?? {}
   return {
-    ...opts.manifestEnv,
+    ...manifestEnv,
+    ...(opts.previewHost ? { NOOTED_PREVIEW_HOST: opts.previewHost } : {}),
     NOOTED_SLOT: String(opts.slot),
     NOOTED_PORT: String(opts.port),
     NOOTED_ITEM: opts.itemId,
   }
+}
+
+/** The environment of a preview command: the runner's own, without a preview host it did not set, plus the isolation env. */
+export function commandEnv(isolation: Record<string, string>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { NOOTED_PREVIEW_HOST: _, ...own } = base
+  return { ...own, ...isolation }
 }
 
 export type WaitReadyOptions = {

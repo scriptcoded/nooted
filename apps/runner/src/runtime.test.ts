@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -146,5 +147,60 @@ describe('runtime', () => {
     assert.deepEqual(said, [`Cloning ${address}…`])
     assert.equal(readdirSync(join(dir, 'state', 'repos')).length, 1)
     await runtime.close()
+  })
+})
+
+describe('runtime with a preview domain', () => {
+  it('starts the shared tunnel and checks the domain only in run(), and stops the tunnel on close', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rt-'))
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const credentialsFile = join(dir, 'tunnel.json')
+    writeFileSync(credentialsFile, JSON.stringify({ TunnelID: '0b5c6f2a-1d3e-4a7b-9c8d-2e4f6a8b0c1d', TunnelSecret: 'c2VjcmV0' }))
+    const argsFile = join(dir, 'args')
+    const cloudflared = join(dir, 'cloudflared')
+    writeFileSync(cloudflared, `#!/bin/sh\necho "$$ $*" >> "${argsFile}"\necho "stub tunnel up"\nexec sleep 30\n`)
+    chmodSync(cloudflared, 0o755)
+    const configFile = join(dir, 'config.json')
+    writeFileSync(
+      configFile,
+      JSON.stringify({
+        url: 'https://nooted.test',
+        projects: [{ id: 'p1', repo }],
+        stateDir: join(dir, 'state'),
+        pollIntervalMs: 50,
+        previewDomain: { domain: 'example.com', credentialsFile },
+      }),
+    )
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
+    const lines: string[] = []
+    // Stands in for the public side: what the tunnel would hand to the router.
+    const publicSide = (async (url: string) => {
+      const port = /--url http:\/\/127\.0\.0\.1:(\d+)/.exec(existsSync(argsFile) ? readFileSync(argsFile, 'utf8') : '')?.[1]
+      if (!port) return new Response('error code: 1033', { status: 530 })
+      return new Promise<Response>((resolve, reject) => {
+        request({ host: '127.0.0.1', port, headers: { host: new URL(url).host }, agent: false }, (res) => {
+          res.resume()
+          resolve(new Response(null, { status: res.statusCode!, headers: res.headers as Record<string, string> }))
+        })
+          .on('error', reject)
+          .end()
+      })
+    }) as typeof fetch
+    const runtime = await createRuntime(loadConfig(configFile), { dryRun: true, env, cloudflared, fetch: publicSide, echo: (l) => lines.push(l) })
+    assert.equal(existsSync(argsFile), false, 'nothing starts before run()')
+    const abort = new AbortController()
+    const running = runtime.orchestrator.run(abort.signal)
+    for (let i = 0; i < 600 && !lines.some((l) => l.includes('reaches this runner')); i++) await new Promise((r) => setTimeout(r, 25))
+    abort.abort()
+    await running
+    await runtime.orchestrator.shutdown()
+    await runtime.close()
+    assert.ok(lines.some((l) => l.includes('Preview domain example.com reaches this runner')), lines.join(''))
+    const pid = Number(readFileSync(argsFile, 'utf8').split(' ')[0])
+    assert.throws(() => process.kill(pid, 0), 'cloudflared is gone')
+    const log = readFileSync(join(dir, 'state', 'logs', 'preview-domain', 'tunnel.log'), 'utf8')
+    assert.match(log, /stub tunnel up/)
+    assert.doesNotMatch(lines.join('') + log, /c2VjcmV0/)
   })
 })

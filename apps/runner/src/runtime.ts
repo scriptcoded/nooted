@@ -13,18 +13,20 @@ import { createLogger, createRedactor } from './log.ts'
 import type { Logger, Redactor } from './log.ts'
 import { loadGuidance, loadManifest } from './manifest.ts'
 import { normalizeOrigin, originSlug } from './origin.ts'
+import { checkPreviewDomain, previewHostFor, readTunnelId, SHARED_LOG_ID, sharedTunnelLog } from './preview-domain.ts'
 import { createOrchestrator } from './orchestrator.ts'
 import type { Orchestrator } from './orchestrator.ts'
 import { createPreviewRunner, createSlotAllocator, isolationEnv } from './procs.ts'
 import type { PreviewRunner, SlotAllocator } from './procs.ts'
 import { createProjectRegistry } from './projects.ts'
+import { createPreviewRouter } from './router.ts'
 import { createReleaser } from './release.ts'
 import { createBrowserManager, createScreenshotService } from './screenshot.ts'
 import { createSpawner } from './spawn.ts'
 import type { Spawner } from './spawn.ts'
 import { createStateStore, requestKey } from './state.ts'
 import { createToolServer } from './tools.ts'
-import { createTunnelManager } from './tunnel.ts'
+import { createNamedTunnelManager, createTunnelManager } from './tunnel.ts'
 import { createWorktreeManager } from './worktree.ts'
 import type { WorktreeManager } from './worktree.ts'
 
@@ -34,6 +36,9 @@ export type RuntimeOptions = {
   env?: NodeJS.ProcessEnv
   /** Receives every runner log line (already redacted), e.g. to mirror it on stderr. */
   echo?: (line: string) => void
+  /** For tests: the cloudflared to run and the fetch of the preview domain check. */
+  cloudflared?: string
+  fetch?: typeof fetch
 }
 
 export type Runtime = {
@@ -150,7 +155,26 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
   const projects = createProjectRegistry({ config, spawner, clones, log: { write: (c) => logger.warn(c.trimEnd()) } })
   // Every call goes through the registry's guard, so a login problem marks only that origin.
   const nootedFor = (origin: string) => guardedClient(clients, origin)
-  const tunnels = createTunnelManager({ spawner, log: logger })
+  const domain = config.previewDomain
+  const binary = opts.cloudflared ? { binary: opts.cloudflared } : {}
+  const logFile = sharedTunnelLog(dirs.logDir)
+  const router = createPreviewRouter()
+  const shared = domain
+    ? createNamedTunnelManager({
+        spawner,
+        log: logger,
+        router,
+        tunnelId: readTunnelId(domain.credentialsFile),
+        credentialsFile: domain.credentialsFile,
+        configFile: join(dirs.stateDir, 'cloudflared.yml'),
+        logSink: logger.forRequest(SHARED_LOG_ID, 'tunnel'),
+        logFile,
+        ...binary,
+      })
+    : null
+  const tunnels = shared ?? createTunnelManager({ spawner, log: logger, ...binary })
+  /** Ends the startup check of the preview domain. */
+  const checking = new AbortController()
 
   const browser = createBrowserManager({
     ...(config.chromiumPath ? { chromiumPath: config.chromiumPath } : {}),
@@ -203,6 +227,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
         port: slots.portFor(request.slot),
         itemId: request.itemId,
         manifestEnv: loadManifest(request.settings.repo)?.env,
+        previewHost: previewHostFor(state, domain?.domain, requestKey(request.origin, request.itemId)),
       })
     },
     previewRunner: preview,
@@ -224,6 +249,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     slots,
     preview,
     tunnels,
+    ...(domain ? { previewDomain: domain.domain } : {}),
     agent: trackedAgent,
     tools,
     release,
@@ -264,6 +290,19 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
   const orchestrator: Orchestrator = {
     ...inner,
     async run(signal) {
+      if (shared && domain) {
+        await shared.start()
+        // In the background: a slow or broken domain must not delay the work.
+        void checkPreviewDomain({
+          domain: domain.domain,
+          tunnelId: readTunnelId(domain.credentialsFile),
+          router,
+          log: logger,
+          logFile,
+          signal: AbortSignal.any([signal, checking.signal]),
+          ...(opts.fetch ? { fetch: opts.fetch } : {}),
+        })
+      }
       await drainInbox()
       const timer = setInterval(() => void drainInbox(), 2000)
       try {
@@ -285,6 +324,8 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     },
     async close() {
       agent.abortAll()
+      checking.abort()
+      await shared?.close()
       // Bounded: a git call that stop() does not reach must not hold up the exit.
       clones.stop()
       await Promise.race([clones.idle(), new Promise((r) => setTimeout(r, 5000).unref())])

@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { originSlug } from './origin.ts'
+import { classifyDomainAnswer, describeDomainProblem, previewName, sharedTunnelLog, type DomainInfo } from './preview-domain.ts'
+import { ROUTER_HEADER } from './router.ts'
 import type { TrackedRequest } from './state.ts'
 import { classifyTunnelAnswer, probeUrl } from './tunnel-ready.ts'
 
@@ -18,6 +20,8 @@ export type DoctorOptions = {
   portBase: number
   logDir: string
   probeTimeoutMs?: number
+  /** Set when previews are served under the user's own domain. */
+  previewDomain?: DomainInfo
 }
 
 export type DoctorReport = { lines: string[]; ok: boolean }
@@ -70,6 +74,14 @@ const oneLine = (s: string, max = 160) => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t
 }
 
+/** Whether a name nobody uses under the preview domain reaches a runner's router: one PASS or FAIL line. */
+export async function checkDomain(o: { domain: DomainInfo; logDir: string; probeTimeoutMs?: number }, deps: Pick<DoctorDeps, 'fetch'>): Promise<{ line: string; ok: boolean }> {
+  const answer = await probeUrl(deps.fetch, `https://${previewName()}.${o.domain.domain}/`, o.probeTimeoutMs ?? 10_000)
+  const v = classifyDomainAnswer(answer)
+  if (v.kind === 'ok') return { line: `PASS  preview domain: an unused name under ${o.domain.domain} reaches a Nooted runner`, ok: true }
+  return { line: `FAIL  preview domain: ${describeDomainProblem(v, o.domain, sharedTunnelLog(o.logDir))}`, ok: false }
+}
+
 /** One PASS/FAIL/SKIP line per check, then hints and the log paths. FAIL anywhere makes `ok` false. */
 export async function runDoctor(o: DoctorOptions, deps: DoctorDeps): Promise<DoctorReport> {
   const r = o.request
@@ -108,6 +120,12 @@ export async function runDoctor(o: DoctorOptions, deps: DoctorDeps): Promise<Doc
     }
   }
 
+  if (o.previewDomain) {
+    const domain = await checkDomain({ domain: o.previewDomain, logDir: o.logDir, ...(o.probeTimeoutMs ? { probeTimeoutMs: o.probeTimeoutMs } : {}) }, deps)
+    if (!domain.ok) ok = false
+    lines.push(domain.line)
+  }
+
   // (d) the preview URL
   let tunnelOk = true
   if (!r.previewUrl) {
@@ -122,7 +140,11 @@ export async function runDoctor(o: DoctorOptions, deps: DoctorDeps): Promise<Doc
       check(
         'FAIL',
         'preview URL',
-        verdict === 'not_connected'
+        a.kind === 'answer' && a.headers[ROUTER_HEADER] === 'no-preview'
+          ? `${r.previewUrl}: a Nooted runner answered that it has no preview there (the preview is not up, or another runner is on the same tunnel)`
+          : a.kind === 'answer' && a.headers[ROUTER_HEADER] === 'unavailable'
+          ? `${r.previewUrl}: the runner could not reach the dev server`
+          : verdict === 'not_connected'
           ? `${r.previewUrl} answered HTTP ${a.kind === 'answer' ? a.status : '?'}: the tunnel is up but not connected yet`
           : `${r.previewUrl}: the tunnel is not reachable (${a.kind === 'error' ? oneLine(a.message) : '?'})`,
       )
@@ -131,6 +153,8 @@ export async function runDoctor(o: DoctorOptions, deps: DoctorDeps): Promise<Doc
 
   // (e) hints and logs
   const logs = requestLogPaths(o.logDir, r)
+  // With a preview domain the one cloudflared writes to its own log.
+  if (o.previewDomain) logs.tunnel = sharedTunnelLog(o.logDir)
   const tailOf = (label: string, path: string) => {
     const t = deps.tail(path, 5)
     lines.push(t ? `Last lines of ${label} (${path}):` : `No ${label} to show (${path} is missing or unreadable).`)

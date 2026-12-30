@@ -48,3 +48,10 @@ describe('waitForTunnel', () => {
     assert.equal(await p2, 'cancelled')
   })
 })
+
+describe('a preview domain router\'s own pages', () => {
+  it('are not the app answering', () => {
+    assert.equal(classifyTunnelAnswer(ans(404, { 'x-nooted-router': 'no-preview' })), 'not_connected')
+    assert.equal(classifyTunnelAnswer(ans(502, { 'x-nooted-router': 'unavailable' })), 'not_connected')
+  })
+})

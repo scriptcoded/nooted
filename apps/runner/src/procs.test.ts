@@ -3,7 +3,8 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
 import type { Logger } from './log.ts'
-import { createPreviewRunner, describeFailedCheck, createSlotAllocator, isolationEnv, SlotsExhaustedError } from './procs.ts'
+import { agentEnv } from './agent.ts'
+import { commandEnv, createPreviewRunner, describeFailedCheck, createSlotAllocator, isolationEnv, SlotsExhaustedError } from './procs.ts'
 import { createSpawner } from './spawn.ts'
 
 const cwd = process.cwd()
@@ -149,5 +150,16 @@ describe('startServer', () => {
       }
     }
     assert.ok(dead)
+  })
+})
+
+describe('NOOTED_PREVIEW_HOST', () => {
+  it('is the runner\'s to set', () => {
+    const base = { slot: 1, port: 4901, itemId: 'r1', manifestEnv: { NOOTED_PREVIEW_HOST: 'from-manifest' } }
+    assert.ok(!('NOOTED_PREVIEW_HOST' in isolationEnv(base)))
+    assert.equal(isolationEnv({ ...base, previewHost: 'a.example.com' }).NOOTED_PREVIEW_HOST, 'a.example.com')
+    assert.ok(!('NOOTED_PREVIEW_HOST' in commandEnv(isolationEnv(base), { NOOTED_PREVIEW_HOST: 'inherited' })))
+    assert.ok(!('NOOTED_PREVIEW_HOST' in agentEnv({ NOOTED_PREVIEW_HOST: 'inherited' })))
+    assert.equal(agentEnv({}, { NOOTED_PREVIEW_HOST: 'a.example.com' }).NOOTED_PREVIEW_HOST, 'a.example.com')
   })
 })

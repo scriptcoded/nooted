@@ -6,7 +6,7 @@ import type { Logger } from './log.ts'
 import { REPO_CONFIG_PATH, RepoConfigError, parseRepoSettings } from './repo-config.ts'
 import { MANIFEST_PATH, ManifestError, parseManifest } from './manifest.ts'
 import type { PreviewManifest } from './manifest.ts'
-import { describeFailedCheck, isolationEnv } from './procs.ts'
+import { commandEnv, describeFailedCheck, isolationEnv } from './procs.ts'
 import type { PreviewRunner, SlotAllocator } from './procs.ts'
 import { initPrompt } from './prompt.ts'
 import type { RunningProcess, Spawner } from './spawn.ts'
@@ -256,7 +256,7 @@ async function validatePreview(deps: InitDeps, project: InitProject, manifest: P
     // Not guarded: an interrupt must not leave a created worktree unknown to the teardown below.
     worktree = (await deps.worktrees.create({ repo, branch })).path
     say(`  ${worktree} (branch ${branch}, port ${a.port})`)
-    env = { ...process.env, ...isolationEnv({ slot, port: a.port, itemId, manifestEnv: manifest.env }) }
+    env = commandEnv(isolationEnv({ slot, port: a.port, itemId, manifestEnv: manifest.env }))
 
     if (manifest.requires?.length) {
       say('Running requires checks...')

@@ -42,6 +42,7 @@ type Opts = {
   second?: boolean
   /** Settings of the default project (p1 on ORIGIN). */
   project?: Partial<ResolvedProject>
+  previewDomain?: string
   /** Extra orchestrator dependencies (lock, clones). */
   deps?: Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones'>
 }
@@ -234,17 +235,23 @@ function harness(o: Opts = {}) {
   const steps: string[] = []
   const servers: { killed: boolean; kill: () => Promise<void> }[] = []
   const logs: string[] = []
+  const envs: { cmd: string; env: NodeJS.ProcessEnv }[] = []
   const previewCtl = { failChecks: [] as FailedCheck[], notReady: false }
   const preview = {
     steps,
     servers,
-    runChecks: async () => previewCtl.failChecks,
-    runStep: async (cmd: string) => {
+    runChecks: async (_r: unknown, _cwd: string, env: NodeJS.ProcessEnv) => {
+      envs.push({ cmd: 'requires', env })
+      return previewCtl.failChecks
+    },
+    runStep: async (cmd: string, _cwd: string, env: NodeJS.ProcessEnv) => {
+      envs.push({ cmd, env })
       steps.push(cmd)
       if (cmd === 'drop-db') events.push('teardown')
       return { code: 0, stdout: '', stderr: '', signal: null, timedOut: false }
     },
-    startServer: () => {
+    startServer: (cmd: string, _cwd: string, env: NodeJS.ProcessEnv) => {
+      envs.push({ cmd, env })
       const s = {
         killed: false,
         pid: 1,
@@ -267,9 +274,11 @@ function harness(o: Opts = {}) {
   const tunnels = {
     tunnelUrls,
     tunnelHandles,
-    open: (opts: { port: number; onUrl(u: string): void }) => {
+    hosts: [] as (string | undefined)[],
+    open: (opts: { port: number; host?: string; onUrl(u: string): void }) => {
       tunnelUrls.push(opts.onUrl)
-      opts.onUrl(`https://t${tunnelUrls.length}.trycloudflare.com`)
+      tunnels.hosts.push(opts.host)
+      opts.onUrl(opts.host ? `https://${opts.host}` : `https://t${tunnelUrls.length}.trycloudflare.com`)
       const h = { closed: false, close: async () => void (h.closed = true) }
       tunnelHandles.push(h)
       return h
@@ -327,6 +336,7 @@ function harness(o: Opts = {}) {
     fetchCtl.calls.push(url)
     return fetchCtl.respond(url, fetchCtl.calls.filter((u) => u === url).length)
   }) as unknown as typeof fetch
+  const lateProbes: (() => void)[] = []
   const timer = { fn: null as (() => void) | null, ms: 0, starts: 0, cancels: 0 }
   const activityTimer = (fn: () => void, ms: number) => {
     timer.fn = fn
@@ -358,6 +368,7 @@ function harness(o: Opts = {}) {
     slots,
     preview,
     tunnels,
+    ...(o.previewDomain ? { previewDomain: o.previewDomain } : {}),
     agent,
     tools,
     release,
@@ -369,7 +380,8 @@ function harness(o: Opts = {}) {
     },
     ...(o.dryRun ? { dryRun: true } : {}),
     now,
-    sleep: async () => {},
+    // The slow checks of an address that is late wait here until a test lets one through.
+    sleep: (ms: number) => (ms >= 15_000 ? new Promise<void>((r) => void lateProbes.push(r)) : Promise.resolve()),
     activityTimer,
     fetch: fakeFetch,
     newSessionId: (() => {
@@ -408,6 +420,8 @@ function harness(o: Opts = {}) {
     unregistered,
     timer,
     fetchCtl,
+    lateProbes,
+    envs,
     /** The activity states reported for an item, in order (heartbeat repeats included). */
     reports: (id: string, on = nooted) => on.activity.filter((a) => a.id === id),
     /** Fire the heartbeat timer once and let the sends finish. */
@@ -1968,7 +1982,7 @@ describe('publishing the tunnel URL', () => {
     h.fetchCtl.respond = async () => notConnected()
     await toReview(h)
     assert.deepEqual(h.nooted.previewUrls.map((p) => p.status), ['connecting', 'unreachable'])
-    assert.equal(h.fetchCtl.calls.length, 61, '90 s at 1.5 s intervals')
+    assert.equal(h.fetchCtl.calls.length, 62, '90 s at 1.5 s intervals, then the first of the slow checks')
     assert.ok(h.logs.some((l) => l.includes('tunnel URL did not answer within 90s; marked not responding')))
   })
 
@@ -2049,5 +2063,146 @@ describe('publishing the tunnel URL', () => {
     assert.equal(h.nooted.previewUrls.length, 2)
     assert.ok(h.logs.some((l) => l.includes('not published (request is approved or releasing)')))
     assert.equal(h.req('r1')!.previewUrl, 'https://t2.trycloudflare.com')
+  })
+})
+
+describe('an address that answers late', () => {
+  const notConnected = () => new Response('error code: 1033', { status: 530 })
+  const T1 = 'https://t1.trycloudflare.com'
+  const statuses = (h: ReturnType<typeof harness>) => h.nooted.previewUrls.map((p) => p.status)
+  const tickOver = async (h: ReturnType<typeof harness>) => {
+    h.lateProbes.shift()!()
+    for (let i = 0; i < 30; i++) await flush()
+  }
+  async function unanswered(o: Parameters<typeof harness>[0] = {}) {
+    const h = harness(o)
+    h.fetchCtl.respond = async () => notConnected()
+    await toReview(h)
+    assert.deepEqual(statuses(h), ['connecting', 'unreachable'])
+    for (let i = 0; i < 30; i++) await flush()
+    assert.equal(h.lateProbes.length, 1, 'waiting for the next slow check')
+    return h
+  }
+
+  it('is marked ready when it answers, after logging the timeout once', async () => {
+    const h = await unanswered()
+    assert.equal(h.reports('r1').at(-1)!.state, 'waiting', 'not left at "starting the preview"')
+    for (let i = 0; i < 3; i++) await tickOver(h)
+    assert.deepEqual(statuses(h), ['connecting', 'unreachable'])
+    h.fetchCtl.respond = async () => new Response('ok')
+    await tickOver(h)
+    await h.orch.idle()
+    assert.deepEqual(statuses(h), ['connecting', 'unreachable', 'ready'])
+    assert.equal(h.lateProbes.length, 0)
+    assert.equal(h.logs.filter((l) => l.includes('did not answer within 90s')).length, 1)
+  })
+
+  it('is no longer checked after teardown or shutdown', async () => {
+    for (const end of ['teardown', 'shutdown'] as const) {
+      const h = await unanswered()
+      if (end === 'teardown') {
+        h.patchEntry('r1', { status: 'dismissed' })
+        await h.settle()
+      } else await h.orch.shutdown()
+      const calls = h.fetchCtl.calls.length
+      h.fetchCtl.respond = async () => new Response('ok')
+      for (let i = 0; i < 30; i++) await flush()
+      for (const wake of h.lateProbes.splice(0)) wake()
+      for (let i = 0; i < 30; i++) await flush()
+      assert.equal(h.fetchCtl.calls.length, calls, end)
+      assert.deepEqual(statuses(h), ['connecting', 'unreachable'], end)
+    }
+  })
+
+  it('gives way to a newer address', async () => {
+    const h = await unanswered()
+    h.fetchCtl.respond = async () => new Response('ok')
+    h.tunnels.tunnelUrls[0]!('https://t2.trycloudflare.com')
+    await h.orch.idle()
+    const calls = h.fetchCtl.calls.length
+    await tickOver(h)
+    assert.equal(h.fetchCtl.calls.length, calls)
+    assert.deepEqual(
+      h.nooted.previewUrls.map((p) => `${p.url}|${p.status}`),
+      [`${T1}|connecting`, `${T1}|unreachable`, 'https://t2.trycloudflare.com|connecting', 'https://t2.trycloudflare.com|ready'],
+    )
+  })
+
+  it('is not published on an approved request', async () => {
+    const h = await unanswered({ dryRun: true })
+    h.releaseCtl.outcome = { kind: 'dry_run', message: 'would merge' }
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+    h.fetchCtl.respond = async () => new Response('ok')
+    await tickOver(h)
+    await h.orch.idle()
+    assert.deepEqual(statuses(h), ['connecting', 'unreachable'])
+  })
+})
+
+describe('preview domain', () => {
+  const HOST = /^nooted-[a-z2-7]{26}\.example\.com$/
+
+  it('chooses the address before any command and gives every one of them NOOTED_PREVIEW_HOST', async () => {
+    const h = harness({ previewDomain: 'example.com', manifest: parseManifest(`${MANIFEST_TEXT}requires:\n  - { name: db, check: "true" }\n`) })
+    await toReview(h)
+    const host = h.req('r1')!.previewHost!
+    assert.match(host, HOST)
+    assert.deepEqual(h.envs.map((e) => e.cmd), ['requires', 'pnpm i', 'migrate', 'node server.js'])
+    for (const e of h.envs) assert.equal(e.env.NOOTED_PREVIEW_HOST, host, e.cmd)
+    assert.equal(h.turns.at(-1)!.env!.NOOTED_PREVIEW_HOST, host)
+    assert.deepEqual(h.tunnels.hosts, [host])
+    assert.equal(h.req('r1')!.previewUrl, `https://${host}`)
+    assert.deepEqual(h.tools.registrations[0]!.previewOrigins(), ['http://127.0.0.1:4900', `https://${host}`])
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    const teardown = h.envs.at(-1)!
+    assert.equal(teardown.cmd, 'drop-db')
+    assert.equal(teardown.env.NOOTED_PREVIEW_HOST, host)
+    assert.equal(h.tunnels.tunnelHandles[0]!.closed, true)
+  })
+
+  it('gives two requests different addresses', async () => {
+    const h = harness({ previewDomain: 'example.com' })
+    await h.boot()
+    h.add('r1')
+    h.add('r2')
+    await h.settle()
+    h.patchEntry('r1', { status: 'in_progress' })
+    h.patchEntry('r2', { status: 'in_progress' })
+    await h.settle()
+    assert.notEqual(h.req('r1')!.previewHost, h.req('r2')!.previewHost)
+    assert.match(h.req('r2')!.previewHost!, HOST)
+  })
+
+  it('keeps the address when the runner restarts', async () => {
+    const first = harness({ previewDomain: 'example.com' })
+    await toReview(first)
+    const req = first.req('r1')!
+    await first.orch.shutdown()
+    const second = harness({ previewDomain: 'example.com' })
+    second.state.put({ ...req, previewUrl: `https://${req.previewHost}` })
+    second.add('r1', { status: 'in_progress' })
+    await second.settle()
+    assert.deepEqual(second.tunnels.hosts, [req.previewHost])
+    assert.equal(second.req('r1')!.previewHost, req.previewHost)
+  })
+
+  it('sets no NOOTED_PREVIEW_HOST with quick tunnels, whatever the runner itself has', async () => {
+    const before = process.env.NOOTED_PREVIEW_HOST
+    process.env.NOOTED_PREVIEW_HOST = 'inherited.example.com'
+    try {
+      const h = harness({ manifest: parseManifest(`${MANIFEST_TEXT}env:\n  NOOTED_PREVIEW_HOST: from-manifest\n`) })
+      await toReview(h)
+      h.patchEntry('r1', { status: 'dismissed' })
+      await h.settle()
+      assert.equal(h.envs.length, 4)
+      for (const e of h.envs) assert.ok(!('NOOTED_PREVIEW_HOST' in e.env), e.cmd)
+      assert.ok(!('NOOTED_PREVIEW_HOST' in h.turns.at(-1)!.env!))
+      assert.deepEqual(h.tunnels.hosts, [undefined])
+    } finally {
+      if (before === undefined) delete process.env.NOOTED_PREVIEW_HOST
+      else process.env.NOOTED_PREVIEW_HOST = before
+    }
   })
 })

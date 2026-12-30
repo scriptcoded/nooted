@@ -131,6 +131,8 @@ const ALWAYS_REMOVED = new Set([
   'SSH_ASKPASS',
   'GIT_SSH',
   'GIT_SSH_COMMAND',
+  // Only the runner says which host a preview has (through `extra`).
+  'NOOTED_PREVIEW_HOST',
 ])
 const SECRETISH = /(TOKEN|SECRET|PASSWORD|API_KEY)/i
 

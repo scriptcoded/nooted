@@ -607,6 +607,70 @@ describe('doctor', () => {
   })
 })
 
+describe('doctor with a preview domain', () => {
+  const HOST = 'nooted-aaaaaaaaaaaaaaaaaaaaaaaaaa.example.com'
+  function seed(requests: Partial<TrackedRequest>[]) {
+    const dir = mkdtempSync(join(tmpdir(), 'cred-'))
+    const credentialsFile = join(dir, 'tunnel.json')
+    writeFileSync(credentialsFile, JSON.stringify({ TunnelID: '0b5c6f2a-1d3e-4a7b-9c8d-2e4f6a8b0c1d', TunnelSecret: 'c2VjcmV0' }))
+    const s = setup({ previewDomain: { domain: 'example.com', credentialsFile } })
+    const store = createStateStore(join(defaultPaths(s.env).stateDir, 'state.json'))
+    store.load()
+    for (const r of requests) store.put(request(r))
+    store.save()
+    return s
+  }
+  const none = () => new Response('x', { status: 404, headers: { 'x-nooted-router': 'no-preview' } })
+  async function run(s: ReturnType<typeof setup>, answer: (url: string) => Response | Error) {
+    const f = fakes(s.env)
+    const probed: string[] = []
+    f.deps.doctor = {
+      fetch: (async (url: string) => {
+        probed.push(url)
+        const a = url.startsWith('http://127.0.0.1') ? new Response('ok') : answer(url)
+        if (a instanceof Error) throw a
+        return a
+      }) as unknown as typeof fetch,
+      runnerProcess: () => ({ running: true }),
+      exists: () => true,
+      tail: (path) => [`from ${path}`],
+    }
+    const code = await main(['doctor', '--config', s.configFile], f.deps)
+    return { code, out: f.out, probed }
+  }
+  const live = { itemId: 'abc12345', phase: 'review' as const, slot: 3, worktreePath: '/wt/abc', previewUrl: `https://${HOST}`, previewHost: HOST }
+  const unused = (url: string) => !url.includes(HOST)
+
+  it('passes when an unused name reaches a runner and the preview answers', async () => {
+    const r = await run(seed([live]), (url) => (unused(url) ? none() : new Response('app')))
+    assert.equal(r.code, 0)
+    assert.match(r.out, /^PASS  preview domain: an unused name under example\.com reaches a Nooted runner/m)
+    assert.ok(r.probed.some((u) => /^https:\/\/nooted-[a-z2-7]{26}\.example\.com\/$/.test(u) && unused(u)))
+  })
+
+  it('says what is wrong with the domain and shows the shared tunnel log', async () => {
+    const r = await run(seed([live]), () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }))
+    assert.equal(r.code, 1)
+    assert.match(r.out, /^FAIL  preview domain: \*\.example\.com does not resolve.*0b5c6f2a.*cfargotunnel\.com/m)
+    assert.match(r.out, /^  from .*preview-domain\/tunnel\.log/m)
+    assert.doesNotMatch(r.out, /c2VjcmV0|tunnel\.json/)
+  })
+
+  it('tells a missing route from a dead dev server', async () => {
+    const missing = await run(seed([live]), () => none())
+    assert.match(missing.out, /^FAIL  preview URL: .* a Nooted runner answered that it has no preview there/m)
+    const down = await run(seed([live]), (url) => (unused(url) ? none() : new Response('x', { status: 502, headers: { 'x-nooted-router': 'unavailable' } })))
+    assert.match(down.out, /^FAIL  preview URL: .* could not reach the dev server/m)
+  })
+
+  it('checks the domain with no tracked request', async () => {
+    const r = await run(seed([]), () => none())
+    assert.equal(r.code, 0)
+    assert.match(r.out, /No tracked requests[\s\S]*PASS  preview domain/)
+    assert.equal((await run(seed([]), () => new Response('error code: 1033', { status: 530 }))).code, 1)
+  })
+})
+
 describe('repos listed by address', () => {
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
   const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim()

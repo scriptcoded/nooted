@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -29,7 +30,9 @@ import { createSpawner } from './spawn.ts'
 import { createStateStore, projectKey, requestKey } from './state.ts'
 import type { TrackedRequest } from './state.ts'
 import { createToolServer } from './tools.ts'
-import { createTunnelManager } from './tunnel.ts'
+import { createPreviewRouter } from './router.ts'
+import { createNamedTunnelManager, createTunnelManager } from './tunnel.ts'
+import type { SharedTunnelManager } from './tunnel.ts'
 import { createWorktreeManager } from './worktree.ts'
 import type { WorktreeManager } from './worktree.ts'
 
@@ -74,6 +77,8 @@ type Options = {
   /** Legacy config shape: `url` + `projects[]` for site 0, `auth.json` and a version 1 state file. */
   legacy?: boolean
   wtShim?: boolean
+  /** Previews on this domain through one shared (stub) tunnel and the real router. */
+  previewDomain?: string
   /** Start `orchestrator.run()` in the background instead of stepping by hand. */
   run?: boolean
 }
@@ -118,7 +123,7 @@ async function startMulti(opts: Options) {
       const files: Record<string, string> = {
         'index.html': `<html><body><h1>Old heading ${spec.name}</h1></body></html>\n`,
         'serve.js':
-          "const http = require('http'), fs = require('fs')\nhttp.createServer((q, s) => { s.setHeader('content-type', 'text/html'); s.end(fs.readFileSync('index.html')) }).listen(Number(process.env.NOOTED_PORT), '127.0.0.1')\n",
+          "const http = require('http'), fs = require('fs')\nhttp.createServer((q, s) => { s.setHeader('content-type', 'text/html'); s.setHeader('x-preview-host', process.env.NOOTED_PREVIEW_HOST || 'none'); s.end(fs.readFileSync('index.html')) }).listen(Number(process.env.NOOTED_PORT), '127.0.0.1')\n",
         'NOOTED.md': `# Guidance\nKeep it small (${spec.name}).\n`,
         '.nooted/preview.yml': [
           'install: "true"',
@@ -322,7 +327,39 @@ async function startMulti(opts: Options) {
       pushRetryDelayMs: 0,
       sleep: async () => {},
     })
-    const tunnels = createTunnelManager({ spawner, log: logger, binary: cloudflared, backoffMs: 50 })
+    const router = createPreviewRouter()
+    const sharedPidFile = join(markers, 'shared-tunnel.pids')
+    let shared: SharedTunnelManager | null = null
+    if (opts.previewDomain) {
+      const binary = join(bin, 'cloudflared-named')
+      writeFileSync(binary, `#!/bin/sh\necho $$ >> "${sharedPidFile}"\nexec sleep 3600\n`)
+      chmodSync(binary, 0o755)
+      shared = createNamedTunnelManager({
+        spawner,
+        log: logger,
+        router,
+        tunnelId: '0b5c6f2a-1d3e-4a7b-9c8d-2e4f6a8b0c1d',
+        credentialsFile: join(root, 'tunnel.json'),
+        configFile: join(root, 'state', 'cloudflared.yml'),
+        logSink: { write() {} },
+        logFile: join(root, 'logs', 'tunnel.log'),
+        binary,
+      })
+      cleanups.push(() => shared!.close())
+    }
+    const tunnels = shared ?? createTunnelManager({ spawner, log: logger, binary: cloudflared, backoffMs: 50 })
+    /** What a visitor of a public address gets: the request the tunnel would hand to the router. */
+    const visit = (url: string) =>
+      new Promise<{ status: number; body: string; previewHost: string }>((resolve, reject) => {
+        const { host, pathname } = new URL(url)
+        httpRequest({ host: '127.0.0.1', port: router.port(), path: pathname, headers: { host }, agent: false }, (res) => {
+          let body = ''
+          res.on('data', (c) => (body += c))
+          res.on('end', () => resolve({ status: res.statusCode!, body, previewHost: String(res.headers['x-preview-host'] ?? '') }))
+        })
+          .on('error', reject)
+          .end()
+      })
     const orchestrator: Orchestrator = createOrchestrator({
       config: { maxActive: 4, pollIntervalMs: 10, commentDebounceMs: 0, turnTimeoutMs: 60_000, triageTimeoutMs: 60_000 },
       state,
@@ -336,6 +373,7 @@ async function startMulti(opts: Options) {
       slots,
       preview,
       tunnels,
+      ...(opts.previewDomain ? { previewDomain: opts.previewDomain } : {}),
       agent: trackedAgent,
       tools,
       release,
@@ -379,6 +417,8 @@ async function startMulti(opts: Options) {
       migratedKeys,
       authDir,
       legacyAuthFile,
+      visit,
+      sharedTunnelPids: () => readLines('shared-tunnel.pids').map(Number),
       get runError() {
         return runError
       },
@@ -715,6 +755,37 @@ describe('end to end: several Nooted origins and repos', () => {
       beta.fake.failRefresh = false
       await walkToReview(h, [beta])
       assert.equal(h.runError, null)
+    })
+  })
+})
+
+describe('preview domain', () => {
+  it('serves two previews at once through one tunnel, and drops one without disturbing the other', async () => {
+    await withMulti({ sites: [{ name: 'shop', fake: 0 }, { name: 'blog', fake: 1 }], previewDomain: 'example.com', wtShim: needWt !== false }, async (h) => {
+      const [shop, blog] = h.sites as [SiteRef, SiteRef]
+      const items = [h.add(shop), h.add(blog, 'req00002')]
+      await h.waitFor('both triaged', () => h.agentComments(shop).length > 0 && h.agentComments(blog, 'req00002').length > 0)
+      shop.world.setStatus(items[0]!.id, 'in_progress')
+      blog.world.setStatus(items[1]!.id, 'in_progress')
+      await h.waitFor('both in review', () => h.tracked(shop)?.phase === 'review' && h.tracked(blog, 'req00002')?.phase === 'review')
+      const a = h.tracked(shop)!
+      const b = h.tracked(blog, 'req00002')!
+      assert.notEqual(a.previewUrl, b.previewUrl)
+      for (const [r, site] of [[a, shop], [b, blog]] as const) {
+        assert.match(r.previewUrl!, /^https:\/\/nooted-[a-z2-7]{26}\.example\.com$/)
+        assert.equal(r.previewUrl, `https://${r.previewHost}`)
+        const page = await h.visit(r.previewUrl!)
+        assert.equal(page.status, 200)
+        assert.match(page.body, new RegExp(`New heading ${site.name}`))
+        assert.equal(page.previewHost, r.previewHost, 'the dev server was started with its own host name')
+      }
+      assert.equal(h.sharedTunnelPids().length, 1)
+      shop.world.setStatus(ITEM, 'dismissed')
+      await h.waitFor('the first torn down', () => h.tracked(shop) === undefined)
+      assert.equal((await h.visit(a.previewUrl!)).status, 404)
+      assert.equal((await h.visit(b.previewUrl!)).status, 200)
+      assert.equal(h.sharedTunnelPids().length, 1)
+      assert.deepEqual(h.failures(), [])
     })
   })
 })

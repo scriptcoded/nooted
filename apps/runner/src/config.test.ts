@@ -167,3 +167,33 @@ describe('defaultPaths', () => {
     assert.equal(p.stateDir, '/h/.local/state/nooted-runner')
   })
 })
+
+describe('previewDomain', () => {
+  const credentials = join(dir, 'tunnel.json')
+  writeFileSync(credentials, JSON.stringify({ TunnelID: '0b5c6f2a-1d3e-4a7b-9c8d-2e4f6a8b0c1d', TunnelSecret: 'c2VjcmV0' }))
+  const bad = join(dir, 'bad.json')
+  writeFileSync(bad, '{"TunnelSecret":"c2VjcmV0"')
+  const load = (previewDomain: unknown) => loadConfig(write({ url: 'http://x.io', projects: [{ id: 'p1', repo }], previewDomain }))
+
+  it('is optional and lowercases the domain', () => {
+    assert.equal(loadConfig(write({ url: 'http://x.io', projects: [{ id: 'p1', repo }] })).previewDomain, undefined)
+    assert.deepEqual(load({ domain: 'Previews-1.Example.COM', credentialsFile: credentials }).previewDomain, { domain: 'previews-1.example.com', credentialsFile: credentials })
+  })
+
+  it('rejects anything but a bare domain', () => {
+    for (const domain of ['', 'localhost', 'https://example.com', 'example.com/', 'example.com:443', '*.example.com', '.example.com', 'example.com.', '-a.com', 'a b.com', '10.0.0.1']) {
+      assert.throws(() => load({ domain, credentialsFile: credentials }), /previewDomain\.domain/, domain)
+    }
+    assert.throws(() => load({ domain: 'example.com', credentialsFile: credentials, extra: 1 }), /extra/)
+    assert.throws(() => load({ domain: 'example.com' }), /previewDomain\.credentialsFile/)
+  })
+
+  it('names the credentials field for an unusable file without printing it', () => {
+    for (const file of [join(dir, 'missing.json'), bad, 'relative.json']) {
+      assert.throws(
+        () => load({ domain: 'example.com', credentialsFile: file }),
+        (e: Error) => e.message.includes('previewDomain.credentialsFile') && !e.message.includes('c2VjcmV0'),
+      )
+    }
+  })
+})

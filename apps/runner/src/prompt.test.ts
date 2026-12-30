@@ -55,3 +55,10 @@ describe('initPrompt', () => {
     for (const k of ['*.trycloudflare.com', 'not known in advance', 'server.allowedHosts', 'CORS', 'Secure/SameSite', 'redirect URIs', 'HMR websocket', 'DESCRIBE', 'NOOTED_PORT being set']) assert.ok(s.includes(k), k)
   })
 })
+
+describe('initPrompt and the preview host', () => {
+  it('mentions NOOTED_PREVIEW_HOST and both kinds of address', () => {
+    const s = initPrompt('/repo')
+    for (const k of ['NOOTED_PREVIEW_HOST', 'preview domain', '*.trycloudflare.com']) assert.ok(s.includes(k), k)
+  })
+})

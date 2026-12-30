@@ -85,7 +85,7 @@ ${remotesLine(remotes)}
     KEY: value
   requires:             # optional, checks for shared services, each { name, check } where check is a shell command that exits 0 when satisfied
     - { name: postgres, check: "pg_isready" }
-Commands run through sh -c in the worktree with NOOTED_SLOT (small integer unique per live preview), NOOTED_PORT (the port to listen on) and NOOTED_ITEM (the request id) set.
+Commands run through sh -c in the worktree with NOOTED_SLOT (small integer unique per live preview), NOOTED_PORT (the port to listen on) and NOOTED_ITEM (the request id) set, and NOOTED_PREVIEW_HOST (the preview's public host name) when the runner serves previews on its own domain.
 
 NOOTED.md (plain markdown, shown to every agent working in this repo): explain how to run the app isolated per worktree: take ports from NOOTED_PORT, derive database names or state directories from NOOTED_SLOT so previews do not collide, which services are shared and must already be running, how to run the tests, and any conventions an agent should follow.
 
@@ -95,7 +95,7 @@ Base everything on what the repo actually contains; do not invent commands. When
 }
 
 function tunnelSection(): string {
-  return `Hostname of the preview: a person reaches each preview from a browser through an https *.trycloudflare.com hostname (a Cloudflare quick tunnel) that is not known in advance and differs per preview, while the dev server itself listens on $NOOTED_PORT. Check the repo for anything that depends on the hostname, for example the dev server's allowed-hosts list (e.g. Vite server.allowedHosts, which rejects unknown hosts with "Blocked request. This host is not allowed"), CORS or origin allowlists, cookie Secure/SameSite settings, absolute URLs or redirect URIs, and service-worker or HMR websocket host assumptions. You may NOT edit source files: DESCRIBE each one you find in NOOTED.md, with the exact file and a suggested minimal change, made conditional on NOOTED_PORT being set where possible so normal development behaviour does not change.
+  return `Hostname of the preview: a person reaches each preview from a browser over https, while the dev server itself listens on $NOOTED_PORT. The hostname depends on how the runner is set up. With a preview domain it is a random name under that domain, different for every request, and every preview command gets it in NOOTED_PREVIEW_HOST. Otherwise it is a *.trycloudflare.com name (a Cloudflare quick tunnel) that is not known in advance, and NOOTED_PREVIEW_HOST is not set. A repo should work both ways: allow the host in NOOTED_PREVIEW_HOST when it is set, next to .trycloudflare.com. Check the repo for anything that depends on the hostname, for example the dev server's allowed-hosts list (e.g. Vite server.allowedHosts, which rejects unknown hosts with "Blocked request. This host is not allowed"), CORS or origin allowlists, cookie Secure/SameSite settings, absolute URLs or redirect URIs, and service-worker or HMR websocket host assumptions. You may NOT edit source files: DESCRIBE each one you find in NOOTED.md, with the exact file and a suggested minimal change, made conditional on NOOTED_PORT being set where possible so normal development behaviour does not change.
 `
 }
 

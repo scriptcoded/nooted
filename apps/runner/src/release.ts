@@ -3,7 +3,7 @@ import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import * as gitOps from './git.ts'
 import type { LogSink } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
-import type { PreviewRunner } from './procs.ts'
+import { commandEnv, type PreviewRunner } from './procs.ts'
 import type { ReleaseFn, ReleaseOutcome } from './release-types.ts'
 import type { Spawner } from './spawn.ts'
 import type { RequestSettings, TrackedRequest } from './state.ts'
@@ -161,7 +161,7 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
         const res = await deps.previewRunner.runStep(
           manifest.test,
           wtPath,
-          { ...process.env, ...deps.isolationEnv(request) },
+          commandEnv(deps.isolationEnv(request)),
           log,
           deps.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
         )

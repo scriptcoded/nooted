@@ -147,6 +147,20 @@ describe('nooted client', () => {
     assert.deepEqual(fake.calls.at(-1)!.args, { itemId: 'i1', state: 'clear' })
   })
 
+  it('sends a hold with the state held, and syncs usage', async () => {
+    await client.setAgentActivity('i1', 'held', 'Waiting for a usage limit', { reason: 'weekly', until: 5000 })
+    assert.deepEqual(fake.calls.at(-1)!.args, { itemId: 'i1', state: 'held', detail: 'Waiting for a usage limit', reason: 'weekly', until: 5000 })
+
+    fake.usageSync = { settings: { fiveHourMark: 70, aheadOfPace: 5 }, runAnyway: ['i1'] }
+    const usage = { readAt: 1, fiveHour: { percent: 10, resetsAt: 2 }, weekly: null }
+    assert.deepEqual(await client.syncUsage('p1', usage), fake.usageSync)
+    assert.deepEqual(fake.calls.at(-1)!.args, { projectId: 'p1', usage })
+    await client.syncUsage('p1')
+    assert.deepEqual(fake.calls.at(-1)!.args, { projectId: 'p1' })
+    await client.syncUsage('p1', 'unknown')
+    assert.equal(fake.storedUsage, 'unknown')
+  })
+
   it('maps a set_agent_activity error to NootedToolError', async () => {
     fake.failActivity = 'Missing scope'
     await assert.rejects(client.setAgentActivity('i1', 'thinking', 'x'), (e) => e instanceof NootedToolError && e.tool === 'set_agent_activity' && e.message === 'Missing scope')

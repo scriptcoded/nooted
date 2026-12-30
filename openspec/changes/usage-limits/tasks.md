@@ -23,11 +23,11 @@
 
 ## 4. Runner: holding
 
-- [ ] 4.1 `sync_usage` and `held` in the Nooted client and fake Nooted, with the 5-minute report and the per-tick call while held; verify in `nooted-client.test.ts` and `orchestrator.test.ts`, including a failing call
-- [ ] 4.2 Gate all three places that start a step; hold fields in the state file; verify in `orchestrator.test.ts` with a fake clock: held reply, held round, later start time, raised mark, comments collected, Start work while held, and that release and teardown don't wait
-- [ ] 4.3 Passes, queued requests and restart; verify in `orchestrator.test.ts`: one step only, a queued request with all places held, never more than `maxActive` otherwise, and a restart while held in review
-- [ ] 4.4 README: the limits, the admin sign-in and what happens when usage can't be read; verify by reading it against the specs
-- [ ] 4.5 The two cost-limit comments in `runAgent` without amounts, which go to the log instead; verify in `orchestrator.test.ts` for both, checking that no comment or activity text contains "$"
+- [x] 4.1 `sync_usage` and `held` in the Nooted client and fake Nooted, with the 5-minute report and the per-tick call while held; verify in `nooted-client.test.ts` and `orchestrator.test.ts`, including a failing call
+- [x] 4.2 Gate all three places that start a step; hold fields in the state file; verify in `orchestrator.test.ts` with a fake clock: held reply, held round, later start time, raised mark, comments collected, Start work while held, and that release and teardown don't wait
+- [x] 4.3 Passes, queued requests and restart; verify in `orchestrator.test.ts`: one step only, a queued request with all places held, never more than `maxActive` otherwise, and a restart while held in review
+- [x] 4.4 README: the limits, the admin sign-in and what happens when usage can't be read; verify by reading it against the specs
+- [x] 4.5 The two cost-limit comments in `runAgent` without amounts, which go to the log instead; verify in `orchestrator.test.ts` for both, checking that no comment or activity text contains "$"
 
 ## 5. Web
 

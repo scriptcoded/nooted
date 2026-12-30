@@ -164,6 +164,22 @@ If an agent comments or changes the preview after approval, Nooted withdraws the
 
 **Needs attention.** When a step fails in a way the runner cannot fix (a turn fails or times out, the cost limit is reached, the preview does not become ready, a conflict in a protected file, a push is rejected), it comments what happened and what to do, then stops. It resumes when a member comments or changes the status. `nooted-runner status` shows the reason.
 
+### Usage limits
+
+The runner works on the Claude plan of the person it runs as. So that it leaves room for that person's own work, a new agent step (a first reply, an answer to comments, a round of work) waits when a limit of the plan is reached. A step already running always finishes, and tests, merging after **Approve** and starting a preview never wait, because they don't use Claude.
+
+- **5-hour:** a step waits while usage is at or above a fixed mark (60% by default), until the window resets.
+- **Weekly:** the mark follows the week: the share of the week that has passed plus "ahead of pace by at most" (15 by default), never above 95%. A step starts when the mark passes the usage, or at the reset if that is sooner. The week is the one the plan reports, whatever day it starts on.
+- When both hold, the later time counts.
+
+A waiting request says when it starts and why, in plain words, and is listed under **Waiting**. Comments made meanwhile are all handled by the step when it starts. An instance admin can press **Run anyway** to start that one step. An admin sets both marks, and sees the usage in percent, under **Project settings > Agent**. The marks are per project; the usage is one plan's, shared by every project on the runner.
+
+**The runner must be signed in as an instance admin** (an address in `ADMIN_EMAILS`) for the Agent page to show usage and for changed marks and **Run anyway** to reach it. Signed in as a member it works with 60 and 15, and logs a warning.
+
+The runner reads the usage with `claude -p /usage`, which costs nothing, and from the output of its agent turns. Anthropic documents neither, so an update of Claude Code can change them. When the usage can't be read, the runner goes on with the last figures it got, counting a window past its reset as unused. With no figures at all, for example when Claude is used with an API key, work starts as before and the Agent page says **Usage unknown**. The cost limit per request applies either way. Figures can be up to 60 minutes old when Claude's own usage service fails.
+
+Update the server before the runner: an older server refuses the runner's waiting state.
+
 ### Seeing what the agent is doing
 
 While the runner works on a request, the request page shows a banner under the header and the list shows a chip on each request. The banner has the state's label, the detail line and the time: for working states a spinner and the elapsed time (for example `2m 14s`), for the others how long the state has lasted (for example `for 3m`). The chip has the label, with a spinner for working states.
@@ -178,6 +194,7 @@ While the runner works on a request, the request page shows a banner under the h
 | `releasing` | Releasing | Merging and pushing. |
 | `waiting` | Waiting for you | Waiting for a reply, or for your review and approval. |
 | `needs_attention` | Needs attention | The runner has stopped and the detail line says why. |
+| `held` | Waiting | The next step waits for a [usage limit](#usage-limits). |
 
 Only the runner reports activity. The detail line is one plain-text line of at most 120 characters, written by the runner from fixed texts such as "Making the change" or "Waiting for your reply". For `needs_attention` it is one fixed phrase per cause (for example "The agent turn failed", "Cost limit reached", "A required service is not running", "The push was rejected", or "Needs your attention" for anything else), never text from the agent, the Claude CLI or git; the full explanation is in the comment the runner posts to the thread. After a runner restart a request that still needs attention shows the generic phrase until it next changes. The coding agent has no tool for activity, and its text never reaches the detail line.
 
@@ -221,7 +238,7 @@ The global config file is `~/.config/nooted-runner/config.json` (under `$XDG_CON
 | `origins` | `[]` | Nooted origins the runner may talk to, as `https://host` or `https://host:port`. A repo's `url` must match one of these exactly. Signing in never adds to this list. See [Trust](#trust). |
 | `repos` | `[]` | The repositories to watch, each a git address or the absolute path of a checkout. Each one's project settings come from its `.nooted/runner.yml`. See [Repositories](#repositories). |
 | `maxCostLimitUsd` | `20` | Ceiling for any per-request cost limit, whether it comes from the config or from a repo file. |
-| `maxActive` | `2` | How many requests may hold a worktree at once. Others wait in triage without one. |
+| `maxActive` | `2` | How many requests may hold a worktree at once. Others wait in triage without one. Requests waiting for a [usage limit](#usage-limits) keep theirs; only one let run anyway gets a place beyond them. |
 | `pollIntervalMs` | `5000` | How often the runner polls Nooted. |
 | `commentDebounceMs` | `8000` | Quiet time after a member comment before a turn starts. |
 | `turnTimeoutMs` | `1200000` (20 min) | Time limit for an implementation turn. |

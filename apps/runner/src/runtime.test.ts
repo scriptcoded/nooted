@@ -20,7 +20,7 @@ describe('runtime', () => {
     writeFileSync(configFile, JSON.stringify({ url: 'https://nooted.test', projects: [{ id: 'p1', repo }], stateDir: join(dir, 'state') }))
     const config = loadConfig(configFile)
     const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
-    const runtime = await createRuntime(config, { dryRun: true, env })
+    const runtime = await createRuntime(config, { dryRun: true, env, claude: '/nonexistent/claude' })
     assert.deepEqual(runtime.orchestrator.status(), [])
     runtime.abortAgents()
     await runtime.close()
@@ -45,7 +45,7 @@ describe('runtime', () => {
     seed.load()
     seed.setOriginSignIn('https://old.test', { needsLogin: true, since: 1 })
     seed.save()
-    const runtime = await createRuntime(config, { dryRun: true, env })
+    const runtime = await createRuntime(config, { dryRun: true, env, claude: '/nonexistent/claude' })
     assert.equal(createStateStore(stateFile).load().origins, undefined)
     // No token file: the first poll fails with NeedsLoginError, which marks the origin.
     const abort = new AbortController()
@@ -109,7 +109,7 @@ describe('runtime', () => {
     const dirs = resolveDirs(config, env)
     mkdirSync(join(dirs.authFile, '..'), { recursive: true })
     writeFileSync(dirs.authFile, JSON.stringify({ tokens: { access_token: 'x', token_type: 'Bearer' } }))
-    const runtime = await createRuntime(config, { dryRun: true, env })
+    const runtime = await createRuntime(config, { dryRun: true, env, claude: '/nonexistent/claude' })
     assert.equal(existsSync(dirs.authFile), false)
     assert.equal(existsSync(authFileFor(dirs.authDir, 'https://nooted.test')), true)
     runtime.abortAgents()
@@ -140,7 +140,7 @@ describe('runtime', () => {
     writeFileSync(configFile, JSON.stringify({ repos: [address], stateDir: join(dir, 'state') }))
     const env = { ...process.env, XDG_CONFIG_HOME: join(dir, 'cfg') }
     const config = loadConfig(configFile)
-    const runtime = await createRuntime(config, { dryRun: true, env })
+    const runtime = await createRuntime(config, { dryRun: true, env, claude: '/nonexistent/claude' })
     assert.equal(existsSync(join(dir, 'state', 'repos')), false)
     const said: string[] = []
     await runtime.cloneRepos((l) => said.push(l), new AbortController().signal)
@@ -187,7 +187,7 @@ describe('runtime with a preview domain', () => {
           .end()
       })
     }) as typeof fetch
-    const runtime = await createRuntime(loadConfig(configFile), { dryRun: true, env, cloudflared, fetch: publicSide, echo: (l) => lines.push(l) })
+    const runtime = await createRuntime(loadConfig(configFile), { dryRun: true, env, claude: '/nonexistent/claude', cloudflared, fetch: publicSide, echo: (l) => lines.push(l) })
     assert.equal(existsSync(argsFile), false, 'nothing starts before run()')
     const abort = new AbortController()
     const running = runtime.orchestrator.run(abort.signal)

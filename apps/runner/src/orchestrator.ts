@@ -1,3 +1,4 @@
+import { DEFAULT_USAGE_SETTINGS, holdFor, type Hold, type Usage } from '@nooted/shared/usage'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { AgentDriver, Phase, TurnInput } from './agent.ts'
@@ -20,6 +21,7 @@ import { projectKey, requestKey, type RequestPhase, type RequestSettings, type S
 import type { SessionHandle, ToolServer } from './tools.ts'
 import { waitForTunnel } from './tunnel-ready.ts'
 import type { TunnelHandle, TunnelManager } from './tunnel.ts'
+import type { UsageReader, UsageWindows } from './usage.ts'
 import { branchFor, type WorktreeManager } from './worktree.ts'
 
 const STEP_TIMEOUT_MS = 10 * 60_000
@@ -28,6 +30,10 @@ const PUSH_RETRY_MS = 30_000
 /** Pause between probes of an address that did not answer in time. */
 const LATE_PROBE_MS = 15_000
 const MAX_COMMENT = 4000
+/** How often the server is told the plan's usage. */
+const USAGE_REPORT_MS = 5 * 60_000
+/** A held step is checked again at least this often. */
+const HOLD_RECHECK_MS = 5 * 60_000
 const DEFAULT_TODO = 'Reply with a comment, or change the status of this request, and the runner will pick it up again.'
 
 // The default per-request spend cap now lives in the resolved settings (projects.ts); re-exported for callers.
@@ -46,7 +52,7 @@ export class NoUsableOriginError extends Error {
 /** The Nooted client calls the orchestrator makes (one client per origin, see OrchestratorDeps.nootedFor). */
 export type OrchestratorNooted = Pick<
   NootedClient,
-  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity'
+  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity' | 'syncUsage'
 >
 
 const settingsOf = (p: ResolvedProject): RequestSettings => ({
@@ -105,6 +111,8 @@ export type OrchestratorDeps = {
   agent: Pick<AgentDriver, 'runTurn'>
   tools: Pick<ToolServer, 'registerSession'>
   release: ReleaseFn
+  /** Reads how much of the Claude plan is used. Without it only the figures of agent turns are known. */
+  usage?: UsageReader
   logger: Pick<Logger, 'info' | 'warn' | 'error' | 'forRequest'>
   /** Release steps run, but nothing is merged or pushed. */
   dryRun?: boolean
@@ -202,17 +210,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     ...(deps.activityTimer ? { setInterval: deps.activityTimer } : {}),
   })
   /** Report a request's current activity (text composed here, never from agent output). */
-  function act(id: string, s: AgentActivityState, detail: string): void {
+  function act(id: string, s: AgentActivityState, detail: string, hold?: Hold): void {
     const req = state.get(id)
     if (!req || stopping) return
-    activity.set(id, req.origin, req.itemId, s, detail)
+    activity.set(id, req.origin, req.itemId, s, detail, hold)
   }
+  const actHeld = (id: string, { reason, until }: Hold) => act(id, 'held', ACTIVITY_TEXT.held, { reason, until })
   /** What the request is doing when no job is working on it: waiting for a person, a slot, or needing attention. */
   function rest(id: string): void {
     const req = state.get(id)
     if (!req || stopping || req.phase === 'done' || lives.get(id)?.tunnelWaiting) return
     const e = cache.get(id)
     if (e && ended(e.status)) return
+    if (req.hold) return actHeld(id, req.hold)
     switch (req.phase) {
       case 'triage':
         if (!req.worktreePath) act(id, 'queued', ACTIVITY_TEXT.queued)
@@ -313,12 +323,113 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       attentionReason: what,
       lastError: what,
       attentionStatus: e?.status ?? null,
+      hold: null,
       ...(advanceHandled ? { handledCommentAt: userCommentAt(req, e) } : {}),
     })
     logger.warn(`${id} needs attention: ${what}`)
     causes.set(id, cause)
     act(id, 'needs_attention', attentionDetail(cause))
     await comment(id, `${what}\n\n${todo}`)
+  }
+
+  // --- usage limits ------------------------------------------------------------------------------
+
+  let reportedAt: number | null = null
+  let appliedReading: Usage | null = null
+  /** Origins whose limits could not be fetched (warned once until it works again). */
+  const syncWarned = new Set<string>()
+
+  /** Keeps the newest figures, whether read or given by an agent turn. */
+  async function readUsage(): Promise<void> {
+    const reading = await deps.usage?.read()
+    // A reading is shared for a while; a turn's newer figures must not be overwritten by it again.
+    if (!reading || reading === appliedReading) return
+    appliedReading = reading
+    state.state.usage = reading
+    state.save()
+  }
+
+  function noteTurnUsage(windows: UsageWindows): void {
+    const known = state.state.usage
+    state.state.usage = { readAt: now(), fiveHour: windows.fiveHour ?? known?.fiveHour ?? null, weekly: windows.weekly ?? known?.weekly ?? null }
+    state.save()
+  }
+
+  const holdNow = (req: TrackedRequest): Hold | null =>
+    holdFor(state.state.usage, state.state.usageSettings?.[projectKey(req.origin, req.projectId)] ?? DEFAULT_USAGE_SETTINGS, now())
+
+  /** Sends the figures (`report`) and takes the project's limits and passes. A failure leaves the last ones in force. */
+  async function syncUsage(p: { origin: string; projectId: string }, report: boolean): Promise<void> {
+    const key = projectKey(p.origin, p.projectId)
+    let result: Awaited<ReturnType<OrchestratorNooted['syncUsage']>>
+    try {
+      result = await deps.nootedFor(p.origin).syncUsage(p.projectId, report ? (state.state.usage ?? 'unknown') : undefined)
+    } catch (e) {
+      if (e instanceof NeedsLoginError || syncWarned.has(p.origin)) return
+      syncWarned.add(p.origin)
+      logger.warn(`could not get the usage limits from ${p.origin}, using the last ones: ${errMsg(e)}`)
+      return
+    }
+    syncWarned.delete(p.origin)
+    const settings = (state.state.usageSettings ??= {})
+    const before = settings[key] ?? DEFAULT_USAGE_SETTINGS
+    if (before.fiveHourMark !== result.settings.fiveHourMark || before.aheadOfPace !== result.settings.aheadOfPace) {
+      settings[key] = result.settings
+      state.save()
+      // A changed limit applies to what already waits.
+      for (const r of state.list()) if (r.hold && projectKey(r.origin, r.projectId) === key) patch(keyOf(r), { hold: { ...r.hold, checkAt: 0 } })
+    }
+    for (const itemId of result.runAnyway) {
+      const id = requestKey(p.origin, itemId)
+      const hold = state.get(id)?.hold
+      if (!hold || hold.pass) continue
+      logger.info(`${id}: an admin let it run despite the usage limit`)
+      patch(id, { hold: { ...hold, pass: true } })
+    }
+  }
+
+  function setHold(id: string, hold: Hold): void {
+    const before = state.get(id)!.hold
+    patch(id, { hold: { ...hold, checkAt: Math.min(now() + HOLD_RECHECK_MS, hold.until + 1000) } })
+    if (before?.reason !== hold.reason) logger.info(`${id}: waiting for the ${hold.reason === 'weekly' ? 'weekly' : '5-hour'} usage limit until ${new Date(hold.until).toISOString()}`)
+    actHeld(id, hold)
+  }
+
+  const clearHold = (id: string) => void (state.get(id)?.hold && patch(id, { hold: null }))
+
+  /**
+   * Whether an agent step may start now; asked before anything of the step is done. When a limit holds it, the hold is
+   * recorded and the phase and handled comments stay as they are, so the same step is found again later.
+   */
+  async function mayStart(id: string): Promise<boolean> {
+    if (state.get(id)!.hold?.pass) return true
+    await readUsage()
+    await syncUsage(state.get(id)!, true)
+    const req = state.get(id)
+    if (!req || stopping) return false
+    if (req.hold?.pass) return true
+    const hold = holdNow(req)
+    if (hold) setHold(id, hold)
+    else clearHold(id)
+    return !hold
+  }
+
+  /** While something waits, limits and passes are fetched on every tick; the figures are reported every 5 minutes. */
+  async function usageTick(projects: ResolvedProject[]): Promise<void> {
+    const waiting = new Map(state.list().filter((r) => r.hold && usable(r.origin)).map((r) => [projectKey(r.origin, r.projectId), r]))
+    for (const r of waiting.values()) await syncUsage(r, false)
+    // abs: a clock that stepped back must not stop the reports.
+    if (reportedAt !== null && Math.abs(now() - reportedAt) < USAGE_REPORT_MS) return
+    const reachable = projects.filter((p) => usable(p.origin))
+    if (!reachable.length) return
+    reportedAt = now()
+    // Not awaited: reading takes a few seconds, and every step reads for itself.
+    track(
+      (async () => {
+        await readUsage()
+        for (const p of reachable) await syncUsage(p, true)
+      })().catch((e) => logger.warn(`reporting usage failed: ${errMsg(e)}`)),
+    )
   }
 
   // --- tool session ------------------------------------------------------------------------------
@@ -648,10 +759,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const handle = ensureSession(id)
     const l = live(id)
     const limit = p.costLimitUsd
+    // The amounts are for the runner's owner: they go to the log, never to the request.
     if (req.costUsd >= limit) {
+      logger.warn(`${id}: the agent has spent $${req.costUsd.toFixed(2)}, which reaches the limit of $${limit.toFixed(2)}`)
       await attend(
         id,
-        `I stopped working on this request: the agent has spent $${req.costUsd.toFixed(2)}, which reaches the limit of $${limit.toFixed(2)}.`,
+        'I stopped working on this request: the agent has used what one request may use.',
         'Raise costLimitUsd in the project settings (.nooted/runner.yml on the default branch; the global maxCostLimitUsd still caps it) and comment here to continue, or take over by hand.',
         undefined,
         true,
@@ -683,6 +796,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       ...(p.model ? { model: p.model } : {}),
       budgetUsd: limit - req.costUsd,
     }
+    clearHold(id)
     turnBatch.set(id, batchAt)
     if (phase === 'implementing') act(id, 'implementing', ACTIVITY_TEXT.implementing)
     else act(id, 'thinking', phase === 'triage' ? ACTIVITY_TEXT.triage : ACTIVITY_TEXT.discussion)
@@ -705,6 +819,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     } finally {
       turnBatch.delete(id)
     }
+    if (res.usage) noteTurnUsage(res.usage)
     const costUsd = req.costUsd + res.costUsd
     if (res.ok) {
       patch(id, { costUsd, sessionStarted: true, ...(stopping ? {} : { handledCommentAt: batchAt }) })
@@ -720,14 +835,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       res.reason === 'timeout'
         ? `The agent turn timed out: ${res.message}.`
         : res.reason === 'budget'
-          ? `The agent turn hit its cost allowance: ${res.message}.`
+          ? 'The agent turn stopped because it used what one request may use.'
           : `The agent turn failed: ${res.message}.`
+    if (res.reason === 'budget') logger.warn(`${id}: the turn used what was left of $${limit.toFixed(2)}: ${res.message}`)
     await attend(id, what, 'Comment here to retry (the same agent session is resumed), or change the status of the request.', undefined, false, cause)
     return { ok: false }
   }
 
   /** Triage or discussion turn: read-only, replies by comment, silent-turn fallback. */
   async function discussionTurn(id: string): Promise<void> {
+    if (!(await mayStart(id))) return
     await refreshSettings(id)
     const req = state.get(id)!
     const phase: Phase = req.phase === 'triage' ? 'triage' : 'discussion'
@@ -851,6 +968,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   }
 
   async function implementJob(id: string, opts: { fresh: boolean }): Promise<void> {
+    if (!(await mayStart(id))) return
     patch(id, { phase: 'implementing' })
     await refreshSettings(id)
     const synced = await bringMainIn(id)
@@ -868,7 +986,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   // --- release -----------------------------------------------------------------------------------
 
   async function releaseJob(id: string, resumePush: boolean): Promise<void> {
-    patch(id, { phase: resumePush ? 'push_pending' : 'releasing' })
+    // A round that was waiting gives way to the approval.
+    patch(id, { phase: resumePush ? 'push_pending' : 'releasing', hold: null })
     const releasingText = !resumePush && deps.dryRun === true ? ACTIVITY_TEXT.releasingDryRun : ACTIVITY_TEXT.releasing
     act(id, 'releasing', releasingText)
     if (!resumePush) await refreshSettings(id)
@@ -914,7 +1033,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const req = state.get(id)!
         await comment(
           id,
-          `Not released: the approval no longer holds, because the default branch conflicts with this change in ${outcome.paths.join(', ') || 'some files'}. I am resolving the conflicts now; try the result and approve again.`,
+          `Not released: the approval no longer holds, because the default branch conflicts with this change in ${outcome.paths.join(', ') || 'some files'}. I will resolve the conflicts; try the result and approve again after that.`,
         )
         try {
           await nc(req).setStatus(req.itemId, 'in_progress')
@@ -1037,9 +1156,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     await comment(id, EARLY_APPROVAL_COMMENT)
   }
 
+  /** Whether there is a step for the agent to take, held or not. */
+  function agentStepDue(req: TrackedRequest, e: ChangeEntry): boolean {
+    switch (req.phase) {
+      case 'triage':
+      case 'implementing':
+        return true
+      case 'discussion':
+        return e.status === 'in_progress' || newComment(req, e)
+      case 'review':
+        return !e.approved && newComment(req, e)
+      default:
+        return false
+    }
+  }
+
+  /** False while a held step is not to be checked again yet. */
+  const ready = (req: TrackedRequest) => !req.hold || req.hold.pass === true || now() >= req.hold.checkAt
+
   function decide(id: string): Action | null {
     const req = state.get(id)
     const e = cache.get(id)
+    if (req?.hold && e && (ended(e.status) || !agentStepDue(req, e))) clearHold(id)
     const next = decideCore(id)
     if (!req || stopping || !e) return next
     if (!e.approved) {
@@ -1106,6 +1244,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     switch (req.phase) {
       case 'triage':
       case 'discussion': {
+        if (!ready(req)) return null
         // The ONLY go-ahead: a human set the status to In progress. Comment text never starts anything.
         if (e.status === 'in_progress') return () => implementJob(id, { fresh: true })
         if (req.phase === 'triage') return () => discussionTurn(id)
@@ -1113,14 +1252,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return null
       }
       case 'implementing':
-        return () => implementJob(id, { fresh: !live(id).proc })
+        if (ready(req)) return () => implementJob(id, { fresh: !live(id).proc })
+        // A reviewed change stays up to be tried while its next round waits.
+        if (req.reviewedSha === null || req.conflictPaths || live(id).proc) return null
+        return async () => {
+          await startPreview(id, { fresh: false })
+        }
       case 'review': {
         if (e.approved) {
           if (req.simulatedRelease) return null
           return () => releaseJob(id, false)
         }
         if (req.simulatedRelease) patch(id, { simulatedRelease: false })
-        if (newComment(req, e) && settled(id, e)) {
+        if (newComment(req, e) && settled(id, e) && ready(req)) {
           return () => implementJob(id, { fresh: false })
         }
         if (!live(id).proc) {
@@ -1217,7 +1361,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   function startQueue(): void {
     const all = state.list().filter((r) => r.phase !== 'done')
-    let active = all.filter((r) => !untrusted(r.origin) && (r.worktreePath !== null || starting.has(keyOf(r)))).length
+    const placed = all.filter((r) => !untrusted(r.origin) && (r.worktreePath !== null || starting.has(keyOf(r))))
+    let active = placed.length
+    const held = placed.filter((r) => r.hold && !r.hold.pass).length
     const queued = all
       .filter((r) => r.phase === 'triage' && r.worktreePath === null && !running.has(keyOf(r)))
       .sort((a, b) => a.createdAt - b.createdAt || (keyOf(a) < keyOf(b) ? -1 : 1))
@@ -1231,7 +1377,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         continue
       }
       if (!usable(r.origin)) continue
-      if (active >= config.maxActive) break
+      // A request let run anyway does not wait behind those that are held.
+      const pass = r.hold?.pass === true
+      if (active - (pass ? held : 0) >= config.maxActive) {
+        // Without a place it is queued, or, while a limit holds, waiting for that.
+        if (!pass) {
+          const hold = holdNow(r)
+          if (hold) setHold(id, hold)
+          else clearHold(id)
+        }
+        continue
+      }
       if ((nextPrepareAt.get(id) ?? 0) > now()) continue
       active++
       starting.add(id)
@@ -1503,6 +1659,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
     }
     if (state.list().some((r) => r.phase !== 'done' && !cache.has(keyOf(r)) && !unfound.has(keyOf(r)) && usable(r.origin))) await fillCache()
+    await usageTick(resolved.projects)
     for (const r of state.list()) {
       const id = keyOf(r)
       if (running.has(id) || !usable(r.origin)) continue

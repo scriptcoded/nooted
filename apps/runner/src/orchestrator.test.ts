@@ -7,6 +7,7 @@ import { afterEach, before, describe, it } from 'node:test'
 import type { TurnInput, TurnResult } from './agent.ts'
 import { NeedsLoginError } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
+import type { Hold, Usage } from '@nooted/shared/usage'
 import { bindGit } from './git.ts'
 import { parseManifest, type PreviewManifest } from './manifest.ts'
 import type { ChangeEntry, NootedClient } from './nooted-client.ts'
@@ -68,7 +69,12 @@ function harness(o: Opts = {}) {
     const statusCalls: { id: string; status: string }[] = []
     const previewUrls: { id: string; url: string; status?: string }[] = []
     const uploads: string[] = []
-    const activity: { id: string; state: string; detail?: string }[] = []
+    const activity: { id: string; state: string; detail?: string; hold?: Hold }[] = []
+    const sync = {
+      calls: [] as { projectId: string; usage?: Usage | 'unknown' }[],
+      fail: null as string | null,
+      result: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] as string[] },
+    }
     const o = {
       origin,
       needsLogin: false,
@@ -80,9 +86,17 @@ function harness(o: Opts = {}) {
       uploads,
       activity,
       activityFail: null as string | null,
-      setAgentActivity: async (id: string, state: string, detail?: string) => {
+      setAgentActivity: async (id: string, state: string, detail?: string, hold?: Hold) => {
         if (o.activityFail) throw new Error(o.activityFail)
-        activity.push({ id, state, ...(detail !== undefined ? { detail } : {}) })
+        activity.push({ id, state, ...(detail !== undefined ? { detail } : {}), ...(hold ? { hold } : {}) })
+        // As the server does: any other state uses a pass up.
+        if (state !== 'held') sync.result.runAnyway = sync.result.runAnyway.filter((x) => x !== id)
+      },
+      sync,
+      syncUsage: async (projectId: string, usage?: Usage | 'unknown') => {
+        sync.calls.push({ projectId, ...(usage !== undefined ? { usage } : {}) })
+        if (sync.fail) throw new Error(sync.fail)
+        return structuredClone(sync.result)
       },
       listProjects: async () => [],
       listChanges: async () => {
@@ -360,7 +374,9 @@ function harness(o: Opts = {}) {
     }
   }
   const manifest = o.manifest === undefined ? parseManifest(MANIFEST_TEXT) : o.manifest
-  const orch: Orchestrator = createOrchestrator({
+  /** What `claude -p /usage` would say now; null when it can't be read. */
+  const usageCtl = { reading: null as Usage | null }
+  const deps: Parameters<typeof createOrchestrator>[0] = {
     config: {
       maxActive: 2,
       pollIntervalMs: 5000,
@@ -401,11 +417,23 @@ function harness(o: Opts = {}) {
       return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
     })(),
     pathExists: () => o.worktreeExists !== false,
+    usage: { read: async () => usageCtl.reading },
     ...o.deps,
-  })
+  }
+  let orch: Orchestrator = createOrchestrator(deps)
 
   const h = {
-    orch,
+    get orch() {
+      return orch
+    },
+    /** A new runner process over the same state file. */
+    async restart() {
+      await orch.shutdown()
+      state.load()
+      orch = createOrchestrator(deps)
+    },
+    usageCtl,
+
     state,
     nooted,
     nootedB,
@@ -789,7 +817,9 @@ describe('needs attention', () => {
     await h.settle()
     assert.equal(h.turns.length, 1)
     assert.equal(h.phase('r1'), 'needs_attention')
-    assert.match(h.bodies().at(-1)!, /limit of \$1\.00/)
+    assert.match(h.bodies().at(-1)!, /used what one request may use[\s\S]*costLimitUsd/)
+    assert.ok(h.logs.some((l) => l.includes('reaches the limit of $1.00')))
+    assert.ok(![...h.bodies(), ...h.nooted.activity.map((a) => a.detail)].some((t) => t?.includes('$')), 'no amounts on the request')
     const n = h.nooted.comments.length
     await h.settle()
     assert.equal(h.nooted.comments.length, n)
@@ -1327,7 +1357,7 @@ describe('per-request settings', () => {
     h.humanComment('r1')
     await h.settle()
     assert.equal(h.phase('r1'), 'needs_attention')
-    assert.match(h.bodies().at(-1)!, /limit of \$0\.05/)
+    assert.match(h.bodies().at(-1)!, /used what one request may use/)
   })
 
   it('a settings change on the default branch applies from the next phase on, not mid-flight', async () => {
@@ -1616,7 +1646,8 @@ describe('activity reporting', () => {
       h.add('r1')
       await h.settle()
       assert.equal(lastDetail(h), phrase)
-      assert.ok(h.bodies().at(-1)!.includes('STATUS'), 'the comment text is unchanged')
+      // What a turn says about its budget can name amounts, so it stays in the log.
+      assert.equal(h.bodies().at(-1)!.includes('STATUS'), reason !== 'budget', 'the comment text is unchanged')
       noHostile(h)
       // resumed by a comment: thinking again, then waiting
       h.agentCtl.behave = (i) => ({ ok: true, text: 'ok', costUsd: 0, sessionId: i.sessionId })
@@ -2542,7 +2573,7 @@ describe('keeping up with the default branch', () => {
     await h.settle()
     assert.equal(g(h.remote, 'rev-parse', 'main'), main, 'nothing released')
     assert.deepEqual(h.nooted.statusCalls, [{ id: 'r1', status: 'in_progress' }])
-    assert.ok(h.bodies().some((b) => /approval no longer holds.*a\.txt.*resolving the conflicts/.test(b)))
+    assert.ok(h.bodies().some((b) => /approval no longer holds.*a\.txt.*resolve the conflicts/.test(b)))
     assert.match(h.bodies().at(-1)!, /Ready for your review[\s\S]*check those files/)
     assert.equal(h.phase('r1'), 'review')
     await h.settle()
@@ -2671,5 +2702,229 @@ describe('after a restart halfway', () => {
     await h.settle()
     assert.equal(g(wt, 'rev-parse', 'HEAD'), reviewed)
     assert.equal(h.req('r1')!.preMergeTip, null)
+  })
+})
+
+describe('usage limits', () => {
+  const MIN = 60_000
+  type H = ReturnType<typeof harness>
+  /** The 5-hour window is at `percent` and resets in `resetIn`; the week is far from its mark. */
+  const five = (h: H, percent: number, resetIn = 60 * MIN) => {
+    h.usageCtl.reading = { readAt: h.now(), fiveHour: { percent, resetsAt: h.now() + resetIn }, weekly: null }
+    return h.usageCtl.reading.fiveHour!.resetsAt
+  }
+  const held = (h: H, id = 'r1') => h.reports(id).filter((a) => a.state === 'held').at(-1)?.hold
+  const state = (h: H, id = 'r1') => h.reports(id).at(-1)?.state
+
+  /** Lets the hold of `id` become due and gives the runner a tick. */
+  async function later(h: H, ms: number) {
+    h.advance(ms)
+    await h.settle()
+  }
+
+  it('holds a reply, collects the comments and starts it by itself', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    const handled = h.req('r1')!.handledCommentAt
+    const reset = five(h, 70, 20 * MIN)
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    assert.deepEqual([h.phase('r1'), h.req('r1')!.handledCommentAt, state(h)], ['discussion', handled, 'held'])
+    assert.deepEqual(held(h), { reason: 'five_hour', until: reset })
+    h.humanComment('r1')
+    await later(h, 10 * MIN)
+    assert.equal(h.turns.length, 1)
+    await later(h, 10 * MIN + 1000)
+    assert.equal(h.turns.length, 2)
+    assert.equal(h.req('r1')!.hold, null)
+    assert.equal(h.req('r1')!.handledCommentAt, h.nooted.entries[0]!.latestCommentAt)
+    assert.equal(state(h), 'waiting')
+  })
+
+  it('takes Start work while held, and starts the preview only with the round', async () => {
+    const h = harness()
+    const reset = five(h, 60, 30 * MIN)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.phase('r1'), h.worktrees.created.length, state(h)], [0, 'triage', 1, 'held'])
+    h.patchEntry('r1', { status: 'in_progress' })
+    await h.settle()
+    assert.deepEqual([h.turns.length, h.phase('r1'), h.preview.servers.length], [0, 'triage', 0])
+    await later(h, reset - h.now() + 1000)
+    assert.deepEqual([h.turns.map((t) => t.phase), h.phase('r1'), h.preview.servers.length], [['implementing'], 'review', 1])
+  })
+
+  it('keeps the preview up while the next round waits, and releases the reviewed one on approval', async () => {
+    const h = harness()
+    await toReview(h)
+    five(h, 90)
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual([h.phase('r1'), h.turns.length, state(h), h.preview.servers[0]!.killed], ['review', 2, 'held', false])
+    h.patchEntry('r1', { approved: true, status: 'approved' })
+    await h.settle()
+    assert.deepEqual([h.releaseCalls.length, h.turns.length], [1, 2])
+    assert.equal(h.req('r1'), undefined)
+  })
+
+  it('tears a held request down at once when it is dismissed', async () => {
+    const h = harness()
+    five(h, 90)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.patchEntry('r1', { status: 'dismissed' })
+    await h.settle()
+    assert.deepEqual([h.req('r1'), h.turns.length, h.worktrees.removed.length], [undefined, 0, 1])
+  })
+
+  it('shows a later time when more of the week is used, and starts when the mark is raised', async () => {
+    const h = harness()
+    const WEEK = 7 * 24 * 60 * MIN
+    const reset = h.now() + WEEK / 2
+    const week = (percent: number) => (h.usageCtl.reading = { readAt: h.now(), fiveHour: null, weekly: { percent, resetsAt: reset } })
+    week(70)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    const first = held(h)!
+    assert.equal(first.reason, 'weekly')
+    week(75)
+    await later(h, 5 * MIN)
+    assert.ok(held(h)!.until > first.until)
+    h.nooted.sync.result.settings = { fiveHourMark: 60, aheadOfPace: 40 }
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+  })
+
+  it('applies a raised 5-hour mark within a tick', async () => {
+    const h = harness()
+    five(h, 70)
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 0)
+    h.nooted.sync.result.settings = { fiveHourMark: 80, aheadOfPace: 15 }
+    h.advance(1000)
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+  })
+
+  it('lets one step of one request run anyway', async () => {
+    const h = harness()
+    await h.boot()
+    h.add('r1')
+    h.add('r2')
+    await h.settle()
+    five(h, 90)
+    h.humanComment('r1')
+    h.humanComment('r2')
+    await h.settle()
+    assert.equal(h.turns.length, 2)
+    h.nooted.sync.result.runAnyway = ['r1']
+    await h.settle()
+    assert.deepEqual(h.turns.slice(2).map((t) => t.env?.NOOTED_ITEM), ['r1'])
+    assert.equal(h.req('r2')!.hold?.reason, 'five_hour')
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 3)
+    assert.equal(state(h), 'held')
+  })
+
+  it('gives a queued request a place when it is run anyway and the others are held, and otherwise keeps to maxActive', async () => {
+    const h = harness()
+    five(h, 90, 30 * MIN)
+    await h.boot()
+    for (const id of ['r1', 'r2', 'r3', 'r4']) h.add(id)
+    await h.settle()
+    assert.equal(h.worktrees.created.length, 2)
+    for (const id of ['r1', 'r2', 'r3', 'r4']) assert.equal(state(h, id), 'held', id)
+    h.nooted.sync.result.runAnyway = ['r3']
+    await h.settle()
+    assert.deepEqual([h.worktrees.created.length, h.turns.map((t) => t.env?.NOOTED_ITEM)], [3, ['r3']])
+    await later(h, 31 * MIN)
+    await h.settle()
+    assert.equal(h.worktrees.created.length, 3)
+    assert.deepEqual(h.turns.map((t) => t.env?.NOOTED_ITEM).sort(), ['r1', 'r2', 'r3'])
+    assert.equal(state(h, 'r4'), 'queued')
+  })
+
+  it('keeps a held round through a restart, with its preview back', async () => {
+    const h = harness()
+    await toReview(h)
+    const reset = five(h, 90)
+    h.humanComment('r1')
+    await h.settle()
+    await h.restart()
+    await h.settle()
+    assert.deepEqual([h.preview.servers.length, h.turns.length, h.phase('r1'), state(h)], [2, 2, 'review', 'held'])
+    await later(h, reset - h.now() + 1000)
+    assert.equal(h.turns.length, 3)
+    assert.equal(h.req('r1')!.handledCommentAt, h.nooted.entries[0]!.latestCommentAt)
+  })
+
+  it('starts a release conflict round only when it may, and leaves the worktree alone until then', async () => {
+    let merges = 0
+    const h = harness()
+    h.git.bringIn = async () => (merges++, { kind: 'none' as const })
+    await toReview(h)
+    merges = 0
+    const reset = five(h, 90)
+    h.releaseCtl.outcome = { kind: 'conflict', paths: ['a.txt'], message: 'conflict' }
+    h.patchEntry('r1', { approved: true, status: 'approved' })
+    await h.settle()
+    assert.deepEqual([h.releaseCalls.length, h.turns.length, merges, h.phase('r1'), state(h)], [1, 2, 0, 'implementing', 'held'])
+    await later(h, MIN)
+    assert.deepEqual([h.turns.length, merges], [2, 0])
+    await later(h, reset - h.now() + 1000)
+    assert.deepEqual([h.turns.length, merges, h.phase('r1')], [3, 1, 'review'])
+  })
+
+  it('reports usage every 5 minutes, or that it is unknown', async () => {
+    const h = harness()
+    await h.boot()
+    assert.deepEqual(h.nooted.sync.calls, [{ projectId: 'p1', usage: 'unknown' }])
+    five(h, 10)
+    await later(h, MIN)
+    assert.equal(h.nooted.sync.calls.length, 1)
+    await later(h, 5 * MIN)
+    assert.deepEqual(h.nooted.sync.calls.at(-1), { projectId: 'p1', usage: h.usageCtl.reading })
+    // A clock that stepped back does not report again.
+    h.advance(-500)
+    await h.settle()
+    assert.equal(h.nooted.sync.calls.length, 2)
+  })
+
+  it('goes on with the last settings, or the defaults, when the call fails, and warns once', async () => {
+    const h = harness()
+    h.nooted.sync.result.settings = { fiveHourMark: 80, aheadOfPace: 15 }
+    await h.boot()
+    h.nooted.sync.fail = 'Only the agent of an instance admin can use the usage limits.'
+    five(h, 70)
+    h.add('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    five(h, 80)
+    h.humanComment('r1')
+    await h.settle()
+    assert.equal(h.turns.length, 1)
+    assert.equal(h.logs.filter((l) => l.includes('could not get the usage limits')).length, 1)
+  })
+
+  it('keeps the figures of an agent turn for when usage can’t be read', async () => {
+    const h = harness()
+    h.agentCtl.behave = (i) => ({ ok: true, text: 'x', costUsd: 0, sessionId: i.sessionId, usage: { fiveHour: { percent: 95, resetsAt: h.now() + 30 * MIN } } })
+    await h.boot()
+    h.add('r1')
+    await h.settle()
+    h.humanComment('r1')
+    await h.settle()
+    assert.deepEqual([h.turns.length, state(h)], [1, 'held'])
+    await later(h, 31 * MIN)
+    assert.equal(h.turns.length, 2)
   })
 })

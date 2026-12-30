@@ -648,7 +648,7 @@ describe('end to end: several Nooted origins and repos', () => {
       alpha.world.setStatus(ITEM, 'in_progress')
       await h.waitFor('needs attention', () => h.tracked(alpha)?.phase === 'needs_attention')
       assert.equal(h.tracked(alpha)!.settings?.costLimitUsd, 0.04)
-      assert.match(alpha.world.items.get(ITEM)!.comments.at(-1)!.body, /reaches the limit of \$0\.04/)
+      assert.match(alpha.world.items.get(ITEM)!.comments.at(-1)!.body, /used what one request may use/)
       assert.equal(h.turns().filter((t) => t.phase === 'implementing').length, 0, 'no implementing turn ran')
 
       // Revert the working tree, then MERGE a raised limit on the remote (what a reviewed change does).

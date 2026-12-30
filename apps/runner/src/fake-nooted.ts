@@ -56,6 +56,10 @@ export type FakeNooted = {
   /** When set, set_agent_activity answers with a tool error carrying this text. */
   failActivity: string | null
 
+  /** What sync_usage answers, and what it was last sent. */
+  usageSync: { settings: { fiveHourMark: number; aheadOfPace: number }; runAnyway: string[] }
+  storedUsage: unknown
+
   /** The stateful model, once useWorld() was called. */
   world: FakeWorld | null
   useWorld(): FakeWorld
@@ -131,6 +135,8 @@ export async function startFakeNooted(): Promise<FakeNooted> {
     activity: new Map(),
     activityRows: new Map(),
     failActivity: null,
+    usageSync: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] },
+    storedUsage: undefined,
     world: null,
     useWorld: () => (fake.world ??= makeWorld()),
     origin: '',
@@ -167,8 +173,10 @@ export async function startFakeNooted(): Promise<FakeNooted> {
       {
         inputSchema: {
           itemId: z.string(),
-          state: z.enum(['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention', 'clear']),
+          state: z.enum(['queued', 'thinking', 'implementing', 'starting_preview', 'testing', 'releasing', 'waiting', 'needs_attention', 'held', 'clear']),
           detail: z.string().max(120).optional(),
+          reason: z.enum(['five_hour', 'weekly']).optional(),
+          until: z.number().optional(),
         },
       },
       async (args) => {
@@ -191,6 +199,11 @@ export async function startFakeNooted(): Promise<FakeNooted> {
         return text('ok')
       },
     )
+    mcp.registerTool('sync_usage', { inputSchema: { projectId: z.string(), usage: z.unknown().optional() } }, async (args) => {
+      rec('sync_usage', args)
+      if (args.usage !== undefined) fake.storedUsage = args.usage
+      return text('ok', { structuredContent: fake.usageSync })
+    })
     const w = fake.world
     if (w) {
       mcp.registerTool(

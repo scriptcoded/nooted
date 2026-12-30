@@ -149,8 +149,8 @@ export function ErrorLine({ children }: { children: ReactNode }) {
 /** The agent's square mark; people have none, so the two are never mixed up. */
 export function AgentMark() {
   return (
-    <span aria-hidden="true" className="flex size-[22px] shrink-0 items-center justify-center rounded-mark bg-foreground text-background">
-      <Icon name="code" size={14} />
+    <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-row bg-foreground text-background">
+      <Icon name="code" size={16} />
     </span>
   )
 }

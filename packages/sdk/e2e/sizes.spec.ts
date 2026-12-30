@@ -109,18 +109,18 @@ test.describe('console', () => {
     })
   }
 
-  test('four long answers wrap on a phone', async ({ browser }) => {
+  test('four long options wrap on a phone', async ({ browser }) => {
     const long = ['Move the deck aside and make the top card of the pile bigger', 'Keep the overlap, but put the discard pile in front of decks', 'Do both, and also show the card count right below the pile o', 'x'.repeat(60)]
     expect(long.map((a) => a.length)).toEqual([60, 60, 60, 60])
-    const id = seedRequest(ids.projectId, { note: PILE, said: [{ by: 'agent', text: 'What should I do about the pile?', ago: 5 * MIN, answers: long }], activity: { state: 'waiting' } })
+    const id = seedRequest(ids.projectId, { note: PILE, said: [{ by: 'agent', text: 'The pile is hidden.', question: 'What should I do about the pile?', options: long.map((label) => ({ label })), ago: 5 * MIN }], activity: { state: 'waiting' } })
     for (const colorScheme of ['light', 'dark'] as const) {
       const context = await browser.newContext({ storageState: STORAGE_STATE, baseURL: NOOTED_URL, viewport: { width: 390, height: 844 }, colorScheme, ...touch })
       const page = await context.newPage()
       await page.goto(`${NOOTED_URL}/projects/${ids.projectId}/feedback/${id}`)
-      const group = page.getByRole('group', { name: 'Answers to the agent' })
-      await group.getByRole('button').nth(1).click()
+      const group = page.getByRole('radiogroup', { name: 'Your answer to the agent' })
+      await group.getByRole('radio').nth(1).check()
       await shot(page, `answers-long-touch-${colorScheme}`)
-      for (const button of await group.getByRole('button').all()) {
+      for (const button of await group.locator('label').all()) {
         expect(await height(button)).toBeGreaterThanOrEqual(44)
         expect(await button.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
       }

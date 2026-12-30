@@ -14,6 +14,13 @@ export type Action =
   | { do: 'run_anyway' }
   | { do: 'status'; status: AgentStatus }
 
+/** Where reopening puts a request: where it was when it was dismissed. An approval isn't restored. */
+export function reopenTo(status: string, history: readonly { from: string; to: string }[]): AgentStatus {
+  if (status === 'done') return 'in_progress'
+  const from = history.findLast((h) => h.to === 'dismissed')?.from
+  return from === undefined || from === 'new' ? 'new' : 'in_progress'
+}
+
 export function useRequestActions(projectId: string, itemId: string, onCommentSent: () => void) {
   const queryClient = useQueryClient()
   const [error, setError] = useState<string | null>(null)

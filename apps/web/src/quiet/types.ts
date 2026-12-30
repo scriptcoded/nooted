@@ -1,3 +1,4 @@
+import type { ReplyOption } from '@nooted/shared/agent-reply'
 import type { StatusEvent } from '@nooted/shared/rounds'
 import type { PlayerCapture } from '../replay/CapturePlayer.tsx'
 
@@ -33,8 +34,11 @@ export interface Comment {
   body: string
   createdAt: number
   attachments: { id: string; n: number; contentType: string }[]
-  /** The answers an agent suggests with its comment. */
-  answers: string[] | null
+  /** An agent's reply fields, and which agent wrote the comment. */
+  question: string | null
+  options: ReplyOption[] | null
+  summary: string | null
+  agent: string | null
   kind?: string
   report?: Report | null
   reportUnavailable?: boolean

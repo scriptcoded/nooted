@@ -31,7 +31,7 @@ function useRows(projectId: string) {
   const rows = useMemo<Row[] | undefined>(
     () =>
       items.data?.items
-        .map((i) => ({ id: i.id, title: requestTitle(i.note), note: i.note, updatedAt: i.updatedAt, view: requestStatus({ status: i.status, activity: i.activity, deployment: i.deployment ?? undefined, now }) }))
+        .map((i) => ({ id: i.id, title: i.title ?? requestTitle(i.note), note: i.note, updatedAt: i.updatedAt, view: requestStatus({ status: i.status, activity: i.activity, deployment: i.deployment ?? undefined, now }) }))
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [items.data, now],
   )
@@ -120,7 +120,7 @@ function SidebarContent({
 
   let groups: ReactNode = null
   if (rows && term) {
-    const found = rows.filter((r) => r.note.toLowerCase().includes(term))
+    const found = rows.filter((r) => `${r.title}\n${r.note}`.toLowerCase().includes(term))
     groups = <Group name={found.length === 0 ? 'Nothing found' : `${found.length} found`}>{found.map(row)}</Group>
   } else if (rows) {
     groups = ORDER.map((g) => {

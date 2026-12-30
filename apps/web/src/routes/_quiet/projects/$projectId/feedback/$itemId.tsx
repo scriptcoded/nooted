@@ -1,14 +1,16 @@
 import { useMemo, type ReactNode } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
+import { currentReply } from '@nooted/shared/agent-reply'
 import { previewFact, requestStatus, requestTitle } from '@nooted/shared/request-status'
+import { isFeedbackStatus, STATUS_LABELS } from '@nooted/shared/status'
 import { splitRounds } from '@nooted/shared/rounds'
 import { summarizeUserAgent } from '@nooted/shared/ua'
 import { ApiError, feedbackItemQuery } from '../../../../../queries.ts'
 import { absoluteTime, isHttpUrl, pageLabel } from '../../../../../format.ts'
 import { Sidebar } from '../../../../../quiet/Sidebar.tsx'
-import { StatusBox } from '../../../../../quiet/StatusBox.tsx'
-import { StatusMenu } from '../../../../../quiet/StatusMenu.tsx'
+import { RequestMenu } from '../../../../../quiet/RequestMenu.tsx'
+import { ANSWERABLE, StatusBox } from '../../../../../quiet/StatusBox.tsx'
 import { Thread } from '../../../../../quiet/Thread.tsx'
 import type { Comment } from '../../../../../quiet/types.ts'
 import { AlertSign, Icon } from '../../../../../quiet/ui.tsx'
@@ -56,18 +58,21 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
   // An approval that ended without a release (a conflict, a failed test), with nothing written since.
   const bounced = data.history.findLast((h) => h.from === 'approved' && h.to === 'in_progress' && h.byKind === 'agent')
   const releaseFailed = !!bounced && !comments!.some((c) => c.authorKind !== 'agent' && c.createdAt > bounced.at)
-  const view = requestStatus({ ...data, deployment: data.deployment ?? undefined, round, now, releaseFailed, merged: data.history.findLast((h) => h.to === 'done')?.from === 'approved' })
-  const last = comments!.at(-1)
+  const reply = data.status === 'new' || data.status === 'in_progress' ? currentReply(comments!, data.history) : null
+  const view = requestStatus({ ...data, deployment: data.deployment ?? undefined, round, now, releaseFailed, reply, merged: data.history.findLast((h) => h.to === 'done')?.from === 'approved' })
   const facts = [previewFact(data), data.status === 'new' ? 'Nothing changed yet' : null].filter((f) => f !== null)
   const openable = ['new', 'in_progress', 'approved'].includes(data.status) && isHttps(data.previewUrl) && (data.previewStatus === 'ready' || data.previewStatus === null)
 
   return (
     <>
       <header className="flex flex-col gap-1.5">
-        <h1 className="text-title leading-[1.2] font-medium tracking-[-0.022em] text-balance wrap-anywhere">{requestTitle(data.note)}</h1>
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="min-w-0 text-title leading-[1.2] font-medium tracking-[-0.022em] text-balance wrap-anywhere">{data.title ?? requestTitle(data.note)}</h1>
+          <RequestMenu projectId={projectId} itemId={itemId} status={data.status} />
+        </div>
         <div className="flex flex-wrap gap-x-5 gap-y-0.5 text-second text-muted-foreground" data-testid="facts">
           <span>From {data.reporter.name || data.reporter.email}</span>
-          <StatusMenu projectId={projectId} itemId={itemId} status={data.status} />
+          <span data-testid="status-label">{isFeedbackStatus(data.status) ? STATUS_LABELS[data.status] : data.status}</span>
           {facts.map((f) => (
             <span key={f}>{f}</span>
           ))}
@@ -79,11 +84,12 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
         itemId={itemId}
         view={view}
         round={round}
-        agentSaid={last?.authorKind === 'agent' ? last.body.replace(/\s*\[img\d+\]/g, '').trim() : null}
-        answers={last?.authorKind === 'agent' && last.answers ? { commentId: last.id, list: last.answers } : null}
+        reply={reply}
+        history={data.history}
         canOpenPreview={openable}
       />
-      <Thread projectId={projectId} itemId={itemId} thread={thread} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />
+      {/* While the box asks the question, its message leaves it out. */}
+      <Thread projectId={projectId} itemId={itemId} thread={thread} asking={ANSWERABLE.includes(view.kind) && reply?.question ? reply.askedIn : null} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />
     </>
   )
 }

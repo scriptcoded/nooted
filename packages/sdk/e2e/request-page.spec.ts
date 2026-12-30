@@ -52,8 +52,11 @@ test.afterAll(async () => {
   await context?.close()
 })
 
+/** A question without options: the field is there for the answer. */
+const OPEN: Said = { by: 'agent', text: 'The deck lies on top of the discard pile.', question: 'Should I move the deck aside?', ago: 55 * MIN }
+
 test('a question: the answer is sent before the work starts', async () => {
-  const id = seed({ note: PILE, said: [{ ...discussion[0]!, ago: 5 * MIN }], activity: { state: 'waiting' } })
+  const id = seed({ note: PILE, said: [{ ...OPEN, ago: 5 * MIN }], activity: { state: 'waiting' } })
   const page = await open(id, 'question')
   await expect(title(page)).toHaveText('Your turn: answer the agent')
   await expect(page.getByTestId('status-box')).toContainText('Should I move the deck aside')
@@ -68,7 +71,7 @@ test('a question: the answer is sent before the work starts', async () => {
   await page.getByTestId('comment-input').fill('Move the deck aside')
   await expect(page.getByText('Start work sends this answer, and the agent begins.')).toBeVisible()
   await page.getByTestId('start-work-button').click()
-  await expect(page.getByTestId('status-select')).toContainText('In progress')
+  await expect(page.getByTestId('status-label')).toHaveText('In progress')
   await expect(page.getByTestId('status-event')).toHaveText(/pressed Start work at/)
   await expect(page.getByTestId('comment-input')).toHaveValue('')
   expect(bodies(id).at(-1)).toBe('Move the deck aside')
@@ -79,7 +82,7 @@ test('a question: the answer is sent before the work starts', async () => {
 })
 
 test('an answer can be sent without starting the work', async () => {
-  const id = seed({ note: PILE, said: [discussion[0]!], activity: { state: 'waiting' } })
+  const id = seed({ note: PILE, said: [OPEN], activity: { state: 'waiting' } })
   const page = await open(id)
   await page.getByTestId('comment-input').fill('What would you do?')
   await page.getByRole('button', { name: 'More ways to send' }).click()
@@ -89,73 +92,107 @@ test('an answer can be sent without starting the work', async () => {
   await page.close()
 })
 
-const WHERE = 'Should I move the deck aside, or keep the overlap and put the discard pile in front? I would move the deck.'
-const asked: Said = { by: 'agent', text: WHERE, ago: 5 * MIN, answers: ['Move the deck', 'Pile in front'] }
-const reviewed: Said = { by: 'agent', text: 'Moved the deck. Should the card count move too? I would leave it where it is, since it covers nothing at any width I tried.', ago: 5 * MIN, answers: ['Leave the count', 'Move it below the pile', 'Hide it on phones'] }
-const answers = (page: Page) => page.getByRole('group', { name: 'Answers to the agent' })
-const answer = (page: Page, name: string) => answers(page).getByRole('button', { name, exact: true })
+const WHY = 'On narrow screens the deck lies on top of the discard pile, so the top card is half hidden.'
+const WHERE = 'How should I stop the deck from covering the discard pile?'
+const OPTIONS = [
+  { label: 'Move the deck', note: 'Simplest.', recommended: true },
+  { label: 'Pile in front' },
+]
+const asked: Said = { by: 'agent', text: WHY, question: WHERE, options: OPTIONS, ago: 5 * MIN }
+const reviewed: Said = { by: 'agent', text: 'Moved the deck.', question: 'Should the card count move too?', options: [{ label: 'Leave the count' }, { label: 'Move it below the pile' }], summary: 'The deck moved.', ago: 5 * MIN }
+const options = (page: Page) => page.getByRole('radiogroup', { name: 'Your answer to the agent' })
+const option = (page: Page, name: string) => options(page).getByRole('radio', { name })
 const field = (page: Page) => page.getByTestId('comment-input')
 const review: Seed = { note: PILE, status: 'in_progress', history: [started], said: [...discussion, reviewed], activity: { state: 'waiting' }, preview: 'ready' }
 
-test('answers are offered with a question, a review and by an agent that reports nothing', async () => {
+test('the box shows the question and its options, never a piece of the reply', async () => {
   for (const [name, s, heading] of [
-    ['answers-question', { note: PILE, said: [asked], activity: { state: 'waiting' } }, 'Your turn: answer the agent'],
-    ['answers-review', review, 'Your turn: try round 1'],
-    ['answers-start', { note: PILE, said: [asked] }, 'Your turn: start the work'],
-    ['answers-idle', { note: PILE, status: 'in_progress', said: [asked] }, 'In progress'],
+    ['options-question', { note: PILE, said: [asked], activity: { state: 'waiting' } }, 'Your turn: answer the agent'],
+    ['options-review', review, 'Your turn: try round 1'],
+    // An agent that reports nothing, and one whose note the runner follows up.
+    ['options-start', { note: PILE, said: [asked, { by: 'agent', text: 'Ready for your review.', ago: MIN, label: 'Nooted runner' }] }, 'Your turn: answer the agent'],
+    ['options-idle', { note: PILE, status: 'in_progress', said: [asked] }, 'In progress'],
   ] as const) {
     const id = seed(s)
     const page = await open(id, name)
+    const said = s.said.find((c) => c.by === 'agent' && 'question' in c) as Said
     await expect(title(page)).toHaveText(heading)
-    await expect(page.getByTestId('status-box')).toContainText(s.said.at(-1)!.text)
-    await expect(answers(page).getByRole('button')).toHaveText(s.said.at(-1)!.answers!)
-    for (const button of await answers(page).getByRole('button').all()) await expect(button).toHaveAttribute('aria-pressed', 'false')
-    await expect(field(page)).toBeVisible()
+    const box = page.getByTestId('status-box')
+    await expect(box).toContainText(said.question!)
+    await expect(box).not.toContainText(said.text)
+    await expect(options(page).getByRole('radio')).toHaveCount(said.options!.length + 1)
+    for (const radio of await options(page).getByRole('radio').all()) await expect(radio).not.toBeChecked()
+    await expect(field(page)).toHaveCount(0)
+    // Asked in the box, so its message leaves the question out.
+    await expect(page.getByTestId('thread')).toContainText(said.text)
+    await expect(page.getByTestId('thread')).not.toContainText(said.question!)
     await page.close()
   }
 })
 
-test('no answers while the agent works, when the runner is silent, on needing attention, or after a reply', async () => {
+test('a reply without a question offers to start, with the plan in one line', async () => {
+  const plan = seed({ note: PILE, said: [{ by: 'agent', text: 'A long explanation of the plan.', summary: 'Moves the deck to the side.', ago: 5 * MIN }], activity: { state: 'waiting' } })
+  const page = await open(plan, 'reply-plan')
+  await expect(title(page)).toHaveText('Your turn: start work, or comment')
+  await expect(page.getByTestId('status-box')).toContainText('Moves the deck to the side.')
+  await expect(page.getByTestId('status-box')).not.toContainText('long explanation')
+  await page.close()
+
+  // A reply from before the fields.
+  const old = seed({ note: PILE, said: [{ by: 'agent', text: 'Should I move the deck aside? I would.', ago: 5 * MIN, label: 'Nooted runner' }], activity: { state: 'waiting' } })
+  const before = await open(old, 'reply-old')
+  await expect(before.getByTestId('status-box')).toContainText('The agent replied.')
+  await expect(before.getByTestId('status-box')).not.toContainText('move the deck')
+  await expect(before.getByTestId('thread')).toContainText('Should I move the deck aside? I would.')
+  await expect(before.getByTestId('thread')).toContainText('Claude Code')
+  await expect(before.locator('main')).not.toContainText('Nooted runner')
+  await before.close()
+})
+
+test('no options while the agent works, when the runner is silent, on needing attention, or after a reply', async () => {
   const running: Seed = { note: PILE, status: 'in_progress', history: [started], said: [asked] }
   for (const s of [
     { ...running, activity: { state: 'implementing' } },
     { ...running, activity: { state: 'waiting', seenAgo: 3 * MIN } },
     { ...running, activity: { state: 'needs_attention', detail: 'The preview did not start' } },
-    { ...running, activity: { state: 'waiting' }, said: [asked, { by: 'Josef', text: 'Move it', ago: MIN }] },
-    { ...running, activity: { state: 'waiting' }, said: [asked, { by: 'agent', text: 'Never mind, I moved it.', ago: MIN }] },
+    // No start recorded, so the reply does not fold the question away into an earlier round.
+    { ...running, history: [], activity: { state: 'waiting' }, said: [asked, { by: 'Josef', text: 'Move it', ago: MIN }] },
   ] satisfies Seed[]) {
     const page = await open(seed(s))
     await expect(field(page)).toBeVisible()
-    await expect(answers(page)).toHaveCount(0)
+    await expect(options(page)).toHaveCount(0)
+    // The question has moved into the thread.
+    await expect(page.getByTestId('comment-question')).toHaveText(WHERE)
     await page.close()
   }
 })
 
-test('pressing selects or clears and sends nothing, also from the keyboard', async () => {
+test('choosing sends nothing, also from the keyboard, and own words opens the field', async () => {
   const id = seed({ note: PILE, said: [asked], activity: { state: 'waiting' } })
   const page = await open(id)
-  const [move, pile] = [answer(page, 'Move the deck'), answer(page, 'Pile in front')]
-  await move.click()
-  await expect(move).toHaveAttribute('aria-pressed', 'true')
+  const [move, pile, own] = [option(page, 'Move the deck'), option(page, 'Pile in front'), option(page, 'Answer in your own words…')]
+  await move.check()
   await expect(page.getByText('Start work sends the selected answer, and the agent begins.')).toBeVisible()
-  await shoot(page, 'answers-selected')
-  await pile.click()
-  await expect(move).toHaveAttribute('aria-pressed', 'false')
-  await expect(pile).toHaveAttribute('aria-pressed', 'true')
-  await pile.click()
-  await expect(pile).toHaveAttribute('aria-pressed', 'false')
-
-  await field(page).focus()
-  await page.keyboard.press('Shift+Tab')
-  await expect(pile).toBeFocused()
-  await page.keyboard.press('Space')
-  await expect(pile).toHaveAttribute('aria-pressed', 'true')
-  await page.keyboard.press('Shift+Tab')
-  await page.keyboard.press('Enter')
-  await expect(move).toHaveAttribute('aria-pressed', 'true')
-  await expect(pile).toHaveAttribute('aria-pressed', 'false')
-  await expect(move).toBeFocused()
-  expect(bodies(id)).toEqual([PILE, WHERE])
+  await shoot(page, 'options-selected')
+  await move.press('ArrowDown')
+  await expect(pile).toBeChecked()
+  await expect(move).not.toBeChecked()
+  // The arrow keys pass through the last one without being caught by its field.
+  await pile.press('ArrowDown')
+  await expect(own).toBeChecked()
+  await expect(own).toBeFocused()
+  await own.press('ArrowUp')
+  await expect(pile).toBeChecked()
+  await page.getByText('Answer in your own words…').click()
+  await expect(field(page)).toBeFocused()
+  await field(page).fill('Neither')
+  await shoot(page, 'options-own')
+  // Another choice hides the field and keeps what was written.
+  await move.check()
+  await expect(field(page)).toHaveCount(0)
+  await own.check()
+  await expect(field(page)).toHaveValue('Neither')
+  expect(bodies(id)).toEqual([PILE, WHY])
   expect(row(id).status).toBe('new')
   await page.close()
 })
@@ -163,82 +200,265 @@ test('pressing selects or clears and sends nothing, also from the keyboard', asy
 test('Start work sends the selected answer and starts', async () => {
   const id = seed({ note: PILE, said: [asked], activity: { state: 'waiting' } })
   const page = await open(id)
-  await answer(page, 'Move the deck').click()
+  await option(page, 'Move the deck').check()
   await page.getByTestId('start-work-button').click()
-  await expect(page.getByTestId('status-select')).toContainText('In progress')
-  expect(bodies(id)).toEqual([PILE, WHERE, 'Move the deck'])
+  await expect(page.getByTestId('status-label')).toHaveText('In progress')
+  expect(bodies(id)).toEqual([PILE, WHY, 'Move the deck'])
+  // The question and the chosen answer are now in the thread.
   await expect(page.getByTestId('request-section')).toContainText('Move the deck')
-  await expect(answers(page)).toHaveCount(0)
+  await expect(page.getByTestId('comment-question')).toHaveText(WHERE)
+  await expect(options(page)).toHaveCount(0)
   await page.close()
 })
 
-test('the selected answer can be sent without starting, with what is written after it', async () => {
+test('an answer in own words can be sent without starting', async () => {
   const id = seed({ note: PILE, said: [asked], activity: { state: 'waiting' } })
   const page = await open(id)
-  await answer(page, 'Move the deck').click()
-  await field(page).fill('Also bigger cards')
-  await expect(page.getByText('Start work sends the selected answer and your text, and the agent begins.')).toBeVisible()
-  await shoot(page, 'answers-selected-and-text')
+  await page.getByRole('button', { name: 'More ways to send' }).click()
+  await expect(page.getByTestId('send-only')).toContainText('Choose or write an answer first')
+  await page.keyboard.press('Escape')
+  await option(page, 'Answer in your own words…').check()
+  await field(page).fill('Make both smaller')
   await page.getByRole('button', { name: 'More ways to send' }).click()
   await page.getByTestId('send-only').click()
-  await expect(field(page)).toHaveValue('')
-  await expect(answers(page)).toHaveCount(0)
-  expect(bodies(id).slice(2)).toEqual(['Move the deck\n\nAlso bigger cards'])
+  await expect(options(page)).toHaveCount(0)
+  expect(bodies(id).slice(2)).toEqual(['Make both smaller'])
   expect(row(id).status).toBe('new')
   await page.close()
 })
 
-test('in a review the answer alone can be sent, with Comment or Ctrl+Enter, and approves nothing', async () => {
-  for (const send of ['button', 'keys']) {
-    const id = seed({ ...review, said: [{ ...reviewed, answers: ['Approve and merge', 'Not yet'] }] })
-    const page = await open(id)
-    await expect(page.getByTestId('comment-submit')).toHaveAttribute('aria-disabled', 'true')
-    await answer(page, 'Approve and merge').click()
-    if (send === 'button') await page.getByTestId('comment-submit').click()
-    else await field(page).press('Control+Enter')
-    await expect(answers(page)).toHaveCount(0)
-    await expect(page.getByTestId('thread')).toContainText('Approve and merge')
-    expect(bodies(id).slice(2)).toEqual(['Approve and merge'])
-    expect(row(id).status).toBe('in_progress')
-    await expect(page.getByTestId('approve-button')).toBeEnabled()
-    await page.close()
-  }
-})
-
-test('when sending fails, the selection and the text are kept', async () => {
-  const id = seed(review)
+test('in a review the chosen option can be sent with Comment, and approves nothing', async () => {
+  const id = seed({ ...review, said: [{ ...reviewed, options: [{ label: 'Approve and merge' }, { label: 'Not yet' }] }] })
   const page = await open(id)
-  await page.route('**/comments', (r) => r.abort())
-  await answer(page, 'Leave the count').click()
-  await field(page).fill('for now')
+  await expect(page.getByTestId('comment-submit')).toHaveAttribute('aria-disabled', 'true')
+  await option(page, 'Approve and merge').check()
   await page.getByTestId('comment-submit').click()
-  await expect(page.getByTestId('status-box').getByRole('alert')).toBeVisible()
-  await expect(answer(page, 'Leave the count')).toHaveAttribute('aria-pressed', 'true')
-  await expect(field(page)).toHaveValue('for now')
-  await shoot(page, 'answers-failed')
+  await expect(options(page)).toHaveCount(0)
+  expect(bodies(id).slice(2)).toEqual(['Approve and merge'])
+  expect(row(id).status).toBe('in_progress')
+  await expect(page.getByTestId('approve-button')).toBeEnabled()
   await page.close()
 })
 
-test('a selection is dropped when the question is replaced or somebody else replies', async () => {
+test('when sending fails, the choice and the text are kept', async () => {
+  const id = seed(review)
+  const page = await open(id)
+  await page.route('**/comments', (r) => r.abort())
+  await option(page, 'Answer in your own words…').check()
+  await field(page).fill('for now')
+  await page.getByTestId('comment-submit').click()
+  await expect(page.getByTestId('status-box').getByRole('alert')).toBeVisible()
+  await expect(option(page, 'Answer in your own words…')).toBeChecked()
+  await expect(field(page)).toHaveValue('for now')
+  await shoot(page, 'options-failed')
+  await page.close()
+})
+
+test('a choice is dropped when the question is replaced or somebody else replies', async () => {
   for (const next of [
-    { by: 'agent', text: 'Another thing: how big?', ago: 0, answers: ['Move the deck', 'Bigger'] },
+    { by: 'agent', text: 'Another thing.', question: 'How big?', options: [{ label: 'Leave the count' }, { label: 'Bigger' }], ago: 0 },
     { by: 'Josef', text: 'Move it, please', ago: 0 },
   ] satisfies Said[]) {
     const id = seed(review)
     const page = await open(id)
-    await answer(page, 'Leave the count').click()
-    await field(page).fill('and more')
+    await option(page, 'Leave the count').check()
     addSaid(id, next)
-    if (next.answers) {
-      // Even an answer with the same words is not selected in the new question.
-      await expect(answers(page).getByRole('button')).toHaveText(next.answers, { timeout: 15_000 })
-      for (const button of await answers(page).getByRole('button').all()) await expect(button).toHaveAttribute('aria-pressed', 'false')
-    } else await expect(answers(page)).toHaveCount(0, { timeout: 15_000 })
-    await page.getByTestId('comment-submit').click()
-    await expect(field(page)).toHaveValue('')
-    expect(bodies(id).at(-1)).toBe('and more')
+    if (next.options) {
+      await expect(options(page)).toContainText('Bigger', { timeout: 15_000 })
+      // Even an option with the same words is not selected in the new question.
+      for (const radio of await options(page).getByRole('radio').all()) await expect(radio).not.toBeChecked()
+    } else await expect(options(page)).toHaveCount(0, { timeout: 15_000 })
     await page.close()
   }
+})
+
+test('the agent’s title is the heading and the sidebar row, and search finds it', async () => {
+  const id = seed({ note: PILE, title: 'Uncover the discard pile', said: [asked] })
+  const page = await open(id)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Uncover the discard pile')
+  const side = page.getByRole('complementary', { name: 'Request list' })
+  await expect(side.locator('[aria-current=page]')).toContainText('Uncover the discard pile')
+  await side.getByRole('searchbox').fill('uncover')
+  await expect(side.getByRole('link', { name: /Uncover the discard pile/ })).toBeVisible()
+  await page.close()
+})
+
+// What the two "A long reply" frames of the design show.
+const LONG: Seed = {
+  note: 'In the real game you can snap at any time. This really bothered me this round: I played a 7, looked at my card, saw a 7 and couldn’t snap it. What if we keep the snap timer, but add the ability to snap at any point?\n\nAlso, most of the pop-up texts are too long. And when I choose a player, I want their cards to get larger, because it’s hard to aim at the right card on mobile.',
+  title: 'Let players snap at any time',
+  said: [
+    {
+      by: 'agent',
+      ago: 5 * MIN,
+      summary: 'Snapping stays open after the timer, with shorter texts and larger cards.',
+      question: 'How long should a late snap be possible?',
+      options: [
+        { label: 'Until the discard pile changes', note: 'Closest to the real game, and you always match the card you can see.', recommended: true },
+        { label: 'Only until the next player draws', note: 'Calmer, but gives you only a moment.' },
+      ],
+      text: `Yes, it’s possible. Your 7 couldn’t be snapped because the timer had already run out when you looked at it, and right now snapping stops completely at that point. Here is what I would do:
+
+## Snap at any time
+
+- The timer stays as it is: abilities still wait for it, and the fastest snap wins.
+- When it runs out, you can still snap a card that matches the top of the discard pile.
+- A wrong card still costs a penalty card, the caller’s cards are locked, and Aces still protect.
+- After the timer, tapping a card asks “Snap it?” first, so a stray tap doesn’t cost you a penalty.
+
+## Shorter texts
+
+- “Swap one of your cards with someone else’s, unseen” becomes “Blind swap: pick two cards”
+- “Your turn: take a card from either pile” becomes “Your turn: draw or take”
+
+## Larger cards when you choose a player
+
+When you look at or swap a card, their cards cover the piles and use the space down to your own cards. While the snap timer runs, the discard pile stays visible.`,
+    },
+  ],
+  activity: { state: 'waiting' },
+}
+
+test('a long reply, with one question: formatted and in full', async () => {
+  const id = seed(LONG)
+  const page = await open(id, 'long')
+  const reply = page.getByTestId('comment').filter({ hasText: 'Yes, it’s possible' })
+  await expect(reply.getByRole('heading', { name: 'Snap at any time' })).toBeVisible()
+  await expect(reply.getByRole('listitem')).toHaveCount(6)
+  await expect(reply).not.toContainText('##')
+  await expect(page.getByTestId('show-all')).toHaveCount(0)
+  // The whole page, as the frames show it.
+  const dir = process.env.SHOTS
+  if (dir) {
+    for (const [name, scheme, width] of [['frame-desk-dark', 'dark', 1280], ['frame-desk-light', 'light', 1280], ['frame-phone-light', 'light', 390], ['frame-phone-dark', 'dark', 390]] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true })
+    }
+  }
+  await page.close()
+})
+
+test('older messages over 12 lines are cut, with Show all', async () => {
+  const lines = (word: string) => Array.from({ length: 30 }, (_, i) => `${word} line ${i + 1}`).join('\n')
+  const id = seed({ note: lines('Request'), said: [{ by: 'agent', text: lines('Old'), ago: 30 * MIN }, { by: 'Malcolm', text: 'Go on', ago: 20 * MIN }, { by: 'agent', text: lines('New'), ago: 10 * MIN }] })
+  const page = await open(id, 'cut')
+  const message = (word: string) => page.getByTestId('comment').filter({ hasText: `${word} line 1` })
+  const height = async (word: string) => (await message(word).getByTestId('message-body').boundingBox())!.height
+  // The newest reply is whole; the older one and the request are not.
+  await expect(message('New').getByTestId('show-all')).toHaveCount(0)
+  expect(await height('New')).toBeGreaterThan(600)
+  for (const word of ['Old', 'Request']) {
+    await expect(message(word).getByTestId('show-all')).toBeVisible()
+    expect(await height(word)).toBeLessThan(300)
+  }
+  await message('Old').getByTestId('show-all').click()
+  await expect(message('Old').getByTestId('show-all')).toHaveCount(0)
+  expect(await height('Old')).toBeGreaterThan(600)
+  await page.close()
+})
+
+test('hostile text in a reply, a question, a title or a comment stays text', async () => {
+  const evil = [
+    '<script>window.__pwned = 1</script>',
+    '<img src=x onerror="window.__pwned = 2">',
+    '<iframe srcdoc="<script>parent.__pwned = 3</script>"></iframe>',
+    '[click me](javascript:window.__pwned=4)',
+    '[entity](&#106;avascript:window.__pwned=5)',
+    '[ref][r]',
+    '![track](https://tracker.example/p.png)',
+    '<a href="javascript:window.__pwned=6">raw link</a>',
+    '[data](data:text/html,<script>alert(1)</script>)',
+    '[safe](https://example.com/ok)',
+    '[r]: javascript:window.__pwned=7',
+    // Apart, or one line of HTML would take the rest with it and nothing would be read as Markdown.
+  ].join('\n\n')
+  const markup = '<img src=x onerror="window.__pwned = 8">'
+  const id = seed({
+    note: evil,
+    title: markup,
+    said: [{ by: 'agent', text: evil, question: markup, options: [{ label: markup }, { label: '**b**', note: markup }], ago: 5 * MIN }, { by: 'Josef', text: evil, ago: MIN, report: true }],
+  })
+  const fetched: string[] = []
+  const page = await context.newPage()
+  page.on('request', (r) => fetched.push(r.url()))
+  page.on('dialog', (d) => {
+    throw new Error(`dialog: ${d.message()}`)
+  })
+  await page.goto(url(id))
+  const thread = page.getByTestId('thread')
+  await expect(thread).toContainText('<script>window.__pwned = 1</script>')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(markup)
+  await expect(thread.locator('script, iframe, img, style, form')).toHaveCount(0)
+  const links = await page.locator('main a').evaluateAll((all) => all.map((a) => a.getAttribute('href')!))
+  expect(links.filter((h) => !/^(https?:|mailto:|\/|#)/.test(h))).toEqual([])
+  expect(links).toContain('https://example.com/ok')
+  for (const name of ['click me', 'entity', 'raw link', 'data']) await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0)
+  await thread.getByText('click me').first().click()
+  expect(await page.evaluate(() => (window as { __pwned?: number }).__pwned)).toBeUndefined()
+  expect(fetched.filter((u) => /tracker\.example|\/x$/.test(u))).toEqual([])
+  await page.close()
+})
+
+test('the sidebar stays at window height while the page scrolls, and scrolls by itself', async () => {
+  for (let i = 0; i < 30; i++) seed({ note: `Filler request number ${i}`, ago: 200 * MIN })
+  const id = seed({ ...LONG, said: [...LONG.said!, ...LONG.said!] })
+  const page = await open(id)
+  await page.setViewportSize({ width: 1280, height: 600 })
+  const side = page.getByRole('complementary', { name: 'Request list' })
+  await expect(side.getByRole('link', { name: /Filler request number 29/ })).toBeAttached()
+  await page.mouse.move(800, 300)
+  await page.mouse.wheel(0, 20_000)
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(300)
+  const box = (await side.boundingBox())!
+  expect([Math.abs(box.y) < 1, box.height]).toEqual([true, 600])
+  const before = await page.evaluate(() => scrollY)
+  await side.evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  expect(await side.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await expect(side.getByRole('button', { name: /^Account:/ })).toBeInViewport()
+  expect(await page.evaluate(() => scrollY)).toBe(before)
+  await page.close()
+})
+
+test('the status is not a menu: withdraw, mark done, dismiss and reopen are behind "…"', async () => {
+  const id = seed({ note: PILE, status: 'in_progress', history: [started], said: round1, preview: 'ready' })
+  const page = await open(id)
+  const status = page.getByTestId('status-label')
+  const menu = async (item: string) => {
+    await page.getByTestId('request-menu').click()
+    await page.getByRole('menuitem', { name: item }).click()
+  }
+  await page.getByTestId('approve-button').click()
+  await expect(status).toHaveText('Approved')
+  await page.getByTestId('request-menu').click()
+  await shoot(page, 'menu-approved')
+  await page.keyboard.press('Escape')
+  await menu('Withdraw approval')
+  await expect(status).toHaveText('In progress')
+  await expect(page.getByTestId('thread')).toContainText(/withdrew the approval at/)
+
+  await menu('Dismiss request')
+  await expect(title(page)).toHaveText('Dismissed')
+  await expect(page.getByTestId('request-menu')).toHaveCount(0)
+  await shoot(page, 'dismissed')
+  await page.getByTestId('reopen-button').click()
+  await expect(status).toHaveText('In progress')
+
+  await menu('Mark as done')
+  await expect(status).toHaveText('Done')
+  await page.getByTestId('request-menu').click()
+  await expect(page.getByRole('menuitem')).toHaveCount(1)
+  await page.getByRole('menuitem', { name: 'Reopen' }).click()
+  await expect(status).toHaveText('In progress')
+
+  // A request that was New when it was dismissed is New again.
+  const fresh = seed({ note: PILE })
+  await page.goto(url(fresh))
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  await menu('Dismiss request')
+  await page.getByTestId('reopen-button').click()
+  await expect(status).toHaveText('New')
+  await page.close()
 })
 
 test('working: Approve says why it can’t be pressed, and nothing asks for a person', async () => {
@@ -263,7 +483,7 @@ test('review: rounds newest first, the preview opens, approving is recorded', as
   await expect(page.getByTestId('facts')).toContainText('Preview running')
 
   await expect(page.getByTestId('round').getByTestId('comment')).toHaveCount(2)
-  await expect(page.getByTestId('round')).toContainText('Josef, from the preview')
+  await expect(page.getByTestId('round')).toContainText(/Josef\s*from the preview/)
   const older = page.getByTestId('older-round')
   await expect(older).toHaveCount(1)
   await expect(older).toContainText('Moved the deck, made the top card larger')
@@ -278,7 +498,7 @@ test('review: rounds newest first, the preview opens, approving is recorded', as
   await tab.close()
 
   await page.getByTestId('approve-button').click()
-  await expect(page.getByTestId('status-select')).toContainText('Approved')
+  await expect(page.getByTestId('status-label')).toHaveText('Approved')
   await expect(page.getByTestId('round')).toContainText(/approved round 2 at/)
   await expect(page.getByTestId('approve-button')).toHaveCount(0)
   await page.close()
@@ -323,10 +543,10 @@ test('a click anywhere in the box focuses the field, but not on its buttons or w
   await expect(page.getByTestId('approve-regardless')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'More choices' })).toBeFocused()
-  await page.getByTestId('status-select').click()
-  await expect(page.getByTestId('status-option-new')).toBeVisible()
-  await page.mouse.click(at.x + at.width - 5, at.y + at.height / 2)
-  await expect(page.getByTestId('status-option-new')).toBeHidden()
+  await page.getByTestId('request-menu').click()
+  await expect(page.getByRole('menuitem').first()).toBeVisible()
+  await page.mouse.click(at.x + 5, at.y + at.height / 2) // left of the menu
+  await expect(page.getByRole('menuitem')).toHaveCount(0)
   await page.waitForTimeout(300)
   await expect(field).toBeFocused()
   await page.close()
@@ -508,7 +728,7 @@ test('a member gets no Run anyway, is refused by the server, and can approve the
   await expect(page.getByTestId('run-anyway')).toHaveCount(0)
   expect((await member.request.post(`${NOOTED_URL}/api/projects/${projectId}/feedback/${id}/run-anyway`)).status()).toBe(403)
   await page.getByTestId('approve-button').click()
-  await expect(page.getByTestId('status-select')).toContainText('Approved')
+  await expect(page.getByTestId('status-label')).toHaveText('Approved')
   await expect(title(page)).toHaveText('Approved')
   await member.close()
 })

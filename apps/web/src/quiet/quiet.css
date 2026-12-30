@@ -97,6 +97,73 @@
   }
 }
 
+/* Formatted text in replies and comments (`markdown.ts`). */
+@layer components {
+  /* Without Tailwind's reset the browser's own margins are still there. */
+  .nt .md :where(*) {
+    margin: 0;
+  }
+  .nt .md > * + *,
+  .nt .md li > * + *,
+  .nt .md blockquote > * + * {
+    margin-top: 10px;
+  }
+  .nt .md :is(h3, h4, h5, h6) {
+    margin-top: 14px;
+    font-weight: 600;
+  }
+  .nt .md > :is(h3, h4, h5, h6):first-child {
+    margin-top: 0;
+  }
+  .nt .md :is(h3, h4, h5, h6) + * {
+    margin-top: 2px;
+  }
+  .nt .md :is(ul, ol) {
+    padding-left: 20px;
+  }
+  .nt .md ul {
+    list-style: disc;
+  }
+  .nt .md ol {
+    list-style: decimal;
+  }
+  .nt .md li + li {
+    margin-top: 4px;
+  }
+  .nt .md strong {
+    font-weight: 600;
+  }
+  .nt .md code {
+    border-radius: var(--nt-r-mark);
+    background: var(--nt-hover);
+    padding: 1px 4px;
+    font-size: 0.9em;
+  }
+  .nt .md pre {
+    margin-block: 10px 0;
+    overflow-x: auto;
+    border-radius: var(--nt-r-field);
+    background: var(--nt-surface);
+    padding: 10px 12px;
+  }
+  .nt .md pre code {
+    background: none;
+    padding: 0;
+  }
+  .nt .md blockquote {
+    margin-inline: 0;
+    border-left: 3px solid var(--nt-line);
+    padding-left: 12px;
+  }
+  .nt .md hr {
+    border-top: 1px solid var(--nt-line);
+  }
+  .nt .md a {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
 /* The page behind a short document and behind iOS overscroll. */
 body:has(> #root > .nt) {
   margin: 0;

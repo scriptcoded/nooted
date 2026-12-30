@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import type { CurrentReply, ReplyOption } from '@nooted/shared/agent-reply'
 import type { RequestKind, RequestStatusView } from '@nooted/shared/request-status'
+import type { StatusEvent } from '@nooted/shared/rounds'
 import { api } from '../api.ts'
 import { meQuery, toApiError } from '../queries.ts'
-import { useRequestActions } from './actions.ts'
+import { reopenTo, useRequestActions } from './actions.ts'
 import { Button, cx, ErrorLine, Icon, SplitButton, StatusSign } from './ui.tsx'
 import { usePause } from './usePause.ts'
 
@@ -21,28 +23,25 @@ const PREVIEW_ERRORS: Record<string, string> = {
   preview_connecting: 'The preview is still connecting. Try again in a moment.',
 }
 
-/** Where the agent's suggested answers can be picked: something is awaited from a person, or no agent says what it does. */
-const ANSWERABLE: RequestKind[] = ['question', 'review', 'start', 'idle']
+/** Where the agent's question is shown and can be answered: something is awaited from a person, or no agent says what it does. */
+export const ANSWERABLE: RequestKind[] = ['question', 'review', 'start', 'idle']
 
-/** The answers suggested with the latest comment, when an agent wrote it. */
-export interface Answers {
-  commentId: string
-  list: string[]
-}
+/** The choice of writing the answer oneself, next to the positions of the agent's options. */
+const OWN = -1
 
 interface StatusBoxProps {
   projectId: string
   itemId: string
   view: RequestStatusView
   round: number | null
-  /** What the agent said last, shown when it is what the person has to react to. */
-  agentSaid: string | null
-  answers: Answers | null
+  /** What the agent has said that is still open. */
+  reply: CurrentReply | null
+  history: StatusEvent[]
   /** A feedback link can be made for the preview. */
   canOpenPreview: boolean
 }
 
-export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, canOpenPreview }: StatusBoxProps) {
+export function StatusBox({ projectId, itemId, view, round, reply, history, canOpenPreview }: StatusBoxProps) {
   const [draft, setDraft] = useState(() => drafts.get(itemId) ?? '')
   const field = useRef<HTMLTextAreaElement>(null)
   const change = (text: string) => {
@@ -50,11 +49,13 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
     else drafts.delete(itemId)
     setDraft(text)
   }
-  // The selected answer belongs to one comment, and is forgotten as soon as that comment's answers are gone.
-  const [picked, setPicked] = useState<{ commentId: string; answer: string } | null>(null)
-  const offered = ANSWERABLE.includes(view.kind) ? answers : null
+  // A choice belongs to one comment, and is forgotten as soon as that comment's options are gone.
+  const [picked, setPicked] = useState<{ commentId: string; choice: number } | null>(null)
+  const offered = ANSWERABLE.includes(view.kind) && reply?.options ? { commentId: reply.askedIn!, list: reply.options } : null
   if (picked && picked.commentId !== offered?.commentId) setPicked(null)
-  const selected = offered && picked?.commentId === offered.commentId ? picked.answer : null
+  // Text that is already written is an answer in the person's own words.
+  const choice = !offered ? null : picked?.commentId === offered.commentId ? picked.choice : draft ? OWN : null
+  const selected = choice === null || choice === OWN ? null : (offered!.list[choice]?.label ?? null)
   const { run, busy, error } = useRequestActions(projectId, itemId, () => {
     change('')
     setPicked(null)
@@ -70,11 +71,11 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-  }, [draft])
+  }, [draft, choice])
 
   // What every way of sending sends.
   const written = draft.trim()
-  const text = [selected, written].filter(Boolean).join('\n\n')
+  const text = offered ? (selected ?? (choice === OWN ? written : '')) : written
   const tooLong = text.length > MAX_COMMENT_LENGTH
   const start = view.main === 'start'
   const comment = () => {
@@ -94,14 +95,43 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
             <p className="text-muted-foreground">{view.text}</p>
           </div>
         </div>
-        <Button variant="quiet" onClick={() => setWriting(true)} data-testid="write-comment">
-          Comment
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="quiet" onClick={() => setWriting(true)} data-testid="write-comment">
+            Comment
+          </Button>
+          {view.kind === 'dismissed' && (
+            <Button variant="outline" disabled={busy} onClick={() => run({ do: 'status', status: reopenTo('dismissed', history) })} data-testid="reopen-button">
+              Reopen
+            </Button>
+          )}
+        </div>
+        {error && <ErrorLine>{error}</ErrorLine>}
       </div>
     )
   }
-  const says = (view.kind === 'question' || view.kind === 'review' || offered) && agentSaid
-
+  // The question is in the foreground; everything else the box says about a state is quieter.
+  const asks = !!reply?.question && view.text.startsWith(reply.question)
+  const input = (
+    <textarea
+      ref={field}
+      autoFocus={finished && writing}
+      rows={offered ? 2 : 1}
+      value={draft}
+      onChange={(e) => change(e.target.value)}
+      onKeyDown={(e) => {
+        // Ctrl+Enter (Cmd+Enter on a Mac) sends a comment. Never starts or approves anything, and not while an IME is composing.
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          comment()
+        }
+      }}
+      aria-label={offered ? 'Your own answer' : start ? 'Your answer to the agent' : 'Comment'}
+      aria-invalid={tooLong || undefined}
+      data-testid="comment-input"
+      placeholder={view.placeholder}
+      className={cx('max-h-[calc(12em+8px)] w-full resize-none outline-none!', offered ? 'pr-3 pb-2.5 pl-[42px]' : 'p-1')}
+    />
+  )
   return (
     <div className="flex flex-col gap-2">
       <form
@@ -114,7 +144,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
         onClick={(e) => {
           // The whole box is the field, except its buttons and links, a menu opened from it, and text being selected.
           const target = e.target as HTMLElement
-          if (!e.currentTarget.contains(target) || target.closest('button, a, textarea') || getSelection()?.isCollapsed === false) return
+          if (!e.currentTarget.contains(target) || target.closest('button, a, textarea, label') || getSelection()?.isCollapsed === false) return
           field.current?.focus()
         }}
         className="flex cursor-text flex-col gap-2.5 rounded-box border border-solid border-border bg-card p-box focus-within:border-muted-foreground"
@@ -126,45 +156,22 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
             <strong role="status" data-testid="status-title" className="block text-status font-semibold">
               {view.title}
             </strong>
-            {says ? (
-              <p className={view.kind === 'question' || offered ? 'line-clamp-6 whitespace-pre-line wrap-anywhere' : 'line-clamp-3 text-muted-foreground wrap-anywhere'}>{says}</p>
-            ) : (
-              view.text && <p className="text-muted-foreground tabular-nums">{view.text}</p>
-            )}
+            {view.text && <p className={cx('wrap-anywhere', !asks && 'text-muted-foreground tabular-nums')}>{view.text}</p>}
           </div>
         </div>
-        {offered && (
-          <div role="group" aria-label="Answers to the agent" className="flex flex-wrap gap-2 px-1">
-            {offered.list.map((answer) => (
-              <AnswerButton
-                key={answer}
-                selected={answer === selected}
-                onClick={() => setPicked(answer === selected ? null : { commentId: offered.commentId, answer })}
-              >
-                {answer}
-              </AnswerButton>
-            ))}
-          </div>
+        {offered ? (
+          <Options
+            name={`answer-${itemId}`}
+            list={offered.list}
+            choice={choice}
+            onChoose={(c) => setPicked({ commentId: offered.commentId, choice: c })}
+            onOwn={() => setTimeout(() => field.current?.focus())}
+          >
+            {choice === OWN && input}
+          </Options>
+        ) : (
+          input
         )}
-        <textarea
-          ref={field}
-          autoFocus={finished && writing}
-          rows={1}
-          value={draft}
-          onChange={(e) => change(e.target.value)}
-          onKeyDown={(e) => {
-            // Ctrl+Enter (Cmd+Enter on a Mac) sends a comment. Never starts or approves anything, and not while an IME is composing.
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              comment()
-            }
-          }}
-          aria-label={start ? 'Your answer to the agent' : 'Comment'}
-          aria-invalid={tooLong || undefined}
-          data-testid="comment-input"
-          placeholder={view.placeholder}
-          className="max-h-[calc(12em+8px)] w-full resize-none p-1 outline-none!"
-        />
         {tooLong && <ErrorLine>{`This is ${text.length - MAX_COMMENT_LENGTH} characters too long.`}</ErrorLine>}
         {(error ?? preview.error) && <ErrorLine>{error ?? preview.error}</ErrorLine>}
         {preview.blockedUrl && (
@@ -212,7 +219,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
                 moreLabel="More ways to send"
                 item={{
                   label: 'Send but don’t start work',
-                  note: text ? 'The agent can reply, but changes nothing yet' : 'Write an answer first',
+                  note: text ? 'The agent can reply, but changes nothing yet' : offered ? 'Choose or write an answer first' : 'Write an answer first',
                   disabled: !text,
                   onSelect: comment,
                   testId: 'send-only',
@@ -236,7 +243,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
       </form>
       {view.hint && (
         <p id="status-hint" className="px-4 text-small text-muted-foreground">
-          {start && text ? `Start work sends ${selected ? (written ? 'the selected answer and your text' : 'the selected answer') : 'this answer'}, and the agent begins.` : view.hint}
+          {start && text ? `Start work sends ${selected ? 'the selected answer' : 'this answer'}, and the agent begins.` : view.hint}
         </p>
       )}
     </div>
@@ -269,22 +276,51 @@ function RetryButton({ label, busy, onRetry, onApprove, round }: { label: string
   )
 }
 
-/** A choice, not an action: it looks like the other outline buttons, and the check marks the selected one. */
-function AnswerButton({ selected, onClick, children }: { selected: boolean; onClick: () => void; children: string }) {
+/** The agent's options, one under the other, and last the way to answer otherwise. Choosing sends nothing. */
+function Options({
+  name,
+  list,
+  choice,
+  onChoose,
+  onOwn,
+  children,
+}: {
+  name: string
+  list: ReplyOption[]
+  choice: number | null
+  onChoose: (choice: number) => void
+  /** Writing oneself was chosen with a pointer, so the field can take the focus. */
+  onOwn: () => void
+  /** The field, while writing oneself is chosen. */
+  children: ReactNode
+}) {
+  const box = (on: boolean) => cx('rounded-option border border-solid', on ? 'border-foreground bg-accent' : 'border-muted-foreground')
+  const row = 'flex min-h-[calc(var(--nt-control)+4px)] cursor-pointer items-center gap-3 px-3 py-1.5'
+  const radio = (value: number) => (
+    <input type="radio" name={name} checked={choice === value} onChange={() => onChoose(value)} className="m-0 size-[18px] shrink-0 cursor-pointer appearance-none rounded-full border-[1.5px] border-solid border-muted-foreground checked:border-foreground checked:bg-[radial-gradient(circle,var(--nt-text)_0_4px,transparent_4.5px)]" />
+  )
   return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      onClick={onClick}
-      className={cx(
-        // The room for the check is there on both sides all the time, so selecting moves nothing.
-        'relative min-h-control max-w-full rounded-button border border-solid px-8 py-1.5 font-medium wrap-anywhere',
-        selected ? 'border-foreground bg-accent shadow-[inset_0_0_0_1px_var(--nt-text)]' : 'border-muted-foreground hover:bg-accent',
-      )}
-    >
-      {selected && <Icon name="check" size={16} className="absolute top-1/2 left-2.5 -translate-y-1/2" />}
-      {children}
-    </button>
+    <div role="radiogroup" aria-label="Your answer to the agent" className="flex flex-col gap-1.5">
+      {list.map((o, i) => (
+        <label key={o.label} className={cx(row, box(choice === i))}>
+          {radio(i)}
+          <span className="min-w-0 wrap-anywhere">
+            {o.label}
+            {(o.note || o.recommended) && (
+              <span className="block text-second text-muted-foreground">{[o.recommended && 'Recommended.', o.note].filter(Boolean).join(' ')}</span>
+            )}
+          </span>
+        </label>
+      ))}
+      <div className={box(choice === OWN)}>
+        {/* A click from the keyboard has no count: the arrow keys must be able to pass through here. */}
+        <label className={cx(row, 'text-muted-foreground italic')} onClick={(e) => e.detail > 0 && onOwn()}>
+          {radio(OWN)}
+          Answer in your own words…
+        </label>
+        {children}
+      </div>
+    </div>
   )
 }
 

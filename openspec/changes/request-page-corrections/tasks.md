@@ -13,13 +13,13 @@
 
 ## 3. Request page
 
-- [ ] 3.1 `currentReply` and the box's wording: question, plan line, "The agent replied"; verify in `agent-reply.test.ts`, `request-status.test.ts` and `request-page.spec.ts`
-- [ ] 3.2 The agent's title in heading and sidebar; verify in `request-page.spec.ts`
-- [ ] 3.3 Options as radio buttons with "Answer in your own words…"; verify in `request-page.spec.ts` and `sizes.spec.ts`
-- [ ] 3.4 Messages with picture or initial, agent names, "Show all"; verify in `request-page.spec.ts`
-- [ ] 3.5 Formatted text; verify with hostile input in `markdown.test.ts` and `request-page.spec.ts`
-- [ ] 3.6 Sidebar at window height with its own scrolling; verify in `request-page.spec.ts`
-- [ ] 3.7 Status menu replaced by the "…" menu and Reopen; verify in `request-page.spec.ts` and `mcp.spec.ts`
+- [x] 3.1 `currentReply` and the box's wording: question, plan line, "The agent replied"; verify in `agent-reply.test.ts`, `request-status.test.ts` and `request-page.spec.ts`
+- [x] 3.2 The agent's title in heading and sidebar; verify in `request-page.spec.ts`
+- [x] 3.3 Options as radio buttons with "Answer in your own words…"; verify in `request-page.spec.ts` and `sizes.spec.ts`
+- [x] 3.4 Messages with picture or initial, agent names, "Show all"; verify in `request-page.spec.ts`
+- [x] 3.5 Formatted text; verify with hostile input in `markdown.test.ts` and `request-page.spec.ts`
+- [x] 3.6 Sidebar at window height with its own scrolling; verify in `request-page.spec.ts`
+- [x] 3.7 Status menu replaced by the "…" menu and Reopen; verify in `request-page.spec.ts` and `mcp.spec.ts`
 
 ## 4. Pictures on comments
 

@@ -4,9 +4,23 @@ import { DatabaseSync } from 'node:sqlite'
 import { readProject } from './helpers.ts'
 
 export const MIN = 60_000
-export type Said = { by: 'Josef' | 'Malcolm' | 'agent'; text: string; ago: number; report?: boolean; answers?: string[] }
+export type Said = {
+  by: 'Josef' | 'Malcolm' | 'agent'
+  text: string
+  ago: number
+  report?: boolean
+  /** As comments from before the reply fields have them. */
+  answers?: string[]
+  question?: string
+  options?: { label: string; note?: string; recommended?: boolean }[]
+  summary?: string
+  /** An agent's stored label, where it isn't 'Claude Code'. */
+  label?: string
+}
 export interface Seed {
   note: string
+  /** The agent's title. */
+  title?: string
   status?: string
   said?: Said[]
   history?: { from: string; to: string; by: string; kind?: 'user' | 'agent'; ago: number; noPreview?: boolean }[]
@@ -42,13 +56,13 @@ function setActivity(db: DatabaseSync, id: string, a: NonNullable<Seed['activity
   )
 }
 
-const COMMENT = `INSERT INTO feedback_comments (id, item_id, author_kind, author_user_id, author_label, body, created_at, kind, report_blob_key, capture_count, page_url, captured_at, release, client_report_id, answers)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?, ?)`
+const COMMENT = `INSERT INTO feedback_comments (id, item_id, author_kind, author_user_id, author_label, body, created_at, kind, report_blob_key, capture_count, page_url, captured_at, release, client_report_id, answers, question, options, summary)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?, ?, ?, ?, ?)`
 
 function say(db: DatabaseSync, itemId: string, userId: string, c: Said): void {
   const agent = c.by === 'agent'
   const at = Date.now() - c.ago
-  db.prepare(COMMENT).run(randomUUID(), itemId, agent ? 'agent' : 'user', userId, agent ? 'Claude Code' : c.by, c.text, at, c.report ? 'report' : 'comment', c.report ? 'https://preview.example.com/play' : null, c.report ? at : null, c.report ? randomUUID() : null, c.answers ? JSON.stringify(c.answers) : null)
+  db.prepare(COMMENT).run(randomUUID(), itemId, agent ? 'agent' : 'user', userId, agent ? (c.label ?? 'Claude Code') : c.by, c.text, at, c.report ? 'report' : 'comment', c.report ? 'https://preview.example.com/play' : null, c.report ? at : null, c.report ? randomUUID() : null, c.answers ? JSON.stringify(c.answers) : null, c.question ?? null, c.options ? JSON.stringify(c.options) : null, c.summary ?? null)
 }
 
 /** What the runner reports later, while a page is open. */
@@ -72,7 +86,8 @@ export function seedRequest(projectId: string, s: Seed): string {
       `INSERT INTO feedback_items (id, project_id, client_report_id, reporter_id, note, url, captured_at, status, release, blob_key, capture_count, created_at, updated_at, preview_url, preview_status)
        VALUES (?, ?, ?, ?, ?, 'https://bung.example.com/play', ?, ?, 'v1.4', 'none', 0, ?, ?, ?, ?)`,
     ).run(id, projectId, randomUUID(), userId, s.note, created, s.status ?? 'new', created, now - (s.said?.at(-1)?.ago ?? 60 * MIN), s.preview ? 'https://preview.example.com/' : null, s.preview ?? null)
-    db.prepare(COMMENT).run(id, id, 'user', userId, 'Josef', s.note, created, 'report', 'https://bung.example.com/play', created, randomUUID(), null)
+    db.prepare(COMMENT).run(id, id, 'user', userId, 'Josef', s.note, created, 'report', 'https://bung.example.com/play', created, randomUUID(), null, null, null, null)
+    if (s.title) db.prepare('UPDATE feedback_items SET title = ? WHERE id = ?').run(s.title, id)
     for (const c of s.said ?? []) say(db, id, userId, c)
     for (const h of s.history ?? []) {
       db.prepare('INSERT INTO status_events (item_id, from_status, to_status, actor_kind, actor_label, no_preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, h.from, h.to, h.kind ?? 'user', h.by, h.noPreview ? 1 : 0, now - h.ago)
@@ -96,5 +111,5 @@ export const discussion: Said[] = [
 export const round1: Said[] = [{ by: 'agent', text: 'Moved the deck, made the top card larger. Round 1 is on the preview.', ago: 40 * MIN }]
 export const round2: Said[] = [
   { by: 'Josef', text: 'Much better! But now the card count covers the corner of the card', ago: 30 * MIN, report: true },
-  { by: 'agent', text: 'The count now sits below the pile, so nothing covers the card. I checked it at 320, 360 and 390 px wide.', ago: 20 * MIN },
+  { by: 'agent', text: 'The count now sits below the pile, so nothing covers the card. I checked it at 320, 360 and 390 px wide.', summary: 'The count now sits below the pile.', ago: 20 * MIN },
 ]

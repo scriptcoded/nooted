@@ -33,7 +33,7 @@ Not in this change: other agents than Claude Code, automatic switching between p
 ## Impact
 
 - Builds on `usage-limits` and `pause-and-models`.
-- `apps/server`: migration 016, `list_changes`, `sync_usage`, project routes, one feedback route.
+- `apps/server`: migration 015, `list_changes`, `sync_usage`, project routes, one feedback route.
 - `apps/runner`: a Go module, agent driver, models, orchestrator, CLI.
 - `apps/web`: Agent page, request page.
 - A runner that is not updated ignores the provider and keeps using Claude.

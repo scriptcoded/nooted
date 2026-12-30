@@ -437,7 +437,7 @@ describe('migrations', () => {
     assert.deepEqual(await db.selectFrom('agent_pause').selectAll().execute(), [])
   })
 
-  it('016 moves existing projects to OpenCode Go with DeepSeek, and no request to Claude', async () => {
+  it('015 moves existing projects to OpenCode Go with DeepSeek, and no request to Claude', async () => {
     const before = new Migrator({
       db,
       provider: { getMigrations: async () => ({ '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006 }) },

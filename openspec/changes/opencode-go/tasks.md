@@ -3,7 +3,7 @@
 ## 1. Shared and server
 
 - [x] 1.1 Provider, Go models with prices, Go usage and its hold rule in `@nooted/shared`, and the wording of the Go holds; verify with unit tests
-- [x] 1.2 Migration 016 and schema; provider and Go models in `PATCH /api/projects/:id`, hidden from members; verify in `migrate.test.ts` and `projects.test.ts`
+- [x] 1.2 Migration 015 and schema; provider and Go models in `PATCH /api/projects/:id`, hidden from members; verify in `migrate.test.ts` and `projects.test.ts`
 - [x] 1.3 `list_changes` names provider, Go models and Claude items; `sync_usage` stores Go's figures; verify in `mcp.test.ts`
 - [x] 1.4 `continue-with-claude` route and the detail's field; verify in route tests for admin, member, wrong status and a project on Claude
 

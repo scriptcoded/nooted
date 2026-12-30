@@ -14,7 +14,7 @@ Checked on 2026-12-30:
 
 ## Decisions
 
-**Provider is a project setting, `opencode_go` by default.** Migration 016 adds `provider`, `go_triage_model` and `go_work_model` to `projects`, so existing projects move too. Claude's two model settings stay as they are and are what a request uses when it is on Claude. `GO_MODELS` in `@nooted/shared` is the list of Go models with their prices; adding a model is one entry there.
+**Provider is a project setting, `opencode_go` by default.** Migration 015 adds `provider`, `go_triage_model` and `go_work_model` to `projects`, so existing projects move too. Claude's two model settings stay as they are and are what a request uses when it is on Claude. `GO_MODELS` in `@nooted/shared` is the list of Go models with their prices; adding a model is one entry there.
 
 **Without a Go key the runner uses Claude.** Projects start on Go before anybody has entered a key, and work must not stop. So a project on Go on a runner without a key runs on Claude, exactly as before this change: Claude's models, limits and sign-in. The runner logs it once per project, and the Agent page says that there is no key and which command enters it. A key that is there but refused, or a Go limit, never falls back: the step fails or waits, because moving work to the Claude plan by itself is what "no automatic switching" rules out. The key is read before every step, so entering it needs no restart.
 
@@ -48,7 +48,7 @@ Checked on 2026-12-30:
 
 ## Migration Plan
 
-Migration 016 adds the columns with defaults. Older server code ignores them. Update the server and the runner, run `nooted-runner go-key`, run the check script, and allow Global under the OpenCode workspace's Regions. Rolling back is choosing Claude per project.
+Migration 015 adds the columns with defaults. Older server code ignores them. Update the server and the runner, run `nooted-runner go-key`, run the check script, and allow Global under the OpenCode workspace's Regions. Rolling back is choosing Claude per project.
 
 ## Real turn (check 18, open)
 

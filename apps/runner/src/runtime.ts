@@ -14,6 +14,7 @@ import type { Logger, Redactor } from './log.ts'
 import { loadGuidance, loadManifest } from './manifest.ts'
 import { normalizeOrigin, originSlug } from './origin.ts'
 import { checkPreviewDomain, previewHostFor, readTunnelId, SHARED_LOG_ID, sharedTunnelLog } from './preview-domain.ts'
+import { createDeploymentChecker } from './deployments.ts'
 import { createOrchestrator } from './orchestrator.ts'
 import type { Orchestrator } from './orchestrator.ts'
 import { createPreviewRunner, createSlotAllocator, isolationEnv } from './procs.ts'
@@ -263,6 +264,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     agent: trackedAgent,
     tools,
     release,
+    deployments: createDeploymentChecker({ nootedFor, spawner, lock, logger }),
     usage,
     logger,
     heartbeatFile: join(dirs.stateDir, 'heartbeat'),

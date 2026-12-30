@@ -204,3 +204,18 @@ describe('nooted client', () => {
     await assert.rejects(c.listProjects(), NeedsLoginError)
   })
 })
+
+describe('nooted client: deployments', () => {
+  it('records a merge, lists what waits and reports, over the tools', async () => {
+    const world = fake.useWorld()
+    world.addItem('r1', { status: 'done' })
+    const commit = 'a'.repeat(40)
+    await client.recordMerge('r1', commit)
+    assert.deepEqual(await client.listDeployments('p1'), [{ itemId: 'r1', mergeCommit: commit, release: null, devLive: false, productionLive: false }])
+    await client.setDeployment('r1', { release: 'github_release', devLive: true })
+    assert.deepEqual(await client.listDeployments('p1'), [{ itemId: 'r1', mergeCommit: commit, release: 'github_release', devLive: true, productionLive: false }])
+    assert.deepEqual(fake.calls.filter((c) => c.tool === 'set_deployment')[0]!.args, { itemId: 'r1', release: 'github_release', devLive: true })
+    await assert.rejects(client.recordMerge('nope', commit), (e: Error) => e instanceof NootedToolError && e.message === 'Not found.')
+    await assert.rejects(client.setDeployment('r1x', { release: 'push_to_main' }), NootedToolError)
+  })
+})

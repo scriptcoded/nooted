@@ -26,6 +26,8 @@ export type WorldItem = {
   /** Status last sent with the preview URL ('connecting' | 'ready' | 'unreachable'), null when none. */
   previewStatus?: string | null
   comments: WorldComment[]
+  /** The merge record of the three deployment tools; removed when the status leaves done. */
+  deployment?: { mergeCommit: string; release: 'github_release' | 'push_to_main' | null; devLive: boolean; productionLive: boolean }
 }
 
 /**
@@ -121,6 +123,7 @@ export async function startFakeNooted(): Promise<FakeNooted> {
       humanComment: (id, body) => void addComment(id, 'user', body),
       setStatus(id, status) {
         const it = get(id)
+        if (it.status === 'done' && status !== 'done') delete it.deployment
         it.status = status
         it.updatedAt = stamp()
       },
@@ -229,6 +232,36 @@ export async function startFakeNooted(): Promise<FakeNooted> {
           return text('changes', { structuredContent: { entries, nextCursor } })
         },
       )
+      mcp.registerTool('record_merge', { inputSchema: { itemId: z.string(), commit: z.string() } }, async (args) => {
+        rec('record_merge', args)
+        const it = w.items.get(args.itemId)
+        if (!it) return text('Not found.', { isError: true })
+        if (it.deployment?.mergeCommit !== args.commit) it.deployment = { mergeCommit: args.commit, release: null, devLive: false, productionLive: false }
+        return text('ok', { structuredContent: { itemId: it.id, mergeCommit: args.commit } })
+      })
+      mcp.registerTool(
+        'set_deployment',
+        { inputSchema: { itemId: z.string(), release: z.enum(['github_release', 'push_to_main']), devLive: z.boolean().optional(), productionLive: z.boolean().optional() } },
+        async (args) => {
+          rec('set_deployment', args)
+          const it = w.items.get(args.itemId)
+          if (!it) return text('Not found.', { isError: true })
+          if (!it.deployment) return text('No merge commit has been recorded for this request.', { isError: true })
+          if (it.status !== 'done') return text('The request is not Done.', { isError: true })
+          const d = it.deployment
+          d.release = args.release
+          d.devLive = args.devLive ?? d.devLive
+          d.productionLive = args.productionLive ?? d.productionLive
+          return text('ok', { structuredContent: { firstDevLive: false, firstProductionLive: false } })
+        },
+      )
+      mcp.registerTool('list_deployments', { inputSchema: { projectId: z.string() } }, async (args) => {
+        rec('list_deployments', args)
+        const items = [...w.items.values()]
+          .filter((i) => i.projectId === args.projectId && i.status === 'done' && i.deployment && !i.deployment.productionLive)
+          .map((i) => ({ itemId: i.id, ...i.deployment! }))
+        return text('deployments', { structuredContent: { items } })
+      })
       mcp.registerTool('get_feedback', { inputSchema: { itemId: z.string() } }, async (args) => {
         rec('get_feedback', args)
         const it = w.items.get(args.itemId)

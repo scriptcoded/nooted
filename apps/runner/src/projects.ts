@@ -3,7 +3,7 @@ import { trustedOrigins, type Config, type ProjectConfig } from './config.ts'
 import { listRemotes } from './git.ts'
 import type { LogSink } from './log.ts'
 import { sameOrigin } from './origin.ts'
-import { loadRepoSettings, RepoConfigError, type RepoSettings } from './repo-config.ts'
+import { loadRepoSettings, RepoConfigError, type DeploySettings, type RepoSettings } from './repo-config.ts'
 import type { Spawner } from './spawn.ts'
 
 /** A project the runner may work on, after merging the global entry and the repo's settings under the trust rules. */
@@ -21,6 +21,8 @@ export type ResolvedProject = {
   /** EXTRA protected paths only; release combines them with BUILTIN_PROTECTED, which can never be removed. */
   protectedPaths: string[]
   remote: string
+  /** From the repo file only; a project without it is not checked. */
+  deploy?: DeploySettings
 }
 
 export type ProjectSkip = { repo: string; reason: string }
@@ -70,6 +72,7 @@ export function resolveProject(input: {
       costLimitUsd: Math.min(wanted, maxCostLimitUsd),
       protectedPaths: [...new Set([...(globalEntry?.protectedPaths ?? []), ...(repoSettings?.protectedPaths ?? [])])],
       remote,
+      ...(repoSettings?.deploy ? { deploy: repoSettings.deploy } : {}),
     },
   }
 }

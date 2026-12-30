@@ -1,3 +1,4 @@
+import type { ReleaseModel } from '@nooted/shared/request-status'
 import type { Hold, Usage, UsageSettings } from '@nooted/shared/usage'
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -30,6 +31,19 @@ export type UsageSync = {
   /** Items whose held step an admin let run anyway. */
   runAnyway: string[]
 }
+
+/** A merged request still waiting to go live, as list_deployments gives it. */
+export type DeploymentEntry = {
+  itemId: string
+  mergeCommit: string
+  /** null until a release model has been reported. */
+  release: ReleaseModel | null
+  devLive: boolean
+  productionLive: boolean
+}
+
+/** A value left out stays as Nooted has it. */
+export type DeploymentReport = { release: ReleaseModel; devLive?: boolean; productionLive?: boolean }
 
 /** A tool call came back with isError. The message is the server's text. */
 export class NootedToolError extends Error {
@@ -92,6 +106,10 @@ export type NootedClient = {
   setAgentActivity(itemId: string, state: AgentActivityState | 'clear', detail?: string, hold?: Hold): Promise<void>
   /** Stores the plan's usage (left out: nothing to store) and fetches the project's limits. Needs an instance admin. */
   syncUsage(projectId: string, usage?: Usage | 'unknown'): Promise<UsageSync>
+  /** Stores the commit a released request became on the default branch. */
+  recordMerge(itemId: string, commit: string): Promise<void>
+  setDeployment(itemId: string, report: DeploymentReport): Promise<void>
+  listDeployments(projectId: string): Promise<DeploymentEntry[]>
   /**
    * Fresh, authoritative status + approved flag of one item, read from list_changes' structured output
    * (the same source the poll uses). Needs the item's project; `sinceUpdatedAt` (the activity time last seen, default 0)
@@ -142,6 +160,12 @@ function parseEntry(raw: unknown): ChangeEntry {
     latestCommentAt: lc && typeof lc.createdAt === 'number' ? lc.createdAt : null,
     previewUrl: typeof raw.previewUrl === 'string' ? raw.previewUrl : null,
   }
+}
+
+function parseDeployment(raw: unknown): DeploymentEntry {
+  if (!isRecord(raw) || typeof raw.itemId !== 'string' || typeof raw.mergeCommit !== 'string') throw new Error('Unexpected list_deployments entry shape')
+  const release = raw.release === 'github_release' || raw.release === 'push_to_main' ? raw.release : null
+  return { itemId: raw.itemId, mergeCommit: raw.mergeCommit, release, devLive: raw.devLive === true, productionLive: raw.productionLive === true }
 }
 
 export function createNootedClient(opts: NootedClientOptions): NootedClient {
@@ -289,6 +313,17 @@ export function createNootedClient(opts: NootedClientOptions): NootedClient {
       const { fiveHourMark, aheadOfPace } = settings
       if (typeof fiveHourMark !== 'number' || typeof aheadOfPace !== 'number' || !Array.isArray(s.runAnyway)) throw new Error('Unexpected sync_usage output')
       return { settings: { fiveHourMark, aheadOfPace }, runAnyway: s.runAnyway.filter((id): id is string => typeof id === 'string') }
+    },
+    async recordMerge(itemId, commit) {
+      await call('record_merge', { itemId, commit })
+    },
+    async setDeployment(itemId, report) {
+      await call('set_deployment', { itemId, ...report })
+    },
+    async listDeployments(projectId) {
+      const items = structured('list_deployments', await call('list_deployments', { projectId })).items
+      if (!Array.isArray(items)) throw new Error('Unexpected list_deployments output')
+      return items.map(parseDeployment)
     },
     async getStatus(itemId, o) {
       // since is exclusive; step back one so an item whose activity time equals the last seen one is included.

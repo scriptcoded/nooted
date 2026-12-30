@@ -6,6 +6,30 @@ import type { Spawner } from './spawn.ts'
 
 export const REPO_CONFIG_PATH = '.nooted/runner.yml'
 
+/** Requested exactly as written here, so it is not normalized. */
+const versionUrl = z.string().refine((v) => {
+  const u = URL.canParse(v) ? new URL(v) : null
+  return u?.protocol === 'https:' && !u.username && !u.password
+}, 'must be an https URL without a user name or password')
+
+/** How merged changes reach production, and where the app says which commit it runs. */
+const deploySchema = z
+  .strictObject({
+    release: z.enum(['github_release', 'push_to_main']),
+    dev: versionUrl.optional(),
+    production: versionUrl.optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.release === 'push_to_main') {
+      if (d.dev !== undefined) ctx.addIssue({ code: 'custom', path: ['dev'], message: 'only a github_release project has a dev environment' })
+      if (d.production === undefined) ctx.addIssue({ code: 'custom', path: ['production'], message: 'is required for push_to_main' })
+    } else if (d.dev === undefined && d.production === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'needs a dev or a production URL' })
+    }
+  })
+
+export type DeploySettings = z.output<typeof deploySchema>
+
 const repoSettingsSchema = z.strictObject({
   /** The project's Nooted origin; must be in the global `origins` to take effect. */
   url: z.string().transform((v, ctx) => {
@@ -23,6 +47,7 @@ const repoSettingsSchema = z.strictObject({
   /** Extra protected paths; they only add to the built-in list. */
   protectedPaths: z.array(z.string().min(1)).optional(),
   remote: z.string().min(1).optional(),
+  deploy: deploySchema.optional(),
 })
 
 export type RepoSettings = z.output<typeof repoSettingsSchema>

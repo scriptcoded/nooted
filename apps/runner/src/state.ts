@@ -61,6 +61,8 @@ export type TrackedRequest = {
    * anyway. Cleared as the agent turn starts.
    */
   hold?: (Hold & { checkAt: number; pass?: boolean }) | null
+  /** The merge commit of a release that Nooted has not taken yet; set until it has, or the request is dismissed or gone. */
+  unreportedMerge?: string | null
   /** A dry-run release was recorded; do not repeat it. */
   simulatedRelease?: boolean
   /** True once the Claude session exists (first turn ran): later turns pass --resume instead of --session-id. */

@@ -10,7 +10,7 @@ import { createClientRegistry, guardedClient } from './clients.ts'
 import type { Hold, Usage } from '@nooted/shared/usage'
 import { bindGit } from './git.ts'
 import { parseManifest, type PreviewManifest } from './manifest.ts'
-import type { ChangeEntry, NootedClient } from './nooted-client.ts'
+import { NootedToolError, type ChangeEntry, type NootedClient } from './nooted-client.ts'
 import { createRepoLock } from './clones.ts'
 import { createOrchestrator, NoUsableOriginError, type Orchestrator, type OrchestratorConfig } from './orchestrator.ts'
 import { sameOrigin } from './origin.ts'
@@ -50,7 +50,7 @@ type Opts = {
   project?: Partial<ResolvedProject>
   previewDomain?: string
   /** Extra orchestrator dependencies, replacing the fakes (lock, clones, or real git). */
-  deps?: Partial<Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'git' | 'worktrees' | 'pathExists' | 'release' | 'heartbeatFile'>>
+  deps?: Partial<Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'git' | 'worktrees' | 'pathExists' | 'release' | 'heartbeatFile' | 'deployments'>>
 }
 
 function harness(o: Opts = {}) {
@@ -75,8 +75,16 @@ function harness(o: Opts = {}) {
       fail: null as string | null,
       result: { settings: { fiveHourMark: 60, aheadOfPace: 15 }, runAnyway: [] as string[] },
     }
+    /** `fail`: what record_merge and set_feedback_status answer with while set. */
+    const merges = { recorded: [] as { id: string; commit: string }[], fail: null as Error | null, statusFail: null as Error | null }
     const o = {
       origin,
+      merges,
+      recordMerge: async (id: string, commit: string) => {
+        if (merges.fail) throw merges.fail
+        merges.recorded.push({ id, commit })
+        events.push('record-merge')
+      },
       needsLogin: false,
       calls: 0,
       entries,
@@ -123,6 +131,8 @@ function harness(o: Opts = {}) {
       },
       setPreviewUrl: async (id: string, url: string, status?: string) => void previewUrls.push({ id, url, ...(status ? { status } : {}) }),
       setStatus: async (id: string, status: string) => {
+        if (merges.statusFail) throw merges.statusFail
+        events.push(`status:${status}`)
         statusCalls.push({ id, status })
         const e = entries.find((x) => x.id === id)
         if (e) {
@@ -2982,5 +2992,133 @@ describe('usage limits', () => {
     assert.deepEqual([h.turns.length, state(h)], [1, 'held'])
     await later(h, 31 * MIN)
     assert.equal(h.turns.length, 2)
+  })
+})
+
+describe('merge is reported', () => {
+  const COMMIT = 'deadbeefcafe'
+  const UNREACHABLE = new Error('connect ECONNREFUSED')
+
+  async function release(h: ReturnType<typeof harness>) {
+    await toReview(h)
+    h.patchEntry('r1', { status: 'approved', approved: true })
+    await h.settle()
+  }
+  const later = async (h: ReturnType<typeof harness>) => {
+    h.advance(31_000)
+    await h.settle()
+  }
+  const doneCalls = (h: ReturnType<typeof harness>) => h.nooted.statusCalls.filter((c) => c.status === 'done').length
+
+  it('records the merge commit before it marks the request Done', async () => {
+    const h = harness()
+    await release(h)
+    assert.deepEqual(h.nooted.merges.recorded, [{ id: 'r1', commit: COMMIT }])
+    assert.ok(h.events.indexOf('record-merge') < h.events.indexOf('status:done'))
+    assert.equal(h.req('r1'), undefined)
+  })
+
+  it('keeps the commit while Nooted does not answer, and reports it later', async () => {
+    const h = harness()
+    h.nooted.merges.fail = UNREACHABLE
+    await release(h)
+    assert.equal(h.req('r1')!.unreportedMerge, COMMIT)
+    assert.equal(h.req('r1')!.phase, 'done')
+    assert.equal(h.req('r1')!.worktreePath, null, 'torn down all the same')
+    assert.equal(doneCalls(h), 0)
+    await later(h)
+    assert.equal(h.req('r1')!.unreportedMerge, COMMIT)
+    h.nooted.merges.fail = null
+    await later(h)
+    assert.deepEqual(h.nooted.merges.recorded, [{ id: 'r1', commit: COMMIT }])
+    assert.equal(doneCalls(h), 1)
+    await later(h)
+    assert.equal(h.req('r1'), undefined)
+    assert.equal(h.releaseCalls.length, 1)
+  })
+
+  it('keeps it across a restart, also when the request was marked Done meanwhile', async () => {
+    const h = harness()
+    h.nooted.merges.fail = UNREACHABLE
+    await release(h)
+    h.patchEntry('r1', { status: 'done', approved: false })
+    await h.restart()
+    await h.settle()
+    assert.equal(h.req('r1')!.unreportedMerge, COMMIT, 'reading Done is not enough to forget it')
+    h.nooted.merges.fail = null
+    await later(h)
+    assert.deepEqual(h.nooted.merges.recorded, [{ id: 'r1', commit: COMMIT }])
+    assert.equal(doneCalls(h), 0, 'it already is')
+    await later(h)
+    assert.equal(h.req('r1'), undefined)
+  })
+
+  it('gives it up when the request was dismissed, also across a restart', async () => {
+    for (const restart of [false, true]) {
+      const h = harness()
+      h.nooted.merges.fail = UNREACHABLE
+      await release(h)
+      h.patchEntry('r1', { status: 'dismissed', approved: false })
+      if (restart) await h.restart()
+      h.nooted.merges.fail = null
+      await later(h)
+      await later(h)
+      assert.equal(h.req('r1'), undefined)
+      assert.deepEqual(h.nooted.merges.recorded, [])
+      assert.equal(doneCalls(h), 0)
+    }
+  })
+
+  it('gives it up when the request is gone', async () => {
+    const h = harness()
+    h.nooted.merges.fail = new NootedToolError('record_merge', 'Not found.')
+    await release(h)
+    assert.equal(h.req('r1'), undefined)
+    assert.equal(doneCalls(h), 0)
+    h.nooted.merges.fail = null
+    await later(h)
+    await later(h)
+    assert.deepEqual(h.nooted.merges.recorded, [])
+  })
+
+  it('retries only Done when the commit was taken', async () => {
+    const h = harness()
+    h.nooted.merges.statusFail = UNREACHABLE
+    await release(h)
+    assert.equal(h.req('r1')!.attentionReason, 'set_done_pending')
+    h.nooted.merges.statusFail = null
+    await later(h)
+    assert.equal(h.nooted.merges.recorded.length, 1)
+    assert.equal(doneCalls(h), 1)
+  })
+
+  it('reports no merge for a dry run', async () => {
+    const h = harness({ dryRun: true })
+    h.releaseCtl.outcome = { kind: 'dry_run', message: 'Would merge.' }
+    await release(h)
+    assert.deepEqual(h.nooted.merges.recorded, [])
+    assert.equal(h.req('r1')!.unreportedMerge, undefined)
+  })
+})
+
+describe('deployment checks', () => {
+  it('are started from tick without being waited for, and stopped on shutdown', async () => {
+    const seen: string[][] = []
+    let stopped = false
+    let end = () => {}
+    const round = new Promise<void>((r) => void (end = r))
+    const h = harness({
+      deps: {
+        deployments: {
+          tick: (projects) => (seen.push(projects.map((p) => p.projectId)), round),
+          stop: () => ((stopped = true), end()),
+        },
+      },
+    })
+    await h.orch.tick()
+    assert.deepEqual(seen, [['p1']])
+    assert.equal(stopped, false)
+    await h.orch.shutdown()
+    assert.equal(stopped, true)
   })
 })

@@ -7,9 +7,10 @@ import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, t
 import { NeedsLoginError } from './auth.ts'
 import type { OriginStatus } from './clients.ts'
 import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
+import type { DeploymentChecker } from './deployments.ts'
 import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
-import type { AgentActivityState, ChangeEntry, NootedClient } from './nooted-client.ts'
+import { NootedToolError, type AgentActivityState, type ChangeEntry, type NootedClient } from './nooted-client.ts'
 import { dirname } from 'node:path'
 import { sameOrigin } from './origin.ts'
 import { previewHostFor } from './preview-domain.ts'
@@ -53,7 +54,7 @@ export class NoUsableOriginError extends Error {
 /** The Nooted client calls the orchestrator makes (one client per origin, see OrchestratorDeps.nootedFor). */
 export type OrchestratorNooted = Pick<
   NootedClient,
-  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity' | 'syncUsage'
+  'listProjects' | 'listChanges' | 'listChangesAll' | 'getStatus' | 'getRequest' | 'addComment' | 'uploadAttachment' | 'setPreviewUrl' | 'setStatus' | 'setAgentActivity' | 'syncUsage' | 'recordMerge'
 >
 
 const settingsOf = (p: ResolvedProject): RequestSettings => ({
@@ -112,6 +113,8 @@ export type OrchestratorDeps = {
   agent: Pick<AgentDriver, 'runTurn'>
   tools: Pick<ToolServer, 'registerSession'>
   release: ReleaseFn
+  /** Checks where merged changes are running; started from tick() and never waited for. */
+  deployments?: DeploymentChecker
   /** Reads how much of the Claude plan is used. Without it only the figures of agent turns are known. */
   usage?: UsageReader
   logger: Pick<Logger, 'info' | 'warn' | 'error' | 'forRequest'>
@@ -988,6 +991,30 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- release -----------------------------------------------------------------------------------
 
+  /**
+   * Tells Nooted about a release: the merge commit first, then Done. What it does not take stays recorded, for the
+   * retry. A request that is gone has nothing left to be told. True when there is nothing left to retry.
+   */
+  async function reportRelease(id: string, setDone = true): Promise<boolean> {
+    const req = state.get(id)!
+    try {
+      if (req.unreportedMerge) {
+        await nc(req).recordMerge(req.itemId, req.unreportedMerge)
+        patch(id, { unreportedMerge: null })
+      }
+      if (setDone) await nc(req).setStatus(req.itemId, 'done')
+      return true
+    } catch (e) {
+      if (e instanceof NootedToolError && e.message === 'Not found.') {
+        logger.warn(`${id}: the request is gone from Nooted, so its release is not reported`)
+        patch(id, { unreportedMerge: null })
+        return true
+      }
+      logger.error(`${id}: could not report the release or mark done: ${errMsg(e)}`)
+      return false
+    }
+  }
+
   async function releaseJob(id: string, resumePush: boolean): Promise<void> {
     // A round that was waiting gives way to the approval.
     patch(id, { phase: resumePush ? 'push_pending' : 'releasing', hold: null })
@@ -1013,15 +1040,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     logger.info(`${id}: release ${outcome.kind}: ${snippet(outcome.message)}`)
     switch (outcome.kind) {
       case 'released': {
-        let statusOk = true
-        try {
-          await nc(state.get(id)!).setStatus(state.get(id)!.itemId, 'done')
-        } catch (e) {
-          statusOk = false
-          logger.error(`${id}: could not mark done: ${errMsg(e)}`)
-        }
+        // Recorded before anything is sent, so that a runner killed from here on still reports it.
+        patch(id, { phase: 'done', unreportedMerge: outcome.commit, attentionReason: 'set_done_pending' })
+        const statusOk = await reportRelease(id)
         await comment(id, `Released. ${outcome.message}\n\nCommit \`${outcome.commit.slice(0, 7)}\` is on the default branch.`)
-        patch(id, { phase: 'done', attentionReason: statusOk ? null : 'set_done_pending' })
+        patch(id, { attentionReason: statusOk ? null : 'set_done_pending' })
         await teardown(id, 'released')
         return
       }
@@ -1126,7 +1149,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     lives.delete(id)
     debounce.delete(id)
     nextPushAt.delete(id)
-    const keepTombstone = req.phase === 'done' && req.attentionReason === 'set_done_pending'
+    // What Nooted has not taken is retried after this.
+    const keepTombstone = req.phase === 'done' && (req.attentionReason === 'set_done_pending' || !!state.get(id)!.unreportedMerge)
     if (keepTombstone) patch(id, { worktreePath: null, branch: null, slot: null, previewUrl: null })
     else {
       state.remove(id)
@@ -1203,21 +1227,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (req.phase === 'done') {
       // A runner killed between the release and the clean-up: the worktree is still there.
       if (req.worktreePath) return () => teardown(id, 'released')
-      if (e && ended(e.status)) {
+      // Done already (by hand, or before the runner stopped) says nothing about the merge commit.
+      if (e && ended(e.status) && !(req.unreportedMerge && e.status === 'done')) {
         activity.clear(id)
         state.remove(id)
         state.save()
         return null
       }
-      if (req.attentionReason === 'set_done_pending' && (nextPushAt.get(id) ?? 0) <= now()) {
+      if ((req.unreportedMerge || req.attentionReason === 'set_done_pending') && (nextPushAt.get(id) ?? 0) <= now()) {
         return async () => {
           nextPushAt.set(id, now() + PUSH_RETRY_MS)
-          try {
-            await nc(req).setStatus(req.itemId, 'done')
-            patch(id, { attentionReason: null })
-          } catch (err) {
-            logger.warn(`${id}: retrying mark-done failed: ${errMsg(err)}`)
-          }
+          if (await reportRelease(id, e?.status !== 'done')) patch(id, { attentionReason: null })
         }
       }
       return null
@@ -1461,7 +1481,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const groups = new Map<string, { origin: string; projectId: string; keys: Map<string, string> }>()
     for (const r of state.list()) {
       const id = keyOf(r)
-      if (r.phase === 'done' || cache.has(id) || unfound.has(id) || !usable(r.origin)) continue
+      if ((r.phase === 'done' && !r.unreportedMerge) || cache.has(id) || unfound.has(id) || !usable(r.origin)) continue
       const gk = projectKey(r.origin, r.projectId)
       if (!groups.has(gk)) groups.set(gk, { origin: r.origin, projectId: r.projectId, keys: new Map() })
       groups.get(gk)!.keys.set(r.itemId, id)
@@ -1663,6 +1683,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     if (state.list().some((r) => r.phase !== 'done' && !cache.has(keyOf(r)) && !unfound.has(keyOf(r)) && usable(r.origin))) await fillCache()
     await usageTick(resolved.projects)
+    // Not awaited: a slow app or remote must not delay polling.
+    if (deps.deployments) void track(deps.deployments.tick(resolved.projects.filter((p) => usable(p.origin))))
     for (const r of state.list()) {
       const id = keyOf(r)
       if (running.has(id) || !usable(r.origin)) continue
@@ -1724,6 +1746,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         lives.get(id)?.session?.unregister()
       }
       lives.clear()
+      deps.deployments?.stop()
       await activity.clearAll()
       await Promise.allSettled([...background])
       state.save()

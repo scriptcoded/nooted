@@ -9,10 +9,10 @@
 
 ## 2. Runner
 
-- [ ] 2.1 `deploy` in `repo-config.ts`, carried on the resolved project. Verify: config tests for each rule of "Deployment settings".
-- [ ] 2.2 Nooted client methods and the fake Nooted's three tools. Verify: client tests against the fake.
-- [ ] 2.3 Checker module: fetch and validate the version answer, ancestry with throttled fetch, report differences, log each problem once. Start it from `tick()` without waiting, once a minute, skipping if still running. Verify: tests with an injected `fetch` and clock and a real git repo, covering "Version URL answer", "Inclusion by ancestry", "Failed checks change nothing" and "Checking".
-- [ ] 2.4 Report the merge in the `released` path, keep `unreportedMerge`, widen the Done retry. Verify: orchestrator tests for "Nooted unreachable", restart in between, dismissed meanwhile, and dry run.
+- [x] 2.1 `deploy` in `repo-config.ts`, carried on the resolved project. Verify: config tests for each rule of "Deployment settings".
+- [x] 2.2 Nooted client methods and the fake Nooted's three tools. Verify: client tests against the fake.
+- [x] 2.3 Checker module: fetch and validate the version answer, ancestry with throttled fetch, report differences, log each problem once. Start it from `tick()` without waiting, once a minute, skipping if still running. Verify: tests with an injected `fetch` and clock and a real git repo, covering "Version URL answer", "Inclusion by ancestry", "Failed checks change nothing" and "Checking".
+- [x] 2.4 Report the merge in the `released` path, keep `unreportedMerge`, widen the Done retry. Verify: orchestrator tests for "Nooted unreachable", restart in between, dismissed meanwhile, and dry run.
 
 ## 3. Console and docs
 

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { loadRepoSettings, RepoConfigError } from './repo-config.ts'
+import { loadRepoSettings, parseRepoSettings, RepoConfigError } from './repo-config.ts'
 import { createSpawner } from './spawn.ts'
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -100,5 +100,35 @@ describe('loadRepoSettings', () => {
     g(repo, 'worktree', 'add', '-q', '-b', 'wt', join(root, 'wt'))
     writeFileSync(join(root, 'wt/.nooted/runner.yml'), VALID.replace('costLimitUsd: 5', 'costLimitUsd: 99'))
     assert.equal((await load(repo))?.costLimitUsd, 5)
+  })
+})
+
+describe('deploy settings', () => {
+  const parse = (deploy: string) => parseRepoSettings(`url: https://x.io\nproject: p\ndeploy:\n${deploy.replace(/^/gm, '  ')}\n`).deploy
+  const rejects = (deploy: string, key: RegExp) => assert.throws(() => parse(deploy), (e: Error) => e instanceof RepoConfigError && key.test(e.message))
+  const DEV = 'https://dev.x.io/version'
+  const PROD = 'https://x.io/version?a=1'
+
+  it('takes a release model with its URLs, as written', () => {
+    assert.deepEqual(parse(`release: github_release\ndev: ${DEV}\nproduction: ${PROD}`), { release: 'github_release', dev: DEV, production: PROD })
+    assert.deepEqual(parse(`release: github_release\ndev: ${DEV}`), { release: 'github_release', dev: DEV })
+    assert.deepEqual(parse(`release: push_to_main\nproduction: ${PROD}`), { release: 'push_to_main', production: PROD })
+    assert.equal(parseRepoSettings('url: https://x.io\nproject: p\n').deploy, undefined)
+  })
+
+  it('wants https without a user or password, and names the key', () => {
+    for (const url of ['http://x.io/version', 'https://me@x.io/version', 'https://me:pw@x.io/version', 'x.io/version']) {
+      rejects(`release: github_release\ndev: ${url}`, /deploy\.dev: must be an https URL/)
+    }
+    rejects('release: push_to_main\nproduction: http://x.io', /deploy\.production/)
+  })
+
+  it('requires a release model and the URLs that fit it', () => {
+    rejects(`dev: ${DEV}`, /deploy\.release/)
+    rejects(`release: weekly\ndev: ${DEV}`, /deploy\.release/)
+    rejects('release: github_release', /deploy: needs a dev or a production URL/)
+    rejects(`release: push_to_main\ndev: ${DEV}`, /deploy\.dev: only a github_release[\s\S]*deploy\.production: is required/)
+    rejects(`release: push_to_main\ndev: ${DEV}\nproduction: ${PROD}`, /deploy\.dev/)
+    rejects(`release: github_release\ndev: ${DEV}\nstaging: ${DEV}`, /staging/)
   })
 })

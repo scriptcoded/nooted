@@ -30,6 +30,8 @@ const cases: Case[] = [
   { name: 'old-style entry with legacyOrigin', input: { globalEntry: entry({ model: 'm' }), legacyOrigin: A, repoSettings: null }, expect: { origin: A, projectId: 'g1', model: 'm' } },
   { name: 'origin matched by canonical form', input: { repoSettings: settings({ url: 'http://localhost:3000' }), trustedOrigins: ['http://localhost:3000'] }, expect: { origin: A } },
   { name: 'remote from repo file', input: { repoSettings: settings({ remote: 'up' }), remotes: ['origin', 'up'] }, expect: { remote: 'up' } },
+  { name: 'deploy carried from the repo file', input: { repoSettings: settings({ deploy: { release: 'push_to_main', production: 'https://x.io/version' } }) }, expect: { deploy: { release: 'push_to_main', production: 'https://x.io/version' } } },
+  { name: 'no deploy without the repo file saying so', input: { globalEntry: entry(), legacyOrigin: A, repoSettings: null }, expect: { deploy: undefined } },
   { name: 'untrusted origin', input: { repoSettings: settings({ url: 'https://evil.example' }) }, expect: [/repo \/r uses https:\/\/evil\.example/, /not in `origins`/, /add it to the runner config to trust it/, /logging in does not trust/] },
   { name: 'scheme differs', input: { repoSettings: settings({ url: 'https://localhost:3000' }) }, expect: [/not in `origins`/] },
   { name: 'port differs', input: { repoSettings: settings({ url: 'http://localhost:3001' }) }, expect: [/not in `origins`/] },

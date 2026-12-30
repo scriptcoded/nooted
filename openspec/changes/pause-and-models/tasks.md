@@ -9,9 +9,9 @@
 
 ## 2. Console
 
-- [ ] 2.1 No Settings tab or public key column for members, and the settings address redirects them; verify with a browser test as member and as admin
-- [ ] 2.2 Two model fields in the Agent part of Project settings; verify with a browser test that a change is saved and shown after reload
-- [ ] 2.3 Pause button, notice with icon and name, in the sidebar, the older pages' top bar and next to the list button on narrow screens; the paused hold's wording, without time or "Run anyway"; verify in `request-page.spec.ts` as admin and member, at 390 px, and look at the pictures from `SHOTS=<dir>` in light and dark
+- [x] 2.1 No Settings tab or public key column for members, and the settings address redirects them; verify with a browser test as member and as admin
+- [x] 2.2 Two model fields in the Agent part of Project settings; verify with a browser test that a change is saved and shown after reload
+- [x] 2.3 Pause button, notice with icon and name, in the sidebar, the older pages' top bar and next to the list button on narrow screens; the paused hold's wording, without time or "Run anyway"; verify in `request-page.spec.ts` as admin and member, at 390 px, and look at the pictures from `SHOTS=<dir>` in light and dark
 
 ## 3. Runner
 

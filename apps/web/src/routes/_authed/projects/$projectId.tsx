@@ -42,7 +42,7 @@ function ProjectLayout() {
         sx={{ mb: 3 }}
       >
         <Tab label="Feedback" value="feedback" />
-        <Tab label="Settings" value="settings" />
+        {me.data?.isAdmin && <Tab label="Settings" value="settings" />}
         {me.data?.isAdmin && <Tab label="Agent" value="agent" />}
       </Tabs>
       <Outlet />

@@ -9,6 +9,7 @@ import { signOut } from './session.ts'
 import { shortAge } from './time.ts'
 import { AlertSign, cx, ErrorLine, Icon, menuItem, menuPopup } from './ui.tsx'
 import { useNow } from './useNow.ts'
+import { usePause } from './usePause.ts'
 
 const ORDER: RequestGroup[] = ['needs_you', 'waiting', 'agent', 'in_progress', 'dev_only', 'production', 'done']
 /** Finished groups only grow, so they start short. */
@@ -42,13 +43,14 @@ export function Sidebar({ projectId, itemId }: { projectId: string; itemId?: str
   const list = useRows(projectId)
   const project = useQuery(projectQuery(projectId))
   const [open, setOpen] = useState(false)
+  const { paused } = usePause()
   const content = <SidebarContent projectId={projectId} projectName={project.data?.name} itemId={itemId} list={list} onNavigate={() => setOpen(false)} />
   return (
     <>
       <aside aria-label="Request list" className="sticky top-0 h-dvh w-64 shrink-0 overflow-y-auto bg-sidebar max-[760px]:hidden">
         {content}
       </aside>
-      <div className="flex items-center justify-between px-4 py-2 min-[761px]:hidden">
+      <div className="flex items-center justify-between gap-3 px-4 py-2 min-[761px]:hidden">
         <Dialog.Root open={open} onOpenChange={setOpen}>
           <Dialog.Trigger
             data-testid="open-request-list"
@@ -67,6 +69,7 @@ export function Sidebar({ projectId, itemId }: { projectId: string; itemId?: str
             </Dialog.Popup>
           </Dialog.Portal>
         </Dialog.Root>
+        {paused && <PauseNotice by={paused.by} testId="pause-notice-narrow" className="mr-auto text-small" />}
         <span className="min-w-0 truncate text-muted-foreground">{project.data?.name}</span>
       </div>
     </>
@@ -163,6 +166,7 @@ function SidebarContent({
         {groups}
       </nav>
       <div className="mt-auto flex flex-col gap-0.5">
+        <PauseControl />
         {me.data?.isAdmin && (
           <Link to="/projects/$projectId/settings" params={{ projectId }} className={ROW}>
             <Icon name="settings" />
@@ -172,6 +176,34 @@ function SidebarContent({
         {me.data && <UserMenu name={me.data.name || me.data.email} />}
       </div>
     </div>
+  )
+}
+
+function PauseNotice({ by, testId, className }: { by: string; testId: string; className?: string }) {
+  return (
+    <p role="status" data-testid={testId} className={cx('flex min-w-0 items-start gap-2.5', className)}>
+      <Icon name="pause" className="mt-0.5" />
+      <span className="min-w-0 wrap-anywhere">
+        <strong className="font-semibold">Agent work is paused</strong> by {by}
+      </span>
+    </p>
+  )
+}
+
+/** That agent work is paused, for everyone, and for admins the button that pauses and resumes it. */
+function PauseControl() {
+  const { paused, toggle, label, busy, error } = usePause()
+  return (
+    <>
+      {paused && <PauseNotice by={paused.by} testId="pause-notice" className="px-2 py-1.5" />}
+      {toggle && (
+        <button type="button" disabled={busy} onClick={toggle} data-testid="pause-button" className={cx(ROW, 'text-left disabled:opacity-60')}>
+          <Icon name={paused ? 'play' : 'pause'} className="mx-px" />
+          {label}
+        </button>
+      )}
+      {error && <ErrorLine>{error}</ErrorLine>}
+    </>
   )
 }
 

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -24,9 +24,14 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import DeleteIcon from '@mui/icons-material/Delete'
 import { loaderCspHash, loaderSnippet } from '@nooted/sdk'
 import { api } from '../../../../api.ts'
-import { projectQuery, toApiError } from '../../../../queries.ts'
+import { meQuery, projectQuery, toApiError } from '../../../../queries.ts'
 
 export const Route = createFileRoute('/_authed/projects/$projectId/settings')({
+  // Settings are for admins; a member gets the project's requests instead.
+  beforeLoad: async ({ context, params }) => {
+    const me = await context.queryClient.ensureQueryData(meQuery)
+    if (!me.isAdmin) throw redirect({ to: '/projects/$projectId', params })
+  },
   component: SettingsPage,
 })
 
@@ -151,7 +156,8 @@ function SettingsPage() {
     api.projects[':id'].members.$delete({ param, json: { email } }),
   )
 
-  if (!project) return null
+  // Without `canManage` the server sends no settings.
+  if (!project?.canManage) return null
   const canManage = project.canManage
 
   return (

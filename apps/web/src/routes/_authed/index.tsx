@@ -59,7 +59,7 @@ function ProjectsPage() {
             <TableHead>
               <TableRow>
                 <TableCell>Name</TableCell>
-                <TableCell>Public key</TableCell>
+                {isAdmin && <TableCell>Public key</TableCell>}
               </TableRow>
             </TableHead>
             <TableBody>
@@ -70,7 +70,7 @@ function ProjectsPage() {
                       {project.name}
                     </Link>
                   </TableCell>
-                  <TableCell sx={{ fontFamily: 'monospace' }}>{project.publicKey}</TableCell>
+                  {'publicKey' in project && <TableCell sx={{ fontFamily: 'monospace' }}>{project.publicKey}</TableCell>}
                 </TableRow>
               ))}
             </TableBody>

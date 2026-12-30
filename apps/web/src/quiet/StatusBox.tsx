@@ -5,6 +5,7 @@ import { api } from '../api.ts'
 import { meQuery, toApiError } from '../queries.ts'
 import { useRequestActions } from './actions.ts'
 import { Button, cx, ErrorLine, Icon, SplitButton, StatusSign } from './ui.tsx'
+import { usePause } from './usePause.ts'
 
 export const MAX_COMMENT_LENGTH = 4000
 
@@ -60,6 +61,8 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
   })
   const preview = useOpenPreview(projectId, itemId)
   const isAdmin = useQuery(meQuery).data?.isAdmin === true
+  // Also before the runner has heard of the pause: a step held by a limit is not to be run past it.
+  const paused = usePause().paused !== null
 
   // One line, growing with the text up to the height set in the class (8 lines).
   useEffect(() => {
@@ -181,7 +184,7 @@ export function StatusBox({ projectId, itemId, view, round, agentSaid, answers, 
             </Button>
           )}
           <div className="flex items-center gap-2 max-[760px]:w-full max-[760px]:flex-wrap max-[760px]:[&>button]:flex-1">
-            {isAdmin && view.runAnyway && (
+            {isAdmin && !paused && view.runAnyway && (
               <Button variant="outline" disabled={busy || view.runAnyway === 'pressed'} onClick={() => run({ do: 'run_anyway' })} className="disabled:opacity-60" data-testid="run-anyway">
                 Run anyway
               </Button>

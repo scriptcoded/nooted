@@ -513,6 +513,60 @@ test('a member gets no Run anyway, is refused by the server, and can approve the
   await member.close()
 })
 
+test('pausing: an admin pauses and resumes all agent work, and a member sees by whom, without a button', async ({ browser }) => {
+  const id = seed({ ...heldRound, activity: { state: 'held', reason: 'paused' } })
+  const member = await signInMember(browser, projectId)
+  const setPause = (who: BrowserContext, paused: boolean) => who.request.put(`${NOOTED_URL}/api/agent`, { data: { paused } })
+  try {
+    const page = await open(id)
+    const side = page.getByRole('complementary', { name: 'Request list' })
+    await expect(side.getByTestId('pause-notice')).toHaveCount(0)
+    await side.getByRole('button', { name: 'Pause agent work' }).click()
+    const by = ((await (await context.request.get(`${NOOTED_URL}/api/agent`)).json()) as { paused: { by: string } }).paused.by
+    await expect(side.getByTestId('pause-notice')).toHaveText(`Agent work is paused by ${by}`)
+    await expect(side.getByTestId('pause-notice').locator('svg')).toBeVisible()
+    await expect(side.getByRole('button', { name: 'Resume agent work' })).toBeVisible()
+    await expect(title(page)).toHaveText('Paused')
+    await expect(page.getByTestId('status-box')).toContainText('Agent work is paused. Round 2 starts when an admin resumes. You can still comment.')
+    await expect(page.getByTestId('run-anyway')).toHaveCount(0)
+    await expect(side.getByRole('region', { name: 'Waiting' }).locator('[aria-current=page]')).toBeVisible()
+    await shoot(page, 'paused-admin')
+
+    const theirs = await member.newPage()
+    await theirs.goto(url(id))
+    const their = theirs.getByRole('complementary', { name: 'Request list' })
+    await expect(their.getByTestId('pause-notice')).toHaveText(`Agent work is paused by ${by}`)
+    await expect(theirs.getByTestId('pause-button')).toHaveCount(0)
+    await expect(title(theirs)).toHaveText('Paused')
+    expect((await setPause(member, false)).status()).toBe(403)
+    await shoot(theirs, 'paused-member')
+    // On a narrow screen it is said without opening the list.
+    await theirs.setViewportSize({ width: 390, height: 844 })
+    await expect(theirs.getByTestId('pause-notice-narrow')).toBeVisible()
+    await expect(theirs.getByTestId('pause-notice-narrow')).toContainText(`Agent work is paused by ${by}`)
+    expect(await theirs.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+
+    // The older pages have it in the top bar.
+    await theirs.goto(`${NOOTED_URL}/projects/${projectId}`)
+    await expect(theirs.getByTestId('pause-notice')).toContainText(by)
+    await expect(theirs.getByTestId('pause-button')).toHaveCount(0)
+    await shoot(theirs, 'paused-old-member')
+    await page.goto(`${NOOTED_URL}/projects/${projectId}`)
+    await expect(page.getByTestId('pause-notice')).toContainText(by)
+    await expect(page.getByRole('columnheader', { name: 'Note' })).toBeVisible()
+    await shoot(page, 'paused-old-admin')
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+    await page.getByRole('button', { name: 'Resume agent work' }).click()
+    await expect(page.getByTestId('pause-notice')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Pause agent work' })).toBeVisible()
+    await page.close()
+  } finally {
+    await setPause(context, false)
+    await member.close()
+  }
+})
+
 test('a released request shows where it is live, and follows along without a reload', async () => {
   // Two waits for the console to look again, 15 s apart.
   test.setTimeout(90_000)

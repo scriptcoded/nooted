@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AGENT_MODELS, type AgentModel, type AgentModels } from '@nooted/shared/agent-settings'
 import { currentUsage, evenPace, weeklyMark, type Usage, type UsageSettings } from '@nooted/shared/usage'
 import { api } from '../../../../api.ts'
-import { agentQuery, meQuery, toApiError } from '../../../../queries.ts'
+import { agentQuery, meQuery, projectQuery, toApiError } from '../../../../queries.ts'
 import { Sidebar } from '../../../../quiet/Sidebar.tsx'
 import { when } from '../../../../quiet/time.ts'
 import { Button, cx, ErrorLine } from '../../../../quiet/ui.tsx'
@@ -37,7 +38,15 @@ function AgentPage() {
             </nav>
           )}
         </header>
-        {me.data && (me.data.isAdmin ? <Limits projectId={projectId} /> : <p data-testid="agent-admins-only">Only admins can see the agent’s usage and limits.</p>)}
+        {me.data &&
+          (me.data.isAdmin ? (
+            <>
+              <Limits projectId={projectId} />
+              <Models projectId={projectId} />
+            </>
+          ) : (
+            <p data-testid="agent-admins-only">Only admins can see the agent’s usage and limits.</p>
+          ))}
       </main>
     </div>
   )
@@ -230,6 +239,89 @@ function SettingsForm({ projectId, settings }: { projectId: string; settings: Us
           </Button>
           <span role="status" className="text-second text-muted-foreground">
             {saved ? 'Saved. It applies to waiting work too.' : ''}
+          </span>
+        </div>
+      </form>
+    </Section>
+  )
+}
+
+const MODEL_FIELDS = [
+  { key: 'triageModel', label: 'Before work starts', help: 'Reads the request, asks and plans.' },
+  { key: 'workModel', label: 'From In progress', help: 'Makes the change. What it hands to subagents runs on Sonnet.' },
+] as const
+
+const MODEL_NAMES: Record<AgentModel, string> = { sonnet: 'Sonnet', opus: 'Opus' }
+
+function Models({ projectId }: { projectId: string }) {
+  const project = useQuery(projectQuery(projectId))
+  if (!project.data?.canManage) return null
+  const { triageModel, workModel } = project.data
+  return <ModelForm projectId={projectId} models={{ triageModel, workModel }} />
+}
+
+function ModelForm({ projectId, models }: { projectId: string; models: AgentModels }) {
+  const queryClient = useQueryClient()
+  // Only what was chosen; the rest follows the server.
+  const [draft, setDraft] = useState<Partial<AgentModels>>({})
+  const [saved, setSaved] = useState(false)
+  const save = useMutation({
+    mutationFn: async (json: Partial<AgentModels>) => {
+      const res = await api.projects[':id'].$patch({ param: { id: projectId }, json })
+      if (!res.ok) throw await toApiError(res)
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
+      setDraft({})
+      setSaved(true)
+    },
+  })
+  const changed = Object.fromEntries(MODEL_FIELDS.flatMap((f) => (draft[f.key] && draft[f.key] !== models[f.key] ? [[f.key, draft[f.key]]] : [])))
+  const nothing = Object.keys(changed).length === 0
+
+  return (
+    <Section title="Models">
+      <form
+        className="flex flex-col gap-5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!nothing && !save.isPending) save.mutate(changed)
+        }}
+      >
+        {MODEL_FIELDS.map((f) => (
+          <div key={f.key} className="flex flex-col gap-1.5">
+            <label htmlFor={f.key} className="font-medium">
+              {f.label}
+            </label>
+            <select
+              id={f.key}
+              data-testid={f.key}
+              value={draft[f.key] ?? models[f.key]}
+              onChange={(e) => {
+                setSaved(false)
+                setDraft({ ...draft, [f.key]: e.target.value as AgentModel })
+              }}
+              aria-describedby={`${f.key}-help`}
+              className="min-h-control w-40 rounded-option border border-solid border-muted-foreground bg-card px-3!"
+            >
+              {AGENT_MODELS.map((m) => (
+                <option key={m} value={m}>
+                  {MODEL_NAMES[m]}
+                </option>
+              ))}
+            </select>
+            <p id={`${f.key}-help`} className="text-second text-muted-foreground">
+              {f.help}
+            </p>
+          </div>
+        ))}
+        {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
+        <div className="flex items-center gap-3">
+          <Button type="submit" variant="main" blocked={nothing || save.isPending} data-testid="save-models">
+            Save
+          </Button>
+          <span role="status" className="text-second text-muted-foreground">
+            {saved ? 'Saved. It applies from the agent’s next step.' : ''}
           </span>
         </div>
       </form>

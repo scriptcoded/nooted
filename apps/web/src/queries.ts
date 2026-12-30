@@ -90,6 +90,18 @@ export const feedbackItemQuery = (projectId: string, itemId: string) =>
     refetchIntervalInBackground: false,
   })
 
+/** Whether all agent work is paused, and by whom. Everyone sees it, so it is looked at again now and then. */
+export const pauseQuery = queryOptions({
+  queryKey: ['pause'],
+  queryFn: async () => {
+    const res = await api.agent.$get()
+    if (!res.ok) throw await toApiError(res)
+    return res.json()
+  },
+  refetchInterval: 15_000,
+  refetchIntervalInBackground: false,
+})
+
 /** A project's usage limits and the plan's usage, for admins. */
 export const agentQuery = (projectId: string) =>
   queryOptions({

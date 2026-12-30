@@ -1,6 +1,6 @@
 import { isActivityState, isWorkingState } from './activity.ts'
 import { formatLastSeen } from './activity-format.ts'
-import type { HoldReason } from './usage.ts'
+import type { LimitReason } from './usage.ts'
 
 /** How a project's merged changes reach production. Comes from the project, never assumed. */
 export type ReleaseModel = 'github_release' | 'push_to_main'
@@ -95,7 +95,7 @@ const WORKING_TITLES: Record<string, string> = {
   releasing: 'The change is being merged',
 }
 
-const HELD_REASONS: Record<HoldReason, string> = {
+const HELD_REASONS: Record<LimitReason, string> = {
   weekly: 'The agent has a weekly limit, and a lot of it is already used, so new work is being spread out.',
   five_hour: 'The agent has a limit that resets every few hours, and a lot of it is already used.',
 }
@@ -168,22 +168,27 @@ export function requestStatus(input: RequestStatusInput): RequestStatusView {
 
   if (activity?.state === 'held' && status !== 'approved') {
     const what = isNew ? 'The agent replies' : round ? `Round ${round} starts` : 'The agent continues'
+    const paused = activity.holdReason === 'paused'
     const until = activity.holdUntil
     const passed = until == null || until <= now
-    const reason = HELD_REASONS[activity.holdReason as HoldReason] ?? ''
+    const reason = HELD_REASONS[activity.holdReason as LimitReason] ?? ''
     // An earlier round can be approved while a later one waits.
     const approve = status === 'in_progress' && (round ?? 0) > 1 && !!input.previewUrl && !input.releaseFailed
     return {
       ...base,
       kind: 'held',
       icon: 'wait',
-      title: activity.runAnyway ? 'Starting now' : passed ? 'Waiting, starting soon' : `Waiting until ${formatHoldTime(until, activity.holdReason, now)}`,
-      text: activity.runAnyway ? `${what} now.` : [`${what} by itself ${passed ? 'soon' : 'then'}.`, reason, 'You can still comment.'].filter(Boolean).join(' '),
+      title: paused ? 'Paused' : activity.runAnyway ? 'Starting now' : passed ? 'Waiting, starting soon' : `Waiting until ${formatHoldTime(until, activity.holdReason, now)}`,
+      text: paused
+        ? `Agent work is paused. ${what} when an admin resumes. You can still comment.`
+        : activity.runAnyway
+          ? `${what} now.`
+          : [`${what} by itself ${passed ? 'soon' : 'then'}.`, reason, 'You can still comment.'].filter(Boolean).join(' '),
       hint: isNew ? 'Only Start work lets the agent change anything.' : approve ? APPROVE_HINT : '',
       placeholder: 'Add something for the agent',
       main: isNew ? 'start' : input.previewUrl && input.previewStatus !== 'connecting' ? 'open_preview' : null,
       approve: approve ? 'offered' : null,
-      runAnyway: activity.runAnyway ? 'pressed' : 'offered',
+      runAnyway: paused ? null : activity.runAnyway ? 'pressed' : 'offered',
       group: 'waiting',
     }
   }

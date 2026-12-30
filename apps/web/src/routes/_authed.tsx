@@ -1,12 +1,15 @@
 import { createFileRoute, Outlet, useMatchRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { AppBar, Box, Button, Chip, Divider, ListItemIcon, Menu, MenuItem, Toolbar, Typography } from '@mui/material'
+import { Alert, AppBar, Box, Button, Chip, Divider, ListItemIcon, Menu, MenuItem, Toolbar, Typography } from '@mui/material'
+import PauseIcon from '@mui/icons-material/Pause'
+import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined'
 import LogoutIcon from '@mui/icons-material/Logout'
 import { meQuery } from '../queries.ts'
 import { signOut } from '../quiet/session.ts'
+import { usePause } from '../quiet/usePause.ts'
 import { requireSession } from '../auth-guard.ts'
 import { MuiRoot } from '../components/MuiRoot.tsx'
 
@@ -26,15 +29,34 @@ function AuthedLayout() {
   // The request table has too many columns for the width of the other pages.
   const isTable = Boolean(useMatchRoute()({ to: '/projects/$projectId' }))
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const pause = usePause()
 
   return (
     <>
       <AppBar position="static">
-        <Toolbar>
+        <Toolbar sx={{ flexWrap: 'wrap', columnGap: 1 }}>
           <Typography variant="h6" component="a" href="/" onClick={(e) => { e.preventDefault(); void navigate({ to: '/' }) }} sx={{ color: 'inherit', textDecoration: 'none' }}>
             nooted
           </Typography>
           <Box sx={{ flexGrow: 1 }} />
+          {pause.paused && (
+            <Box role="status" data-testid="pause-notice" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+              <PauseIcon fontSize="small" />
+              <Typography variant="body2">Agent work is paused by {pause.paused.by}</Typography>
+            </Box>
+          )}
+          {pause.toggle && (
+            <Button
+              color="inherit"
+              data-testid="pause-button"
+              disabled={pause.busy}
+              onClick={pause.toggle}
+              startIcon={pause.paused ? <PlayArrowIcon /> : <PauseIcon />}
+              sx={{ textTransform: 'none' }}
+            >
+              {pause.label}
+            </Button>
+          )}
           {me.data && (
             <>
               {me.data.isAdmin && <Chip label="Admin" size="small" color="secondary" sx={{ mr: 1 }} />}
@@ -86,6 +108,7 @@ function AuthedLayout() {
           '@media (max-width: 760px)': { pt: 2 },
         }}
       >
+        {pause.error && <Alert severity="error" sx={{ mb: 2 }}>{pause.error}</Alert>}
         <Outlet />
       </Box>
     </>

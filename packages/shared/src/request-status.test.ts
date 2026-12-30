@@ -178,6 +178,14 @@ describe('a held request', () => {
     assert.doesNotMatch(silent.title + silent.text, /until/)
   })
 
+  it('held by a pause says so, without a time or a way to run it', () => {
+    const paused = (over: Partial<RequestStatusInput> = {}) => held(0, over, { holdReason: 'paused', holdUntil: null })
+    const v = paused()
+    assert.deepEqual([v.title, v.kind, v.group, v.runAnyway, v.approve], ['Paused', 'held', 'waiting', null, 'offered'])
+    assert.equal(v.text, 'Agent work is paused. Round 2 starts when an admin resumes. You can still comment.')
+    assert.equal(paused({ status: 'new', round: null, previewUrl: null }).text, 'Agent work is paused. The agent replies when an admin resumes. You can still comment.')
+  })
+
   it('gives way to approval and the finished states', () => {
     assert.equal(held(at(12, 31, 10), { status: 'approved' }).title, 'Approved')
     assert.equal(held(at(12, 31, 10), { status: 'done' }).kind, 'done')

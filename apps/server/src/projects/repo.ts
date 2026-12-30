@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { DEFAULT_AGENT_MODELS } from '@nooted/shared/agent-settings'
+import type { AgentModel, AgentModels } from '@nooted/shared/agent-settings'
 import type { Kysely } from 'kysely'
 import type { AuthUser } from '../auth/middleware.ts'
 import type { BlobStore } from '../blobs.ts'
@@ -6,13 +8,21 @@ import type { DB } from '../db/schema.ts'
 
 export const DEFAULT_RETENTION_DAYS = 90
 
-export type ProjectSummary = { id: string; name: string; publicKey: string; retentionDays: number | null }
+/** What anyone who can see a project gets. */
+export type ProjectRef = { id: string; name: string }
+export type ProjectSummary = ProjectRef & { publicKey: string; retentionDays: number | null } & AgentModels
 
-const toSummary = (row: { id: string; name: string; public_key: string; retention_days: number | null }): ProjectSummary => ({
+const toRef = (row: ProjectRef): ProjectRef => ({ id: row.id, name: row.name })
+
+type ProjectRow = { id: string; name: string; public_key: string; retention_days: number | null; triage_model: string; work_model: string }
+
+const toSummary = (row: ProjectRow): ProjectSummary => ({
   id: row.id,
   name: row.name,
   publicKey: row.public_key,
   retentionDays: row.retention_days,
+  triageModel: row.triage_model as AgentModel,
+  workModel: row.work_model as AgentModel,
 })
 
 export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
@@ -33,16 +43,19 @@ export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
         created_at: Date.now(),
       }
       await db.insertInto('projects').values(row).execute()
-      return toSummary(row)
+      return toSummary({ ...row, triage_model: DEFAULT_AGENT_MODELS.triageModel, work_model: DEFAULT_AGENT_MODELS.workModel })
     },
 
-    async list(user: AuthUser): Promise<ProjectSummary[]> {
-      return (await visible(user).orderBy('projects.created_at').orderBy('projects.id').execute()).map(toSummary)
+    /** Settings are for admins: a member gets id and name. */
+    async list(user: AuthUser): Promise<(ProjectSummary | ProjectRef)[]> {
+      const rows = await visible(user).orderBy('projects.created_at').orderBy('projects.id').execute()
+      return rows.map(user.isAdmin ? toSummary : toRef)
     },
 
     async get(user: AuthUser, id: string) {
       const row = await visible(user).where('projects.id', '=', id).executeTakeFirst()
       if (!row) return null
+      if (!user.isAdmin) return { ...toRef(row), canManage: false as const }
       const origins = await db
         .selectFrom('project_origins')
         .select('origin')
@@ -65,14 +78,21 @@ export function createProjectRepo(db: Kysely<DB>, blobs: BlobStore) {
           name: m.name,
           pending: m.user_id === null,
         })),
-        canManage: user.isAdmin,
+        canManage: true as const,
       }
     },
 
-    async update(id: string, patch: { name?: string; retentionDays?: number | null }) {
-      const set: { name?: string; retention_days?: number | null } = {}
+    async models(id: string): Promise<AgentModels> {
+      const row = await db.selectFrom('projects').select(['triage_model', 'work_model']).where('id', '=', id).executeTakeFirstOrThrow()
+      return { triageModel: row.triage_model as AgentModel, workModel: row.work_model as AgentModel }
+    },
+
+    async update(id: string, patch: { name?: string; retentionDays?: number | null } & Partial<AgentModels>) {
+      const set: { name?: string; retention_days?: number | null; triage_model?: AgentModel; work_model?: AgentModel } = {}
       if (patch.name !== undefined) set.name = patch.name
       if (patch.retentionDays !== undefined) set.retention_days = patch.retentionDays
+      if (patch.triageModel !== undefined) set.triage_model = patch.triageModel
+      if (patch.workModel !== undefined) set.work_model = patch.workModel
       if (Object.keys(set).length > 0) await db.updateTable('projects').set(set).where('id', '=', id).execute()
     },
 

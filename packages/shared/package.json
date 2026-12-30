@@ -11,6 +11,7 @@
     "./status": "./src/status.ts",
     "./activity": "./src/activity.ts",
     "./usage": "./src/usage.ts",
+    "./agent-settings": "./src/agent-settings.ts",
     "./activity-format": "./src/activity-format.ts",
     "./ua": "./src/ua.ts",
     "./request-status": "./src/request-status.ts",

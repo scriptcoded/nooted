@@ -717,6 +717,26 @@ describe('usage limits in the console API', () => {
     await s.t.db.updateTable('feedback_items').set({ status: 'done' }).where('id', '=', s.id).execute()
     assert.equal((await run(s.admin.cookie)).status, 409)
   })
+
+  it('does not run anything anyway while agent work is paused, and a pause takes back a pass', async () => {
+    const s = await start()
+    const run = () => s.send('POST', `/p1/feedback/${s.id}/run-anyway`, s.admin.cookie)
+    const paused = (on: boolean) => s.t.app.request('/api/agent', { method: 'PUT', headers: { cookie: s.admin.cookie, 'content-type': 'application/json' }, body: JSON.stringify({ paused: on }) })
+    const activity = async () => ((await (await s.get(`/p1/feedback/${s.id}`)).json()) as { activity: Record<string, unknown> }).activity
+    await s.held()
+    assert.equal((await run()).status, 204)
+    await paused(true)
+    const refused = await run()
+    assert.equal(refused.status, 409)
+    assert.deepEqual(await refused.json(), { error: 'paused' })
+    await s.repo.report('p1', s.id, 'held', 'd', { reason: 'paused', until: null })
+    const a = await activity()
+    assert.deepEqual([a.holdReason, a.holdUntil, a.runAnyway], ['paused', null, false])
+    assert.deepEqual(await s.repo.passes('p1'), [])
+    // Resumed, but the runner still reports the pause: there is no limit to run past.
+    await paused(false)
+    assert.equal((await run()).status, 409)
+  })
 })
 
 describe('POST /:id/feedback/:itemId/preview-token', () => {

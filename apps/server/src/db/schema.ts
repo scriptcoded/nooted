@@ -34,6 +34,9 @@ export interface ProjectsTable {
   public_key: string
   retention_days: number | null
   created_at: number
+  // Migration 014: 'sonnet' | 'opus'.
+  triage_model: Generated<string>
+  work_model: Generated<string>
 }
 
 export interface ProjectOriginsTable {
@@ -110,6 +113,13 @@ export interface ProjectAgentTable {
   five_hour_mark: number
   ahead_of_pace: number
   usage: string | null // JSON of the plan's usage; null while unknown
+}
+
+/** Who paused agent work and when (migration 014). No row while it isn't paused. */
+export interface AgentPauseTable {
+  id: number // always 1
+  paused_by: string
+  paused_at: number
 }
 
 /** Where a released request's merge is running (migration 013). */
@@ -231,6 +241,7 @@ export interface DB {
   agent_activity: AgentActivityTable
   project_agent: ProjectAgentTable
   status_events: StatusEventsTable
+  agent_pause: AgentPauseTable
   deployments: DeploymentsTable
   comment_attachments: CommentAttachmentsTable
   oauth_clients: OauthClientsTable

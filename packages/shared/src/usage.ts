@@ -1,9 +1,11 @@
 // How much of the Claude plan may be used before new agent work waits. Pure: the runner decides with it and the
 // console draws with it. Times are epoch milliseconds, usage and marks are percent.
 
-export const HOLD_REASONS = ['five_hour', 'weekly'] as const
+export const LIMIT_REASONS = ['five_hour', 'weekly'] as const
+export const HOLD_REASONS = [...LIMIT_REASONS, 'paused'] as const
 
-/** The limit that holds a step. */
+export type LimitReason = (typeof LIMIT_REASONS)[number]
+/** What holds a step: a limit, or an admin's pause of all agent work. */
 export type HoldReason = (typeof HOLD_REASONS)[number]
 
 export function isHoldReason(v: unknown): v is HoldReason {
@@ -35,11 +37,14 @@ export const WEEK_MS = 7 * 24 * 3600_000
 /** The weekly mark never goes above this. */
 export const WEEKLY_CAP = 95
 
-export interface Hold {
-  reason: HoldReason
+export interface LimitHold {
+  reason: LimitReason
   /** When the step is expected to start. */
   until: number
 }
+
+/** A pause has no end time: it lasts until an admin resumes. */
+export type Hold = LimitHold | { reason: 'paused'; until: null }
 
 /** The windows that are open at `now`: a 5-hour window past its reset is gone, a weekly one starts again unused. */
 export function currentUsage(usage: Usage, now: number): Usage {
@@ -62,10 +67,10 @@ export function weeklyMark(now: number, resetsAt: number, ahead: number): number
 }
 
 /** What holds a new step at `now`, or null when it may start. With both limits, the one with the later time. */
-export function holdFor(usage: Usage | null | undefined, settings: UsageSettings, now: number): Hold | null {
+export function holdFor(usage: Usage | null | undefined, settings: UsageSettings, now: number): LimitHold | null {
   if (!usage) return null
   const { fiveHour, weekly } = currentUsage(usage, now)
-  let hold: Hold | null = null
+  let hold: LimitHold | null = null
   if (weekly && weekly.percent >= weeklyMark(now, weekly.resetsAt, settings.aheadOfPace)) {
     const passes = weekly.resetsAt - WEEK_MS + ((weekly.percent - settings.aheadOfPace) / 100) * WEEK_MS
     const until = weekly.percent >= WEEKLY_CAP ? weekly.resetsAt : Math.min(weekly.resetsAt, Math.round(passes))

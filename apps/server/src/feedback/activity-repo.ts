@@ -1,6 +1,6 @@
 import { ACTIVITY_STALE_MS } from '@nooted/shared/activity'
 import type { ActivityState } from '@nooted/shared/activity'
-import { HOLD_REASONS } from '@nooted/shared/usage'
+import { LIMIT_REASONS } from '@nooted/shared/usage'
 import type { Hold } from '@nooted/shared/usage'
 import type { Kysely } from 'kysely'
 import type { DB } from '../db/schema.ts'
@@ -66,7 +66,9 @@ export function createActivityRepo(db: Kysely<DB>, opts: { now?: () => number } 
         const current = await trx.selectFrom('agent_activity').select('state').where('item_id', '=', itemId).executeTakeFirst()
         const held = { hold_reason: state === 'held' ? (hold?.reason ?? null) : null, hold_until: state === 'held' ? (hold?.until ?? null) : null }
         if (current && current.state === state) {
-          await trx.updateTable('agent_activity').set({ detail: detail ?? null, heartbeat_at: t, ...held }).where('item_id', '=', itemId).execute()
+          // A pause takes back a pass given before it.
+          const taken = hold?.reason === 'paused' ? { run_anyway_at: null } : {}
+          await trx.updateTable('agent_activity').set({ detail: detail ?? null, heartbeat_at: t, ...held, ...taken }).where('item_id', '=', itemId).execute()
         } else {
           const next = { state, detail: detail ?? null, since: t, heartbeat_at: t, ...held, run_anyway_at: null }
           await trx
@@ -95,7 +97,7 @@ export function createActivityRepo(db: Kysely<DB>, opts: { now?: () => number } 
         .set({ run_anyway_at: t })
         .where('item_id', '=', itemId)
         .where('state', '=', 'held')
-        .where('hold_reason', 'in', [...HOLD_REASONS])
+        .where('hold_reason', 'in', [...LIMIT_REASONS])
         .where('heartbeat_at', '>=', t - ACTIVITY_STALE_MS)
         .executeTakeFirst()
       return res.numUpdatedRows > 0n

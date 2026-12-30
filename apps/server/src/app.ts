@@ -12,6 +12,7 @@ import { createMcpRoutes } from './mcp/routes.ts'
 import type { CaptureRenderer } from './render/renderer.ts'
 import { createOauthApiRoutes, createOauthRoutes } from './oauth/routes.ts'
 import type { OauthHooks } from './oauth/shared.ts'
+import { createPauseRoutes } from './projects/pause-routes.ts'
 import { createProjectRoutes } from './projects/routes.ts'
 import { createSdkBundleRoutes } from './sdk/bundle.ts'
 import { createSdkApiRoutes } from './sdk/routes.ts'
@@ -34,6 +35,7 @@ export function createApp(deps: AppDeps) {
     .get('/health', (c) => c.json({ status: 'ok' as const }))
     .get('/me', requireUser(deps), (c) => c.json(c.var.user))
     .route('/projects', createProjectRoutes(deps))
+    .route('/agent', createPauseRoutes(deps))
     .route('/sdk', createSdkApiRoutes(deps))
     .route('/oauth', createOauthApiRoutes(deps))
 

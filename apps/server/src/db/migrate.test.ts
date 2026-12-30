@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 13)
+    assert.equal(executed.length, 14)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 13)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 14)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -420,6 +420,19 @@ describe('migrations', () => {
     assert.deepEqual([row.dev_live, row.production_live], [0, 0])
     await db.deleteFrom('feedback_items').where('id', '=', 'f1').execute()
     assert.deepEqual(await db.selectFrom('deployments').selectAll().execute(), [])
+  })
+
+  it('014 gives existing projects the default models, with nothing paused', async () => {
+    const before = new Migrator({
+      db,
+      provider: { getMigrations: async () => ({ '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006 }) },
+    })
+    await before.migrateToLatest()
+    await sql`INSERT INTO projects (id, name, public_key, retention_days, created_at) VALUES ('p1', 'Shop', 'pk_1', NULL, 1)`.execute(db)
+    await migrateToLatest(db)
+    const rows = await db.selectFrom('projects').select(['triage_model', 'work_model']).execute()
+    assert.deepEqual(rows.map((r) => ({ ...r })), [{ triage_model: 'sonnet', work_model: 'opus' }])
+    assert.deepEqual(await db.selectFrom('agent_pause').selectAll().execute(), [])
   })
 
   it('009 adds a nullable preview_status to feedback_items', async () => {

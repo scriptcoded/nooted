@@ -2,10 +2,10 @@
 
 ## 1. Server
 
-- [ ] 1.1 Migration (next free number) for the two model columns and the pause row, registered in `migrate.ts` and `schema.ts`; verify in `migrate.test.ts` that existing projects get `sonnet` and `opus` and nothing is paused
-- [ ] 1.2 `GET` and `PUT /api/agent`; verify in route tests for admin, member (403), signed out (401), who and when, and that pausing twice keeps the first
-- [ ] 1.3 `PATCH /api/projects/:id` takes the two models; project list and detail send members only id and name (and `canManage`); verify in `projects.test.ts`, including `haiku` rejected and every hidden field absent for a member
-- [ ] 1.4 `list_changes` returns `agent`; verify in `mcp.test.ts` with no entries, while paused and after a model change
+- [x] 1.1 Migration (next free number) for the two model columns and the pause row, registered in `migrate.ts` and `schema.ts`; verify in `migrate.test.ts` that existing projects get `sonnet` and `opus` and nothing is paused
+- [x] 1.2 `GET` and `PUT /api/agent`; verify in route tests for admin, member (403), signed out (401), who and when, and that pausing twice keeps the first
+- [x] 1.3 `PATCH /api/projects/:id` takes the two models; project list and detail send members only id and name (and `canManage`); verify in `projects.test.ts`, including `haiku` rejected and every hidden field absent for a member
+- [x] 1.4 `list_changes` returns `agent`; verify in `mcp.test.ts` with no entries, while paused and after a model change
 
 ## 2. Console
 

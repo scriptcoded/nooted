@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { ACTIVITY_DETAIL_MAX, ACTIVITY_STATES } from '@nooted/shared/activity'
-import { HOLD_REASONS } from '@nooted/shared/usage'
+import { HOLD_REASONS, LIMIT_REASONS } from '@nooted/shared/usage'
+import type { Hold } from '@nooted/shared/usage'
 import { AGENT_STATUSES, FEEDBACK_STATUSES, STATUS_LABELS, isFeedbackStatus } from '@nooted/shared/status'
 import type { FeedbackStatus } from '@nooted/shared/status'
 import { z } from 'zod'
@@ -15,6 +16,7 @@ import { nowOf } from '../oauth/shared.ts'
 import type { LoadedReport, ReportStore } from '../feedback/report-store.ts'
 import type { BearerAuth } from '../oauth/bearer.ts'
 import { createAgentRepo } from '../projects/agent-repo.ts'
+import { createPauseRepo } from '../projects/pause-repo.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { RenderError } from '../render/errors.ts'
 import type { CaptureRenderer, RenderContext } from '../render/renderer.ts'
@@ -93,6 +95,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
   const feedback = createFeedbackRepo(deps.db)
   const activity = createActivityRepo(deps.db, { now: () => nowOf(deps) })
   const agent = createAgentRepo(deps.db)
+  const pause = createPauseRepo(deps.db)
   const deployments = createDeploymentRepo(deps.db, { now: () => nowOf(deps) })
 
   // Visibility is evaluated on every call, so membership changes apply immediately.
@@ -414,6 +417,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         'Lists change requests in a project that had activity after a point in time, oldest activity first, so you can poll for new work. ' +
         'Activity is a new request, a comment (from a person or an agent), a status change, a preview URL change, or an approval or its withdrawal. ' +
         'Each line shows the request id, status, activity time (epoch ms), whether it is approved, the author kind and time of the latest comment, and the preview URL. ' +
+        'The structured result also has agent: whether agent work is paused, and the models the project uses before work starts and from In progress. ' +
         `Pass since (epoch ms, default 0) to skip older activity. Returns at most ${MAX_LIMIT} per call; if more exist the result ends with "Next cursor: …", which you pass as cursor. ` +
         'To resume later, use the activity time of the last entry you saw as since. Get the projectId from list_projects.',
       inputSchema: {
@@ -449,6 +453,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
             previewUrl: e.previewUrl,
           })),
           nextCursor,
+          agent: { paused: (await pause.get()) !== null, ...(await projects.models(projectId)) },
         },
       })
     },
@@ -574,13 +579,13 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         'For the runner to report what it is doing on a request, so people watching it in the console see progress. ' +
         `State is one of ${ACTIVITY_STATES.join(', ')}, or "clear" to remove it. Detail is an optional plain-text line (at most ${ACTIVITY_DETAIL_MAX} characters, no markup). ` +
         'Report the same state again as a heartbeat; it counts as stale after 60 seconds without a report. ' +
-        `The state held says that the next step waits for a usage limit, and needs reason (${HOLD_REASONS.join(' or ')}) and until, the expected start. ` +
+        `The state held says that the next step waits, and needs reason: a usage limit (${LIMIT_REASONS.join(' or ')}), with until, the expected start, or paused, while agent work is paused, without until. ` +
         'This does not change the request: no status, approval, comment or activity-feed change. Requires permission to collaborate.',
       inputSchema: {
         itemId: z.string().describe('Change request id from list_feedback.'),
         state: z.enum([...ACTIVITY_STATES, 'clear']).describe('What you are doing now, or "clear".'),
         detail: z.string().max(ACTIVITY_DETAIL_MAX).optional().describe('Optional plain-text detail.'),
-        reason: z.enum(HOLD_REASONS).optional().describe('With state held: the limit that holds the step.'),
+        reason: z.enum(HOLD_REASONS).optional().describe('With state held: what holds the step.'),
         until: z.number().int().positive().optional().describe('With state held: when the step is expected to start, in epoch milliseconds.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -589,8 +594,8 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
       if (!canCollaborate) return fail(NO_COLLABORATE)
       const projectId = await visibleItemProject(itemId)
       if (!projectId) return fail(NOT_FOUND)
-      const hold = reason !== undefined && until !== undefined ? { reason, until } : undefined
-      if (state === 'held' && !hold) return fail('The state held needs a reason and a time (until).')
+      const hold: Hold | undefined = reason === 'paused' ? { reason, until: null } : reason !== undefined && until !== undefined ? { reason, until } : undefined
+      if (state === 'held' && (!hold || (reason === 'paused' && until !== undefined))) return fail('The state held needs a reason: a usage limit with a time (until), or paused without one.')
       const ok = state === 'clear' ? await activity.clear(projectId, itemId) : await activity.report(projectId, itemId, state, detail, hold)
       if (!ok) return fail(NOT_FOUND)
       return text(state === 'clear' ? `Activity of ${itemId} cleared.` : `Activity of ${itemId} set to ${state}.`)

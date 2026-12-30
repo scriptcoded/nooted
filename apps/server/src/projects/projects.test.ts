@@ -176,11 +176,42 @@ describe('projects', () => {
     await create('Blog')
     await call(t, 'POST', `/${shop.id}/members`, admin, { email: 'dev@example.com' })
     const dev = (await signIn(t, { email: 'dev@example.com' })).cookie
-    const mine = (await (await call(t, 'GET', '', dev)).json()) as { name: string; publicKey: string; retentionDays: number }[]
+    const mine = (await (await call(t, 'GET', '', dev)).json()) as { name: string }[]
     assert.deepEqual(mine.map((p) => p.name), ['Shop'])
-    assert.equal(mine[0]?.publicKey, shop.publicKey)
-    const all = (await (await call(t, 'GET', '', admin)).json()) as unknown[]
+    const all = (await (await call(t, 'GET', '', admin)).json()) as { name: string; publicKey: string }[]
     assert.equal(all.length, 2)
+    assert.equal(all.find((p) => p.name === 'Shop')?.publicKey, shop.publicKey)
+  })
+
+  it('sends a member only the id and name of a project, in the list and the details', async () => {
+    const { t, admin, create } = await setup()
+    const { id } = await create('Shop')
+    await call(t, 'POST', `/${id}/origins`, admin, { origin: 'https://a.com' })
+    await call(t, 'POST', `/${id}/members`, admin, { email: 'dev@example.com' })
+    const dev = (await signIn(t, { email: 'dev@example.com' })).cookie
+    assert.deepEqual(await (await call(t, 'GET', '', dev)).json(), [{ id, name: 'Shop' }])
+    assert.deepEqual(await (await call(t, 'GET', `/${id}`, dev)).json(), { id, name: 'Shop', canManage: false })
+  })
+
+  it('has the default models, and lets an admin change them for one project', async () => {
+    const { t, admin, create } = await setup()
+    const shop = await create('Shop')
+    const blog = await create('Blog')
+    const models = async (id: string) => {
+      const p = (await (await call(t, 'GET', `/${id}`, admin)).json()) as { triageModel: string; workModel: string }
+      return [p.triageModel, p.workModel]
+    }
+    assert.deepEqual(shop, { ...shop, triageModel: 'sonnet', workModel: 'opus' })
+    assert.deepEqual(await models(shop.id), ['sonnet', 'opus'])
+    assert.equal((await call(t, 'PATCH', `/${shop.id}`, admin, { workModel: 'sonnet' })).status, 200)
+    assert.deepEqual(await models(shop.id), ['sonnet', 'sonnet'])
+    assert.equal((await call(t, 'PATCH', `/${shop.id}`, admin, { triageModel: 'opus' })).status, 200)
+    assert.deepEqual(await models(shop.id), ['opus', 'sonnet'])
+    assert.deepEqual(await models(blog.id), ['sonnet', 'opus'])
+    for (const body of [{ triageModel: 'haiku' }, { workModel: 'haiku' }, { workModel: 'claude-opus-4-1' }, { workModel: null }]) {
+      assert.equal((await call(t, 'PATCH', `/${shop.id}`, admin, body)).status, 400, JSON.stringify(body))
+    }
+    assert.deepEqual(await models(shop.id), ['opus', 'sonnet'])
   })
 
   it('returns 404 for a hidden project', async () => {

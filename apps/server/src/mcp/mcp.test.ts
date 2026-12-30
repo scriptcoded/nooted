@@ -1058,6 +1058,8 @@ describe('/mcp', () => {
       assert.equal(await row(), undefined)
       assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'held', reason: 'weekly', until: 1_800_000_000_000 })).isError)
       assert.deepEqual([(await row())!.hold_reason, (await row())!.hold_until], ['weekly', 1_800_000_000_000])
+      assert.ok(!(await s.call(c, 'set_agent_activity', { itemId: id, state: 'held', reason: 'paused' })).isError)
+      assert.deepEqual([(await row())!.hold_reason, (await row())!.hold_until], ['paused', null])
       assert.deepEqual(await s.t.db.selectFrom('feedback_items').selectAll().where('id', '=', id).executeTakeFirstOrThrow(), before)
       await c.close()
     })
@@ -1203,6 +1205,22 @@ describe('/mcp', () => {
       const entry = (res.r.structuredContent as { entries: { id: string; latestComment: { authorKind: string; createdAt: number } }[] }).entries[0]
       assert.equal(entry?.id, id)
       assert.deepEqual(entry?.latestComment, { authorKind: 'user', createdAt: 4_242 })
+      await c.close()
+    })
+
+    it('gives the pause and the models with every answer, also one with no entries', async () => {
+      const s = await setup()
+      const { c } = await s.connectClient(ALL)
+      const agent = async (projectId = 'p1') => {
+        const res = await s.call(c, 'list_changes', { projectId })
+        return res.r.structuredContent as { entries: unknown[]; agent: unknown }
+      }
+      assert.deepEqual(await agent(), { entries: [], nextCursor: null, agent: { paused: false, triageModel: 'sonnet', workModel: 'opus' } })
+      await s.t.db.insertInto('agent_pause').values({ id: 1, paused_by: 'Ada', paused_at: 1 }).execute()
+      assert.deepEqual((await agent()).agent, { paused: true, triageModel: 'sonnet', workModel: 'opus' })
+      await s.t.db.updateTable('projects').set({ work_model: 'sonnet' }).where('id', '=', 'p1').execute()
+      const after = await agent()
+      assert.deepEqual([after.entries, after.agent], [[], { paused: true, triageModel: 'sonnet', workModel: 'sonnet' }])
       await c.close()
     })
 

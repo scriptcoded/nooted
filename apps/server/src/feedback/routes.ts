@@ -8,6 +8,7 @@ import type { AppDeps } from '../app.ts'
 import { validate } from '../validation.ts'
 import type { AuthEnv } from '../auth/middleware.ts'
 import { issuePreviewToken } from '../sdk/tokens.ts'
+import { createPauseRepo } from '../projects/pause-repo.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, toView } from './activity-repo.ts'
@@ -36,6 +37,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
   const feedback = createFeedbackRepo(deps.db)
   const activityRepo = createActivityRepo(deps.db, { now: () => nowOf(deps) })
   const deployments = createDeploymentRepo(deps.db)
+  const pause = createPauseRepo(deps.db)
   const notFound = { error: 'not_found' as const }
 
   async function find(user: AuthEnv['Variables']['user'], projectId: string, itemId: string) {
@@ -160,6 +162,8 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
       if (!item) return c.json(notFound, 404)
       if (!c.var.user.isAdmin) return c.json({ error: 'forbidden' as const }, 403)
+      // A pause isn't run past: an admin who wants the step resumes.
+      if (await pause.get()) return c.json({ error: 'paused' as const }, 409)
       const finished = item.status === 'done' || item.status === 'dismissed'
       if (finished || !(await activityRepo.runAnyway(item.id))) return c.json({ error: 'not_held' as const }, 409)
       return c.body(null, 204)

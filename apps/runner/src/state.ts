@@ -49,6 +49,12 @@ export type TrackedRequest = {
   attentionReason: string | null
   createdAt: number
   updatedAt: number
+  /** The default branch was merged in and `install` and `setup` have not both succeeded since. */
+  needsInstall?: boolean
+  /** Files of the merge of the default branch that is open in the worktree, waiting to be resolved. */
+  conflictPaths?: string[] | null
+  /** The branch's tip before a release squashed it; set until the change is pushed or the branch is put back. */
+  preMergeTip?: string | null
   /** A dry-run release was recorded; do not repeat it. */
   simulatedRelease?: boolean
   /** True once the Claude session exists (first turn ran): later turns pass --resume instead of --session-id. */

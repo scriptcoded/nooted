@@ -41,6 +41,10 @@ See `proposal.md`. What the code does today:
 
 **Other changes.** A conflict round is an agent turn like any other: pause and usage limits (`pause-and-models`, `usage-limits`) hold it, and `main` is merged only once the turn may start. With `preview-server-status`, the reinstall runs in its per-request preview queue, and its crash detection must not restart a dev server stopped for it. Whichever is built second adjusts.
 
+**A release killed between the squash and the end** is settled first: when the branch is clean, holds exactly the content of `preMergeTip` and its tip is on the remote's default branch, the change was pushed and the request is released; otherwise the branch is put back. "Put back" happens only when the index and the files are exactly `preMergeTip`'s content, which also covers a kill halfway through the squash.
+
+**The approval is read again before merging.** Three test runs can take half an hour, so a person's withdrawal in that time counts.
+
 **Dry run** brings `main` in and tests, like a release, and merges and pushes nothing.
 
 ## Risks / Trade-offs

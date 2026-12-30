@@ -296,6 +296,10 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
         return sid !== undefined && turnsBySession.has(sid)
       },
       manifest: loadManifest,
+      record: (request, patch) => {
+        state.update(requestKey(request.origin, request.itemId), patch)
+        state.save()
+      },
       isolationEnv: (request) =>
         isolationEnv({ slot: request.slot!, port: slots.portFor(request.slot!), itemId: request.itemId, manifestEnv: loadManifest(request.settings!.repo)?.env }),
       previewRunner: preview,

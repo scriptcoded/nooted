@@ -322,7 +322,7 @@ describe('bringIn', () => {
     s.onMain({ 'a.txt': lines('theirs') })
     const expected: string[][] = []
     assert.deepEqual(await s.bring({ before: (p) => expected.push(p) }), { kind: 'conflict', paths: ['a.txt'] })
-    assert.deepEqual(expected, [], 'nothing was about to be merged')
+    assert.equal(expected.length, 0, 'nothing was about to be merged')
     assert.equal(g(s.wt, 'rev-parse', 'HEAD'), s.reviewed)
     assert.equal(await isClean(spawner, s.wt), true)
     assert.equal(await mergeInProgress(spawner, s.wt), false)

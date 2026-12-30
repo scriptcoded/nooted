@@ -11,10 +11,10 @@ Tests use real repositories, as `git.test.ts` does.
 
 ## 2. Release
 
-- [ ] 2.1 Bring `main` in before tests, use the new gate, compute protected paths against the brought-in commit, run `install` and `setup` when `needsInstall`; verify in `release.test.ts`: clean merge keeps approval, only-the-combination fails, no test command, protected file changed only on `main`, and by the request
-- [ ] 2.2 `conflict` outcome with the paths and an untouched worktree; verify in `release.test.ts` with a two-commit branch whose tip stays the reviewed commit, and in dry run
-- [ ] 2.3 Release lock per repository, fetch and compare before merging with three tries, second clean and tip check; verify in `release.test.ts` with a push made by the test command once, every time, two concurrent releases, and a test that writes a file
-- [ ] 2.4 `preMergeTip` and restoring the branch after a conflict, a rejected push or an interrupted squash, never over uncommitted work; verify in `release.test.ts` that approving again after a rejected push releases, in a clone of the runner's own
+- [x] 2.1 Bring `main` in before tests, use the new gate, compute protected paths against the brought-in commit, run `install` and `setup` when `needsInstall`; verify in `release.test.ts`: clean merge keeps approval, only-the-combination fails, no test command, protected file changed only on `main`, and by the request
+- [x] 2.2 `conflict` outcome with the paths and an untouched worktree; verify in `release.test.ts` with a two-commit branch whose tip stays the reviewed commit, and in dry run
+- [x] 2.3 Release lock per repository, fetch and compare before merging with three tries, second clean and tip check; verify in `release.test.ts` with a push made by the test command once, every time, two concurrent releases, and a test that writes a file
+- [x] 2.4 `preMergeTip` and restoring the branch after a conflict, a rejected push or an interrupted squash, never over uncommitted work; verify in `release.test.ts` that approving again after a rejected push releases, in a clone of the runner's own
 
 ## 3. Rounds
 

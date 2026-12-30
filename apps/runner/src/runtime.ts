@@ -205,6 +205,10 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
 
   const release = createReleaser({
     spawner,
+    record: (request, patch) => {
+      state.update(requestKey(request.origin, request.itemId), patch)
+      state.save()
+    },
     worktrees,
     lock,
     clones,

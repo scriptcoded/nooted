@@ -11,7 +11,9 @@ export type ReleaseOutcome =
   | { kind: 'dry_run'; message: string }
   /** A gate or check failed before anything was merged. The request goes back to In progress / review. */
   | { kind: 'gate_failed'; message: string }
-  /** Something needs a person: conflict, rejected push, unexpected failure. Nothing more happens until they respond. */
+  /** The default branch conflicts with the change. Nothing in the worktree changed; a round has to resolve it. */
+  | { kind: 'conflict'; message: string; paths: string[] }
+  /** Something needs a person: rejected push, unexpected failure. Nothing more happens until they respond. */
   | { kind: 'needs_attention'; message: string }
   /** Merged locally but the push failed transiently; the next tick retries only the push. */
   | { kind: 'push_pending'; message: string }
@@ -22,6 +24,8 @@ export type ReleaseOptions = {
   resumePush?: boolean
   /** Told when the release reaches a step worth reporting (the manifest test, then merge and push). Must not throw. */
   onStage?: (stage: 'testing' | 'releasing') => void
+  /** Called before dependencies are installed again after a merge; stops the request's dev server. */
+  stopServer?: () => Promise<void>
 }
 
 export type ReleaseFn = (request: TrackedRequest, options: ReleaseOptions) => Promise<ReleaseOutcome>

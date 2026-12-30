@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -8,6 +8,7 @@ import { createCloneManager, createRepoLock, type RepoLock } from './clones.ts'
 import { matchesProtected, type PushResult } from './git.ts'
 import { createPreviewRunner } from './procs.ts'
 import { createReleaser, type ReleaseDeps } from './release.ts'
+import type { ReleaseOutcome } from './release-types.ts'
 import { createSpawner, type Spawner } from './spawn.ts'
 import type { TrackedRequest } from './state.ts'
 import { createWorktreeManager } from './worktree.ts'
@@ -42,7 +43,7 @@ function commitFile(cwd: string, file: string, content: string, msg = file) {
   g(cwd, 'commit', '-qm', msg)
 }
 
-function setup(opts: { files?: Record<string, string>; manifest?: { test?: string } | null; push?: ReleaseDeps['push']; protectedPaths?: string[]; managed?: boolean; lock?: RepoLock } = {}) {
+function setup(opts: { files?: Record<string, string>; manifest?: { test?: string; install?: string; setup?: string } | null; push?: ReleaseDeps['push']; protectedPaths?: string[]; managed?: boolean; lock?: RepoLock } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'runner-rel-')))
   roots.push(root)
   const remote = join(root, 'remote.git')
@@ -94,12 +95,14 @@ function setup(opts: { files?: Record<string, string>; manifest?: { test?: strin
     isolationEnv: () => ({ NOOTED_SLOT: '0', NOOTED_PORT: '4900', NOOTED_ITEM: 'abc' }),
     previewRunner: createPreviewRunner({ spawner, log: { info() {}, warn() {}, error() {}, forRequest: () => sink } }),
     log: () => sink,
+    // What the store does: the next release sees what this one recorded.
+    record: (_r, patch) => void Object.assign(request, patch),
     pushRetryDelayMs: 0,
     sleep: async () => {},
     push: opts.push,
   })
   const remoteMain = () => g(remote, 'rev-parse', 'refs/heads/main')
-  return { root, remote, repo, wt, request, state, release, calls, remoteMain, project, clones }
+  return { root, remote, repo, wt, request, state, release, calls, remoteMain, project, clones, lock }
 }
 
 function advanceRemote(root: string, remote: string, file: string, content: string) {
@@ -108,6 +111,18 @@ function advanceRemote(root: string, remote: string, file: string, content: stri
   commitFile(other, file, content)
   g(other, 'push', '-q', 'origin', 'main')
 }
+
+/** A shell script that pushes one new file to the remote, for a test command to run. */
+const pushScript = (root: string, remote: string, file: string) => `set -e
+n=${file}
+dir=$(mktemp -d '${root}/push-XXXXXX')
+GIT_CONFIG_GLOBAL=/dev/null git clone -q '${remote}' "$dir"
+cd "$dir"
+echo "$n" > "$n"
+git add -A
+git -c user.name=t -c user.email=t@t commit -qm "$n"
+git push -q origin main
+`
 
 const noForce = (calls: { cmd: string; args: string[] }[]) => {
   for (const c of calls) {
@@ -217,13 +232,14 @@ describe('dry run', () => {
     assert.ok(existsSync(s.wt))
     noForce(s.calls)
   })
-  it('reports a conflict as needs_attention', async () => {
+  it('reports a conflict', async () => {
     const s = setup({ files: { 'a.txt': 'mine\n' } })
     advanceRemote(s.root, s.remote, 'a.txt', 'theirs\n')
     g(s.repo, 'pull', '-q', '--ff-only', 'origin', 'main')
     const out = await s.release(s.request, { dryRun: true })
-    assert.equal(out.kind, 'needs_attention')
+    assert.equal(out.kind, 'conflict')
     assert.match(out.message, /a\.txt/)
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD'), s.request.reviewedSha)
   })
   it('refuses when local default is behind the remote', async () => {
     const s = setup()
@@ -245,14 +261,14 @@ describe('release with wt', { skip: needWt }, () => {
     assert.ok(s.calls.some((c) => c.cmd === 'wt' && c.args[0] === 'merge'))
   })
 
-  it('conflict -> needs_attention, nothing pushed', async () => {
+  it('conflict -> nothing pushed, and the worktree untouched', async () => {
     const s = setup({ files: { 'a.txt': 'mine\n' } })
     advanceRemote(s.root, s.remote, 'a.txt', 'theirs\n')
     g(s.repo, 'pull', '-q', '--ff-only', 'origin', 'main')
     const theirs = s.remoteMain()
     const out = await s.release(s.request, { dryRun: false })
-    assert.equal(out.kind, 'needs_attention')
-    assert.match(out.message, /a\.txt/)
+    assert.equal(out.kind, 'conflict')
+    assert.deepEqual(out.kind === 'conflict' && out.paths, ['a.txt'])
     assert.equal(s.remoteMain(), theirs)
   })
 
@@ -459,5 +475,226 @@ describe('release in a clone of the runner\'s own', { skip: needWt }, () => {
     assert.equal(lock.busy(s.repo), false)
     assert.equal((await done).kind, 'released')
     assert.deepEqual(seen, ['hold 1', 'hold 2', 'push busy=true'])
+  })
+})
+
+describe('release with main moved', { skip: needWt }, () => {
+  const lines = (first: string, last = 'line four') => `${first}\ntwo\nthree\n${last}\n`
+  /** A clone of the runner's own, so a push by someone else is brought in. `seen` is the remote's main then. */
+  const managed = (opts: Parameters<typeof setup>[0] = {}) => setup({ managed: true, ...opts })
+  const released = (out: ReleaseOutcome) => {
+    assert.equal(out.kind, 'released', out.message)
+    return out as Extract<ReleaseOutcome, { kind: 'released' }>
+  }
+
+  it('a clean merge keeps the approval, and lands as one commit on main', async () => {
+    const s = managed({ manifest: { test: 'test -f feature.txt && test -f other.txt' } })
+    advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+    const theirs = s.remoteMain()
+    const out = released(await s.release(s.request, { dryRun: false }))
+    assert.match(out.message, /includes 1 commit from main, merged without conflict\.$/)
+    assert.equal(g(s.remote, 'rev-parse', 'main^'), theirs)
+    assert.equal(g(s.remote, 'show', 'main:feature.txt'), 'x')
+    assert.equal(existsSync(s.wt), true, 'kept until teardown')
+    noForce(s.calls)
+  })
+
+  it('names the files both sides changed, and says when nothing tested the combination', async () => {
+    const s = managed()
+    commitFile(s.repo, 'long.txt', lines('one'))
+    g(s.repo, 'push', '-q', 'origin', 'main')
+    g(s.wt, 'merge', '-q', 'main')
+    commitFile(s.wt, 'long.txt', lines('mine'))
+    s.request.reviewedSha = g(s.wt, 'rev-parse', 'HEAD')
+    advanceRemote(s.root, s.remote, 'long.txt', lines('one', 'theirs'))
+    const out = released(await s.release(s.request, { dryRun: false }))
+    assert.match(out.message, /not tested: there is no test command\. Both sides changed long\.txt\./)
+    assert.equal(g(s.remote, 'show', 'main:long.txt'), lines('mine', 'theirs').trim())
+  })
+
+  it('only the combination fails the tests: nothing is merged and the message says what came in', async () => {
+    const s = managed({ manifest: { test: 'echo ran; test ! -f other.txt' } })
+    advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+    const theirs = s.remoteMain()
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'gate_failed')
+    assert.match(out.message, /test command failed \(exit 1\) \(after bringing in 1 commit from main\)/)
+    assert.equal(s.remoteMain(), theirs)
+    // Approving the same reviewed commit again is accepted by the gate and fails on the tests again.
+    assert.match((await s.release(s.request, { dryRun: false })).message, /test command failed .*1 commit/)
+  })
+
+  it('runs install and setup again after a merge, with the dev server stopped, and only then', async () => {
+    const ran = join('..', 'ran')
+    const s = managed({ manifest: { install: `echo install >> ${ran}`, setup: `echo setup >> ${ran}`, test: `echo test >> ${ran}` } })
+    let stopped = 0
+    const stopServer = async () => void stopped++
+    assert.equal((await s.release(s.request, { dryRun: true, stopServer })).kind, 'dry_run')
+    assert.equal(stopped, 0)
+    advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+    released(await s.release(s.request, { dryRun: false, stopServer }))
+    assert.equal(stopped, 1)
+    assert.equal(readFileSync(join(s.root, 'ran'), 'utf8'), 'test\ninstall\nsetup\ntest\n')
+    assert.equal(s.request.needsInstall, false)
+  })
+
+  it('a failing install stops the release, and is run again next time', async () => {
+    const s = managed({ manifest: { install: 'echo no-such-package; exit 1' } })
+    advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'gate_failed')
+    assert.match(out.message, /install step failed \(exit 1\)[\s\S]*no-such-package/)
+    assert.equal(s.request.needsInstall, true)
+    assert.match((await s.release(s.request, { dryRun: false })).message, /install step failed/, 'also with nothing new to merge')
+  })
+
+  it('a protected file that changed only on main does not stop it; one the request changes does', async () => {
+    const s = managed()
+    advanceRemote(s.root, s.remote, 'NOOTED.md', 'theirs\n')
+    released(await s.release(s.request, { dryRun: false }))
+
+    const mine = managed({ files: { '.github/workflows/ci.yml': 'mine\n' } })
+    advanceRemote(mine.root, mine.remote, 'NOOTED.md', 'theirs\n')
+    const out = await mine.release(mine.request, { dryRun: false })
+    assert.equal(out.kind, 'gate_failed')
+    assert.match(out.message, /protected files \(\.github\/workflows\/ci\.yml\)/)
+  })
+
+  it('a conflict leaves the branch at the reviewed commit and the worktree untouched, also in a dry run', async () => {
+    const s = managed({ files: { 'a.txt': 'mine\n' } })
+    commitFile(s.wt, 'second.txt', '2')
+    s.request.reviewedSha = g(s.wt, 'rev-parse', 'HEAD')
+    advanceRemote(s.root, s.remote, 'a.txt', 'theirs\n')
+    for (const dryRun of [true, false]) {
+      const out = await s.release(s.request, { dryRun })
+      assert.equal(out.kind, 'conflict')
+      assert.deepEqual(out.kind === 'conflict' && out.paths, ['a.txt'])
+      assert.equal(g(s.wt, 'rev-parse', 'HEAD'), s.request.reviewedSha)
+      assert.equal(g(s.wt, 'status', '--porcelain'), '')
+      assert.equal(s.request.preMergeTip, undefined)
+    }
+  })
+
+  it('brings in a push made while the tests ran, and tests again', async () => {
+    const s = managed({ manifest: { test: 'echo run >> ../runs; if [ ! -f ../pushed ]; then touch ../pushed; sh ../push.sh; fi' } })
+    writeFileSync(join(s.root, 'push.sh'), pushScript(s.root, s.remote, 'late'))
+    const out = released(await s.release(s.request, { dryRun: false }))
+    assert.equal(readFileSync(join(s.root, 'runs'), 'utf8'), 'run\nrun\n')
+    assert.match(out.message, /includes 1 commit/)
+    assert.equal(g(s.remote, 'show', 'main:late'), 'late')
+    assert.equal(g(s.remote, 'show', 'main:feature.txt'), 'x')
+  })
+
+  it('gives up after three test runs that main moved under', async () => {
+    const s = managed({ manifest: { test: 'echo run >> ../runs; sh ../push.sh' } })
+    writeFileSync(join(s.root, 'push.sh'), pushScript(s.root, s.remote, 'late-$(wc -l < ' + join(s.root, 'runs') + ' | tr -d " ")'))
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'needs_attention')
+    assert.match(out.message, /main moved during each of 3 test runs.*Approve again/)
+    assert.equal(readFileSync(join(s.root, 'runs'), 'utf8'), 'run\nrun\nrun\n')
+    assert.equal(g(s.remote, 'ls-tree', '--name-only', 'main').includes('feature.txt'), false)
+    assert.equal(s.calls.some((c) => c.cmd === 'wt'), false)
+  })
+
+  it('runs releases of one repository one at a time, without holding up anything else', async () => {
+    const s = managed({ manifest: { test: 'echo "start $NOOTED_ITEM" >> ../order; sleep 0.3; echo end >> ../order' } })
+    const wt2 = join(s.root, 'wt2')
+    g(s.repo, 'worktree', 'add', '-q', '-b', 'nooted/def', wt2, 'main')
+    commitFile(wt2, 'second.txt', '2')
+    const second = { ...s.request, itemId: 'def', branch: 'nooted/def', worktreePath: wt2, reviewedSha: g(wt2, 'rev-parse', 'HEAD') }
+    const both = Promise.all([s.release(s.request, { dryRun: false }), s.release(second, { dryRun: false })])
+    for (let i = 0; i < 200 && !existsSync(join(s.root, 'order')); i++) await new Promise((r) => setTimeout(r, 5))
+    assert.equal(s.lock.busy(s.repo), false, 'new requests can start during a release')
+    const [first, later] = await both
+    released(first)
+    assert.match(released(later).message, /includes 1 commit/)
+    assert.equal(readFileSync(join(s.root, 'order'), 'utf8'), 'start abc\nend\nstart abc\nend\n')
+    assert.equal(g(s.remote, 'show', 'main:second.txt'), '2')
+    assert.equal(g(s.remote, 'show', 'main:feature.txt'), 'x')
+  })
+
+  it('does not merge when the tests leave files behind, and names them', async () => {
+    const s = managed({ manifest: { test: 'echo changed > a.txt; echo n > built.txt' } })
+    const before = s.remoteMain()
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'gate_failed')
+    assert.match(out.message, /uncommitted changes in a\.txt, built\.txt/)
+    assert.equal(s.remoteMain(), before)
+  })
+
+  it('does not merge when the approval was withdrawn during the tests', async () => {
+    const s = managed({ manifest: { test: 'sleep 0.3' } })
+    const before = s.remoteMain()
+    const done = s.release(s.request, { dryRun: false })
+    for (let i = 0; i < 200 && !s.calls.some((c) => c.cmd === 'sh'); i++) await new Promise((r) => setTimeout(r, 5))
+    s.state.approved = false
+    assert.equal((await done).kind, 'gate_failed')
+    assert.equal(s.remoteMain(), before)
+  })
+
+  it('approving again after a rejected push releases', async () => {
+    const { push } = await import('./git.ts')
+    let pushes = 0
+    const s = managed({
+      push: async (sp, o) => {
+        // Someone pushes a moment before the first push.
+        if (++pushes === 1) advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+        return push(sp, o)
+      },
+    })
+    commitFile(s.wt, 'second.txt', '2')
+    const reviewed = (s.request.reviewedSha = g(s.wt, 'rev-parse', 'HEAD'))
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'needs_attention', out.message)
+    assert.equal(g(s.wt, 'rev-parse', 'HEAD'), reviewed, 'the branch is as before the merge')
+    assert.equal(s.request.preMergeTip, null)
+    released(await s.release(s.request, { dryRun: false }))
+    assert.equal(g(s.remote, 'show', 'main:second.txt'), '2')
+    assert.equal(g(s.remote, 'show', 'main:other.txt'), 'o')
+  })
+
+  /** A runner killed inside `wt merge`, after the squash and before main moved. */
+  function squashed(s: ReturnType<typeof setup>) {
+    commitFile(s.wt, 'second.txt', '2')
+    s.request.reviewedSha = s.request.preMergeTip = g(s.wt, 'rev-parse', 'HEAD')
+    g(s.wt, 'reset', '-q', '--soft', 'main')
+  }
+
+  for (const [when, commit] of [['after', true], ['in the middle of', false]] as const) {
+    it(`killed ${when} the squash: the branch is put back and released`, async () => {
+      const s = managed()
+      squashed(s)
+      if (commit) g(s.wt, 'commit', '-qm', 'squashed')
+      released(await s.release(s.request, { dryRun: false }))
+      assert.equal(g(s.remote, 'show', 'main:second.txt'), '2')
+    })
+  }
+
+  it('never puts a branch back over uncommitted work', async () => {
+    const s = managed()
+    squashed(s)
+    g(s.wt, 'commit', '-qm', 'squashed')
+    writeFileSync(join(s.wt, 'feature.txt'), 'unsaved')
+    const out = await s.release(s.request, { dryRun: false })
+    assert.equal(out.kind, 'gate_failed')
+    assert.match(out.message, /uncommitted/)
+    assert.equal(readFileSync(join(s.wt, 'feature.txt'), 'utf8'), 'unsaved')
+  })
+
+  it('killed after the push of a checkout listed by path: says released', async () => {
+    const s = setup()
+    const first = released(await s.release(s.request, { dryRun: false }))
+    assert.equal(s.request.preMergeTip, s.request.reviewedSha)
+    assert.equal(released(await s.release(s.request, { dryRun: false })).commit, first.commit)
+  })
+
+  it('killed after main was merged in: the branch is accepted, tested and released', async () => {
+    const s = managed({ manifest: { install: 'echo i > ../installed' } })
+    advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+    await s.clones.updateLocked(s.repo)
+    g(s.wt, 'merge', '-q', '--no-ff', '--no-edit', 'main')
+    s.request.needsInstall = true
+    released(await s.release(s.request, { dryRun: false }))
+    assert.equal(existsSync(join(s.root, 'installed')), true)
   })
 })

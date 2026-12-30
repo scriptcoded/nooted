@@ -273,6 +273,8 @@ export function createFeedbackRepo(db: Kysely<DB>, opts: { now?: () => number } 
           .where('id', '=', itemId)
           .execute()
         if (current.status !== status) await recordStatus(trx, itemId, current.status, status, actor)
+        // Reopened: what was merged says nothing about the next change. This is the only way out of Done.
+        if (current.status === 'done' && status !== 'done') await trx.deleteFrom('deployments').where('item_id', '=', itemId).execute()
         return true
       })
     },

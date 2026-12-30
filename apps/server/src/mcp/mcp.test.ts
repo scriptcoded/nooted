@@ -183,13 +183,13 @@ describe('/mcp', () => {
     assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/i)
   })
 
-  it('lists the eleven tools, none that approves or releases', async () => {
+  it('lists the fourteen tools, none that approves or releases', async () => {
     const s = await setup()
     const { c } = await s.connectClient()
     const { tools } = await c.listTools()
     assert.deepEqual(
       tools.map((x) => x.name).sort(),
-      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_feedback', 'list_projects', 'set_agent_activity', 'set_feedback_status', 'set_preview_url', 'sync_usage', 'upload_attachment'],
+      ['add_comment', 'get_capture_frames', 'get_feedback', 'list_changes', 'list_deployments', 'list_feedback', 'list_projects', 'record_merge', 'set_agent_activity', 'set_deployment', 'set_feedback_status', 'set_preview_url', 'sync_usage', 'upload_attachment'],
     )
     const status = tools.find((x) => x.name === 'set_feedback_status')!
     assert.ok(!/approved/i.test(status.description ?? ''))
@@ -965,6 +965,51 @@ describe('/mcp', () => {
       const cleared = await row()
       assert.equal(cleared.preview_url, null)
       assert.equal(cleared.preview_status, null)
+      await c.close()
+    })
+
+    it('keeps a merge and its deployment without touching the request', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const commit = 'a'.repeat(40)
+      const item = async () => ({ ...(await s.t.db.selectFrom('feedback_items').selectAll().where('id', '=', id).executeTakeFirstOrThrow()) })
+      const list = async () => (await s.call(c, 'list_deployments', { projectId: 'p1' })).r.structuredContent
+      assert.equal((await s.call(c, 'record_merge', { itemId: id, commit: 'a1b2c3d' })).isError, true)
+      assert.match((await s.call(c, 'set_deployment', { itemId: id, release: 'github_release' })).text, /No merge commit/)
+      assert.deepEqual((await s.call(c, 'record_merge', { itemId: id, commit })).r.structuredContent, { itemId: id, mergeCommit: commit })
+      assert.match((await s.call(c, 'set_deployment', { itemId: id, release: 'github_release' })).text, /not Done/)
+      await s.call(c, 'set_feedback_status', { itemId: id, status: 'done' })
+      const before = await item()
+      assert.deepEqual(await list(), { items: [{ itemId: id, mergeCommit: commit, release: null, devLive: false, productionLive: false }] })
+
+      const set = await s.call(c, 'set_deployment', { itemId: id, release: 'github_release', devLive: true })
+      assert.deepEqual(set.r.structuredContent, { firstDevLive: true, firstProductionLive: false })
+      await s.call(c, 'set_deployment', { itemId: id, release: 'github_release', productionLive: false })
+      assert.deepEqual(await list(), { items: [{ itemId: id, mergeCommit: commit, release: 'github_release', devLive: true, productionLive: false }] })
+      assert.deepEqual(await item(), before)
+      await c.close()
+    })
+
+    it('refuses deployment tools without permission, and hides other projects', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const theirs = await s.upload('p2', [pointCapture], 'Theirs [1]')
+      const commit = 'b'.repeat(40)
+      const count = async () => (await s.t.db.selectFrom('deployments').selectAll().execute()).length
+      const { c: plain } = await s.connectClient('feedback.read feedback.write')
+      assert.equal((await s.call(plain, 'record_merge', { itemId: id, commit })).isError, true)
+      assert.equal((await s.call(plain, 'set_deployment', { itemId: id, release: 'push_to_main', productionLive: true })).isError, true)
+      assert.ok(!(await s.call(plain, 'list_deployments', { projectId: 'p1' })).isError)
+      await plain.close()
+      assert.equal(await count(), 0)
+
+      const { c } = await s.connectClient(ALL)
+      const missing = (await s.call(c, 'record_merge', { itemId: 'nope', commit })).text
+      assert.equal((await s.call(c, 'record_merge', { itemId: theirs, commit })).text, missing)
+      assert.equal((await s.call(c, 'set_deployment', { itemId: theirs, release: 'push_to_main' })).text, missing)
+      assert.equal((await s.call(c, 'list_deployments', { projectId: 'p2' })).isError, true)
+      assert.equal(await count(), 0)
       await c.close()
     })
 

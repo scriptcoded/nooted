@@ -8,6 +8,7 @@ import { createFeedbackRoutes } from '../feedback/routes.ts'
 import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, holdView, toView } from '../feedback/activity-repo.ts'
 import { createFeedbackRepo } from '../feedback/repo.ts'
+import { createDeploymentRepo } from '../feedback/deployment-repo.ts'
 import { normalizeOrigin } from './origin.ts'
 import { createAgentRepo } from './agent-repo.ts'
 import { createProjectRepo } from './repo.ts'
@@ -35,6 +36,7 @@ export function createProjectRoutes(deps: AppDeps) {
   const repo = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
   const activityRepo = createActivityRepo(deps.db)
+  const deployments = createDeploymentRepo(deps.db)
   const agent = createAgentRepo(deps.db)
 
   return new Hono<AuthEnv>()
@@ -55,11 +57,13 @@ export function createProjectRoutes(deps: AppDeps) {
       if (!(await repo.get(c.var.user, id))) return c.json({ error: 'not_found' as const }, 404)
       const items = await feedback.listForProject(id)
       const rows = await activityRepo.forItems(items.filter((i) => i.status !== 'done' && i.status !== 'dismissed').map((i) => i.id))
+      const deployed = await deployments.forItems(items.filter((i) => i.status === 'done').map((i) => i.id))
       const now = nowOf(deps)
       return c.json({
         items: items.map((i) => {
           const row = rows.get(i.id)
-          return { ...i, activity: row ? { state: row.state, stale: toView(row, now).stale, ...holdView(row) } : null }
+          const activity = row ? { state: row.state, stale: toView(row, now).stale, ...holdView(row) } : null
+          return { ...i, activity, deployment: deployed.get(i.id) ?? null }
         }),
       })
     })

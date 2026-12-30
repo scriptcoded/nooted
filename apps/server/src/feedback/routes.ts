@@ -11,6 +11,7 @@ import { issuePreviewToken } from '../sdk/tokens.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, toView } from './activity-repo.ts'
+import { createDeploymentRepo } from './deployment-repo.ts'
 import { createFeedbackRepo } from './repo.ts'
 import { createReportStore } from './report-store.ts'
 import type { LoadedReport, ReportStore } from './report-store.ts'
@@ -34,6 +35,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
   const projects = createProjectRepo(deps.db, deps.blobs)
   const feedback = createFeedbackRepo(deps.db)
   const activityRepo = createActivityRepo(deps.db, { now: () => nowOf(deps) })
+  const deployments = createDeploymentRepo(deps.db)
   const notFound = { error: 'not_found' as const }
 
   async function find(user: AuthEnv['Variables']['user'], projectId: string, itemId: string) {
@@ -115,6 +117,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       // Not shown for finished requests. `stale` depends on the clock, so the ETag changes when it flips.
       const row = item.status === 'done' || item.status === 'dismissed' ? null : await activityRepo.get(item.id)
       const activity = row ? toView(row, nowOf(deps)) : null
+      const deployment = (await deployments.forItems([item.id])).get(item.id) ?? null
       const body = {
         id: item.id,
         note: item.note,
@@ -131,6 +134,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         comments,
         history,
         activity,
+        deployment,
       }
       const etag = `"${createHash('sha1').update(JSON.stringify(body)).digest('base64url')}"`
       c.header('Cache-Control', 'private, no-cache')

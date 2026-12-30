@@ -2,10 +2,10 @@
 
 ## 1. Server
 
-- [ ] 1.1 Migration (next free number) and schema for `deployments`. Verify: migration test creates it, and deleting an item removes the row.
-- [ ] 1.2 Repo functions: record a merge, set deployment (returning `firstDevLive` and `firstProductionLive`), list watched, remove on a change away from Done. Verify: repo tests for every scenario of "Merge commit is kept" and "First time live", and the 7-day and 200 limits.
-- [ ] 1.3 MCP tools `record_merge`, `set_deployment`, `list_deployments` with structured output. Verify: MCP tests for the scenarios of "Deployment tools", including unchanged `updated_at`.
-- [ ] 1.4 `deployment: { release, devLive, productionLive } | null` in the item list and detail, only for Done with a release model. Verify: route tests; the detail's ETag changes when a value does.
+- [x] 1.1 Migration (next free number) and schema for `deployments`. Verify: migration test creates it, and deleting an item removes the row.
+- [x] 1.2 Repo functions: record a merge, set deployment (returning `firstDevLive` and `firstProductionLive`), list watched, remove on a change away from Done. Verify: repo tests for every scenario of "Merge commit is kept" and "First time live", and the 7-day and 200 limits.
+- [x] 1.3 MCP tools `record_merge`, `set_deployment`, `list_deployments` with structured output. Verify: MCP tests for the scenarios of "Deployment tools", including unchanged `updated_at`.
+- [x] 1.4 `deployment: { release, devLive, productionLive } | null` in the item list and detail, only for Done with a release model. Verify: route tests; the detail's ETag changes when a value does.
 
 ## 2. Runner
 

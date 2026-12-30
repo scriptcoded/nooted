@@ -112,6 +112,18 @@ export interface ProjectAgentTable {
   usage: string | null // JSON of the plan's usage; null while unknown
 }
 
+/** Where a released request's merge is running (migration 013). */
+export interface DeploymentsTable {
+  item_id: string
+  merge_commit: string
+  merged_at: number
+  release: string | null // 'github_release' | 'push_to_main'; null until first reported
+  dev_live: Generated<number>
+  dev_live_at: number | null
+  production_live: Generated<number>
+  production_live_at: number | null
+}
+
 export interface FeedbackCommentsTable {
   id: string
   item_id: string
@@ -219,6 +231,7 @@ export interface DB {
   agent_activity: AgentActivityTable
   project_agent: ProjectAgentTable
   status_events: StatusEventsTable
+  deployments: DeploymentsTable
   comment_attachments: CommentAttachmentsTable
   oauth_clients: OauthClientsTable
   oauth_requests: OauthRequestsTable

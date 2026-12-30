@@ -29,9 +29,9 @@ describe('migrations', () => {
   it('applies once and is a no-op the second time', async () => {
     await migrateToLatest(db)
     const executed = await db.selectFrom('kysely_migration' as never).selectAll().execute()
-    assert.equal(executed.length, 12)
+    assert.equal(executed.length, 13)
     await migrateToLatest(db)
-    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 12)
+    assert.equal((await db.selectFrom('kysely_migration' as never).selectAll().execute()).length, 13)
   })
 
   it('creates tables that match the DB types and cascades deletes', async () => {
@@ -408,6 +408,18 @@ describe('migrations', () => {
     await db.insertInto('project_agent').values({ project_id: 'p1', five_hour_mark: 60, ahead_of_pace: 15, usage: null }).execute()
     await db.deleteFrom('projects').where('id', '=', 'p1').execute()
     assert.deepEqual(await db.selectFrom('project_agent').selectAll().execute(), [])
+  })
+
+  it('013 adds deployments, removed with their request', async () => {
+    await migrateToLatest(db)
+    await db.insertInto('users').values({ id: 'u1', issuer: 'iss', subject: 'sub', email: 'a@example.com', email_verified: 1, name: 'A', created_at: 1 }).execute()
+    await db.insertInto('projects').values({ id: 'p1', name: 'Shop', public_key: 'pk_1', retention_days: null, created_at: 1 }).execute()
+    await db.insertInto('feedback_items').values({ id: 'f1', project_id: 'p1', client_report_id: 'c1', reporter_id: 'u1', note: 'n', url: 'https://x', captured_at: 1, release: null, blob_key: 'k', created_at: 1 }).execute()
+    await db.insertInto('deployments').values({ item_id: 'f1', merge_commit: 'a'.repeat(40), merged_at: 2, release: null, dev_live_at: null, production_live_at: null }).execute()
+    const row = await db.selectFrom('deployments').selectAll().executeTakeFirstOrThrow()
+    assert.deepEqual([row.dev_live, row.production_live], [0, 0])
+    await db.deleteFrom('feedback_items').where('id', '=', 'f1').execute()
+    assert.deepEqual(await db.selectFrom('deployments').selectAll().execute(), [])
   })
 
   it('009 adds a nullable preview_status to feedback_items', async () => {

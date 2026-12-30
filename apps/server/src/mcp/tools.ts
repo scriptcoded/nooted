@@ -8,6 +8,7 @@ import type { FeedbackStatus } from '@nooted/shared/status'
 import { z } from 'zod'
 import type { AppDeps } from '../app.ts'
 import { createActivityRepo } from '../feedback/activity-repo.ts'
+import { createDeploymentRepo } from '../feedback/deployment-repo.ts'
 import { createFeedbackRepo } from '../feedback/repo.ts'
 import type { ReportCommentRecord } from '../feedback/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
@@ -34,6 +35,7 @@ const MAX_THREAD = 50
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 const MAX_COMMENT_ATTACHMENTS = 4
 const MAX_COMMENT_BODY = 4000
+const release = z.enum(['github_release', 'push_to_main'])
 const usageWindow = z.object({ percent: z.number().min(0).max(1000), resetsAt: z.number().int().positive() }).nullable()
 const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
 const suggestedAnswers = z
@@ -91,6 +93,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
   const feedback = createFeedbackRepo(deps.db)
   const activity = createActivityRepo(deps.db, { now: () => nowOf(deps) })
   const agent = createAgentRepo(deps.db)
+  const deployments = createDeploymentRepo(deps.db, { now: () => nowOf(deps) })
 
   // Visibility is evaluated on every call, so membership changes apply immediately.
   const canRead = auth.scopes.includes('feedback.read')
@@ -622,7 +625,76 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
       })
     },
   )
+
+  server.registerTool(
+    'record_merge',
+    {
+      title: 'Report the merge commit of a released request',
+      description:
+        'For the runner: stores the commit a released request became on the default branch, so that its deployment can be followed. ' +
+        'The same commit again changes nothing; another one starts over. Changes no status, approval or activity time. Requires permission to collaborate.',
+      inputSchema: {
+        itemId: z.string().describe('Change request id from list_feedback.'),
+        commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, 'The commit must be a full hash.').describe('The full hash of the merge commit.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ itemId, commit }) => {
+      if (!canCollaborate) return fail(NO_COLLABORATE)
+      if (!(await visibleItemProject(itemId))) return fail(NOT_FOUND)
+      await deployments.recordMerge(itemId, commit)
+      return text(`Merge commit of ${itemId} recorded.`, { structuredContent: { itemId, mergeCommit: commit } })
+    },
+  )
+
+  server.registerTool(
+    'set_deployment',
+    {
+      title: 'Report where a merged request is live',
+      description:
+        'For the runner: says whether the dev and production environments run the merge commit of a Done request, and how the project releases. ' +
+        'Leave out an environment to keep what is stored for it. Needs a merge reported with record_merge. ' +
+        'Changes no status, approval or activity time. Requires permission to collaborate.',
+      inputSchema: {
+        itemId: z.string().describe('Change request id from list_deployments.'),
+        release: release.describe("How the project's merged changes reach production."),
+        devLive: z.boolean().optional().describe('Whether dev runs the change.'),
+        productionLive: z.boolean().optional().describe('Whether production runs the change.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ itemId, release, devLive, productionLive }) => {
+      if (!canCollaborate) return fail(NO_COLLABORATE)
+      if (!(await visibleItemProject(itemId))) return fail(NOT_FOUND)
+      const result = await deployments.set(itemId, { release, devLive, productionLive })
+      if (result === 'no_record') return fail('No merge commit has been recorded for this request.')
+      if (result === 'not_done') return fail('The request is not Done.')
+      return text(`Deployment of ${itemId} set.`, { structuredContent: result })
+    },
+  )
+
+  server.registerTool(
+    'list_deployments',
+    {
+      title: 'List merged requests waiting to go live',
+      description:
+        "For the runner: the project's Done requests with a recorded merge commit that have not been seen in production, or were first seen there within the last 7 days. " +
+        'Newest merge first, at most 200.',
+      inputSchema: { projectId: z.string().describe('Project id from list_projects.') },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ projectId }) => {
+      if (!canRead) return fail(NO_READ)
+      if (!(await visibleProject(projectId))) return fail(NOT_FOUND)
+      const items = await deployments.listWatched(projectId)
+      const lines = items.map(
+        (i) => `- ${i.itemId} | ${i.mergeCommit} | ${i.release ?? 'release model not reported'} | dev: ${i.devLive ? 'yes' : 'no'} | production: ${i.productionLive ? 'yes' : 'no'}`,
+      )
+      return text(lines.join('\n') || 'Nothing is waiting.', { structuredContent: { items } })
+    },
+  )
 }
+
 
 type ImageSource = { commentId: string; label: string; captures: Capture[]; base: string }
 

@@ -8,6 +8,7 @@ import type { AppType } from '../app.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
 import { createTestApp, signIn } from '../test-helpers.ts'
 import { createActivityRepo } from './activity-repo.ts'
+import { createDeploymentRepo } from './deployment-repo.ts'
 import { createFeedbackRepo } from './repo.ts'
 import { createReportStore } from './report-store.ts'
 
@@ -544,6 +545,40 @@ describe('collaboration routes', () => {
     assert.equal(after.status, 'in_progress')
     assert.equal(after.approved_by, null)
     assert.equal(after.approved_at, null)
+  })
+})
+
+describe('deployment in the console API', () => {
+  it('is given for Done requests with a release model, and changes the ETag when a value does', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const repo = createDeploymentRepo(s.t.db)
+    const feedback = createFeedbackRepo(s.t.db)
+    const actor = { kind: 'agent' as const, label: 'Runner' }
+    const detail = async (etag?: string) => s.get(`/p1/feedback/${id}`, undefined, etag ? { 'if-none-match': etag } : {})
+    const listed = async () => ((await (await s.get('/p1/feedback')).json()) as { items: { deployment: unknown }[] }).items[0]!.deployment
+    const shown = async () => ((await (await detail()).json()) as { deployment: unknown }).deployment
+
+    await repo.recordMerge(id, 'a'.repeat(40))
+    assert.equal(await shown(), null)
+    await feedback.setStatus('p1', id, 'done', actor)
+    assert.equal(await shown(), null, 'no release model yet')
+    assert.equal(await listed(), null)
+
+    await repo.set(id, { release: 'github_release' })
+    const none = { release: 'github_release', devLive: false, productionLive: false }
+    assert.deepEqual(await shown(), none)
+    assert.deepEqual(await listed(), none)
+    const etag = (await detail()).headers.get('etag')!
+    assert.equal((await detail(etag)).status, 304)
+
+    await repo.set(id, { release: 'github_release', devLive: true })
+    assert.equal((await detail(etag)).status, 200)
+    assert.deepEqual(await listed(), { ...none, devLive: true })
+
+    await feedback.setStatus('p1', id, 'in_progress', actor)
+    assert.equal(await shown(), null)
+    assert.equal(await listed(), null)
   })
 })
 

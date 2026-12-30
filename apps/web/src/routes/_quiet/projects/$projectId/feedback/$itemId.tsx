@@ -9,7 +9,6 @@ import { summarizeUserAgent } from '@nooted/shared/ua'
 import { ApiError, feedbackItemQuery } from '../../../../../queries.ts'
 import { absoluteTime, isHttpUrl, pageLabel } from '../../../../../format.ts'
 import { Sidebar } from '../../../../../quiet/Sidebar.tsx'
-import { ContinueWithClaude } from '../../../../../quiet/ContinueWithClaude.tsx'
 import { RequestMenu } from '../../../../../quiet/RequestMenu.tsx'
 import { ANSWERABLE, StatusBox } from '../../../../../quiet/StatusBox.tsx'
 import { Thread } from '../../../../../quiet/Thread.tsx'
@@ -69,7 +68,7 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
       <header className="flex flex-col gap-1.5">
         <div className="flex items-start justify-between gap-3">
           <h1 className="min-w-0 text-title leading-[1.2] font-medium tracking-[-0.022em] text-balance wrap-anywhere">{data.title ?? requestTitle(data.note)}</h1>
-          <RequestMenu projectId={projectId} itemId={itemId} status={data.status} />
+          <RequestMenu projectId={projectId} itemId={itemId} status={data.status} claude={data.claude} />
         </div>
         <div className="flex flex-wrap gap-x-5 gap-y-0.5 text-second text-muted-foreground" data-testid="facts">
           <span>From {data.reporter.name || data.reporter.email}</span>
@@ -89,7 +88,11 @@ function Request({ projectId, itemId }: { projectId: string; itemId: string }) {
         history={data.history}
         canOpenPreview={openable}
       />
-      <ContinueWithClaude projectId={projectId} itemId={itemId} claude={data.claude} />
+      {data.claude === 'on' && (
+        <p data-testid="on-claude" className="px-4 text-small text-muted-foreground">
+          This request continues with Claude.
+        </p>
+      )}
       {/* While the box asks the question, its message leaves it out. */}
       <Thread projectId={projectId} itemId={itemId} thread={thread} asking={ANSWERABLE.includes(view.kind) && reply?.question ? reply.askedIn : null} details={<Details data={data} original={comments!.find((c) => c.id === itemId)} />} />
     </>

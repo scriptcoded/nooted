@@ -192,7 +192,7 @@ The command tries the key and saves nothing when OpenCode refuses it. It is kept
 
 **Cost per request** is counted from the tokens at Go's list prices (double in Go's peak hours), since Claude Code doesn't know them. A single Go turn has no cost stop of its own; its time limit bounds it.
 
-**Continue with Claude.** When DeepSeek is stuck, an admin can press it on a New or In progress request. The request then stays on Claude, in a new session that reads the thread again. There is no automatic switching.
+**Continue with Claude.** When DeepSeek is stuck, an admin can choose it in the "…" menu of a New or In progress request. The request then stays on Claude, in a new session that reads the thread again. There is no automatic switching.
 
 **Data.** OpenCode states that it keeps no data for DeepSeek "valid through December 31, 2026" and renews that monthly. Check [its current statement](https://opencode.ai/docs/go/) before relying on it.
 

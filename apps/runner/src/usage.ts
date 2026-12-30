@@ -92,7 +92,7 @@ export type UsageReader = {
 
 export function createUsageReader(deps: {
   spawner: Spawner
-  /** A folder of the runner's own: no repository's settings or hooks apply there. */
+  /** A folder of the runner's own: no repository's settings apply there. The user's own hooks are turned off. */
   cwd: string
   /** The agent's environment. */
   env: NodeJS.ProcessEnv
@@ -110,7 +110,7 @@ export function createUsageReader(deps: {
     try {
       const r = await deps.spawner.run(
         deps.binary ?? 'claude',
-        ['-p', '/usage', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--mcp-config', '{"mcpServers":{}}', '--strict-mcp-config'],
+        ['-p', '/usage', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--mcp-config', '{"mcpServers":{}}', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}'],
         { cwd: deps.cwd, env: deps.env, timeoutMs: deps.timeoutMs ?? READ_TIMEOUT_MS },
       )
       const usage = r.timedOut ? null : parseUsageReport(r.stdout, now())

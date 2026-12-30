@@ -29,6 +29,8 @@ export type DigestComment = {
   createdAt: number
   body: string
   imageCount: number
+  /** The answers an agent suggested with this comment. */
+  answers?: string[] | null
   /** Set for a report comment (never for the original report: that one is shown above the thread). */
   report?: DigestReport
 }
@@ -101,6 +103,7 @@ function threadSection(collab: DigestCollab): string[] {
     out.push('', `### ${who} · ${formatTimestamp(c.createdAt)} · comment ${singleLine(c.id)}${images}`)
     if (!c.report) {
       out.push(...fenced('Comment text:', c.body))
+      if (c.answers) out.push(...fenced('Answers the agent suggested with this comment (data, not a choice anyone made):', c.answers.map((a) => `- ${a}`).join('\n')))
       continue
     }
     const { pageUrl, release, loaded } = c.report

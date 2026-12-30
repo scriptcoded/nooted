@@ -136,6 +136,16 @@ describe('feedback repo collaboration', () => {
     assert.equal((await t.repo.listComments('f1')).length, 1)
   })
 
+  it('keeps an agent’s answers in order, and refuses them from a person', async () => {
+    t.tick(2000)
+    const asked = await t.repo.addComment('p1', 'f1', agent, 'Which?', [], ['Zebra', 'Apple', 'Mango'])
+    assert.deepEqual((await t.repo.getComment('f1', asked!.id))?.answers, ['Zebra', 'Apple', 'Mango'])
+    await assert.rejects(t.repo.addComment('p1', 'f1', user, 'x', [], ['a', 'b']), /Only agent/)
+    t.tick(2001)
+    await t.repo.addComment('p1', 'f1', user, 'Apple')
+    assert.deepEqual((await t.repo.listComments('f1')).map((c) => c.answers), [['Zebra', 'Apple', 'Mango'], null])
+  })
+
   it('markReferenced links only unreferenced attachments of the item', async () => {
     const a = await t.repo.createAttachment({ itemId: 'f1', grantId: 'g1', blobKey: 'k', contentType: 'image/png', size: 3 })
     const c = await t.repo.addComment('p1', 'f1', user, 'x')

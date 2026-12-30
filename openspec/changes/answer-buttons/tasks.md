@@ -2,11 +2,11 @@
 
 ## 1. Server
 
-- [ ] 1.1 Migration `011_comment_answers` (nullable `answers`), registered in `migrate.ts` and `schema.ts`; verify with a test in `migrate.test.ts` that existing comments survive with `answers` null
-- [ ] 1.2 `addComment` stores answers for agents and refuses them from users, and `listComments`/`getComment` return them; verify in `repo.test.ts`, including that order is kept
-- [ ] 1.3 Comment list and request detail return `answers`; the console's comment route ignores the field; verify in `routes.test.ts`, including that posting "Approve and merge" leaves status and approval unchanged
-- [ ] 1.4 `add_comment` takes `answers` with the limits from the spec, and its description and the README tool table mention it; verify in `mcp.test.ts` with valid lists and every invalid case in the spec, checking that nothing is posted
-- [ ] 1.5 The digest lists the answers with their comment, unable to break its structure; verify in `digest.test.ts` with an answer containing Markdown and backticks
+- [x] 1.1 Migration `011_comment_answers` (nullable `answers`), registered in `migrate.ts` and `schema.ts`; verify with a test in `migrate.test.ts` that existing comments survive with `answers` null
+- [x] 1.2 `addComment` stores answers for agents and refuses them from users, and `listComments`/`getComment` return them; verify in `repo.test.ts`, including that order is kept
+- [x] 1.3 Comment list and request detail return `answers`; the console's comment route ignores the field; verify in `routes.test.ts`, including that posting "Approve and merge" leaves status and approval unchanged
+- [x] 1.4 `add_comment` takes `answers` with the limits from the spec, and its description and the README tool table mention it; verify in `mcp.test.ts` with valid lists and every invalid case in the spec, checking that nothing is posted
+- [x] 1.5 The digest lists the answers with their comment, unable to break its structure; verify in `digest.test.ts` with an answer containing Markdown and backticks
 
 ## 2. Runner
 

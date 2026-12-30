@@ -11,11 +11,12 @@ import * as m007 from './migrations/007_report_comments.ts'
 import * as m008 from './migrations/008_preview_tokens.ts'
 import * as m009 from './migrations/009_preview_status.ts'
 import * as m010 from './migrations/010_status_events.ts'
+import * as m011 from './migrations/011_comment_answers.ts'
 
 // Explicit list so ordering is visible and nothing is read from the filesystem.
 const provider: MigrationProvider = {
   async getMigrations() {
-    return { '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006, '007_report_comments': m007, '008_preview_tokens': m008, '009_preview_status': m009, '010_status_events': m010 }
+    return { '001_init': m001, '002_capture_count': m002, '003_oauth': m003, '004_oauth_token_binding': m004, '005_collaboration': m005, '006_agent_activity': m006, '007_report_comments': m007, '008_preview_tokens': m008, '009_preview_status': m009, '010_status_events': m010, '011_comment_answers': m011 }
   },
 }
 

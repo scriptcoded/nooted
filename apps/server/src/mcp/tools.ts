@@ -32,6 +32,19 @@ const MAX_THREAD = 50
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 const MAX_COMMENT_ATTACHMENTS = 4
 const MAX_COMMENT_BODY = 4000
+const ANSWERS_RULE = '2 to 4 different answers, each one line of 1 to 60 characters.'
+const suggestedAnswers = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1, ANSWERS_RULE)
+      .max(60, ANSWERS_RULE)
+      .regex(/^[^\r\n\u2028\u2029]*$/, ANSWERS_RULE),
+  )
+  .min(2, ANSWERS_RULE)
+  .max(4, ANSWERS_RULE)
+  .refine((a) => new Set(a).size === a.length, ANSWERS_RULE)
 const MAX_PREVIEW_URL = 2048
 const NO_COLLABORATE = "This connection doesn't have permission to collaborate on change requests."
 /** How long one call waits for renders; they carry on in the background and are cached. */
@@ -121,6 +134,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
         createdAt: c.createdAt,
         body: c.body,
         imageCount: byComment.get(c.id)?.length ?? 0,
+        answers: c.answers,
       }
       if (c.kind === 'report') {
         const rec = records.get(c.id)
@@ -476,15 +490,17 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
       description:
         `Posts a comment on a change request's thread, shown to people in the console as coming from you. Plain text, 1 to ${MAX_COMMENT_BODY} characters. ` +
         `Optionally attach up to ${MAX_COMMENT_ATTACHMENTS} images from upload_attachment and refer to them in the text as [img1], [img2], and so on, in order. ` +
+        `When the comment asks a question with a few likely answers, pass them as answers (${ANSWERS_RULE.slice(0, -1)}), the one you recommend first: people can send one with a button. ` +
         'Commenting withdraws any approval of the request. Requires permission to collaborate. Returns the comment id.',
       inputSchema: {
         itemId: z.string().describe('Change request id from list_feedback.'),
         body: z.string().min(1).max(MAX_COMMENT_BODY).describe('The comment text.'),
         attachmentIds: z.array(z.string()).max(MAX_COMMENT_ATTACHMENTS).optional().describe('Attachment ids from upload_attachment.'),
+        answers: suggestedAnswers.optional().describe(`Suggested answers to the comment: ${ANSWERS_RULE}`),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ itemId, body, attachmentIds }) => {
+    async ({ itemId, body, attachmentIds, answers }) => {
       if (!canCollaborate) return fail(NO_COLLABORATE)
       const projectId = await visibleItemProject(itemId)
       if (!projectId) return fail(NOT_FOUND)
@@ -496,6 +512,7 @@ export function registerTools(server: McpServer, deps: AppDeps, store: ReportSto
           { kind: 'agent', userId: auth.user.id, label: await agentLabel(), grantId: auth.grantId },
           body,
           attachmentIds ?? [],
+          answers ?? null,
         )
       } catch {
         return fail('One or more attachments are unknown, already used, or not yours for this request.')

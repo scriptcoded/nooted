@@ -871,6 +871,28 @@ describe('/mcp', () => {
       await c.close()
     })
 
+    it('takes suggested answers, and the digest lists them', async () => {
+      const s = await setup()
+      const id = await s.upload('p1', [pointCapture], 'Mine [1]')
+      const { c } = await s.connectClient(ALL)
+      const rows = () => s.t.db.selectFrom('feedback_comments').select(['body', 'answers']).where('kind', '=', 'comment').execute()
+      const invalid = [['one'], ['1', '2', '3', '4', '5'], ['a', ''], ['a', '  '], ['a', 'a'], ['a', ' a '], ['a', 'x'.repeat(61)], ['a', 'two\nlines']]
+      for (const answers of invalid) {
+        const res = await s.call(c, 'add_comment', { itemId: id, body: 'Which?', answers })
+        assert.equal(res.isError, true, JSON.stringify(answers))
+        assert.match(res.text, /2 to 4 different answers/)
+      }
+      assert.deepEqual(await rows(), [])
+      for (const answers of [['  Move the deck ', 'Pile in front'], ['a', 'b', 'c', 'x'.repeat(60)]]) {
+        const res = await s.call(c, 'add_comment', { itemId: id, body: 'Which?', answers })
+        assert.ok(!res.isError, res.text)
+      }
+      assert.deepEqual((await rows()).map((r) => JSON.parse(r.answers!)), [['Move the deck', 'Pile in front'], ['a', 'b', 'c', 'x'.repeat(60)]])
+      const digest = await s.call(c, 'get_feedback', { itemId: id })
+      assert.match(digest.text, /- Move the deck\n- Pile in front\n/)
+      await c.close()
+    })
+
     it('treats items of other projects as not found', async () => {
       const s = await setup()
       const id = await s.upload('p2', [pointCapture], 'Theirs [1]')

@@ -78,6 +78,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       body: r.body,
       createdAt: r.createdAt,
       attachments: byComment.get(r.id) ?? [],
+      answers: r.answers,
     }))
   }
 
@@ -183,7 +184,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       const user = c.var.user
       const comment = await feedback.addComment(c.req.param('id'), item.id, { kind: 'user', userId: user.id, label: user.name }, c.req.valid('json').body)
       if (!comment) return c.json(notFound, 404)
-      return c.json({ id: comment.id, authorKind: comment.authorKind, authorLabel: comment.authorLabel, body: comment.body, createdAt: comment.createdAt, attachments: [] }, 201)
+      return c.json({ id: comment.id, authorKind: comment.authorKind, authorLabel: comment.authorLabel, body: comment.body, createdAt: comment.createdAt, attachments: [], answers: comment.answers }, 201)
     })
     .get('/:id/feedback/:itemId/attachments/:attId', async (c) => {
       const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))

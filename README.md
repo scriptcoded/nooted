@@ -113,7 +113,7 @@ Images are drawn on first request (a second or two each) and cached. They need C
 | `set_feedback_status` | Sets the status to `new`, `in_progress`, `done` or `dismissed`. Needs write access. Cannot set `approved`. |
 | `list_changes` | Items with activity after `since` (epoch milliseconds, default 0), oldest first, 50 per page, with a cursor. For polling. |
 | `upload_attachment` | Uploads a base64 PNG, JPEG or WebP of at most 2 MB for an item and returns an attachment id. Needs `feedback.collaborate`. |
-| `add_comment` | Posts a plain-text comment (1 to 4000 characters) on an item's thread, with up to 4 attachment ids. Refer to them as `[img1]` to `[img4]`, in order. Needs `feedback.collaborate`. |
+| `add_comment` | Posts a plain-text comment (1 to 4000 characters) on an item's thread, with up to 4 attachment ids. Refer to them as `[img1]` to `[img4]`, in order. A question can carry 2 to 4 suggested `answers` (one line, at most 60 characters each), shown as buttons on the request page. Needs `feedback.collaborate`. |
 | `set_preview_url` | Sets the item's preview URL (an `https` URL of at most 2048 characters), or clears it with an empty string, with an optional `status` (`connecting`, `ready` or `unreachable`) that the console shows next to the link. Setting only a different status for the same URL leaves approval and the activity feed alone. Needs `feedback.collaborate`. |
 | `set_agent_activity` | For the agent runner to report what it is doing on an item: `state` is one of `queued`, `thinking`, `implementing`, `starting_preview`, `testing`, `releasing`, `waiting`, `needs_attention`, or `clear`. Optional `detail` is plain text of at most 120 characters. Does not change the request. Needs `feedback.collaborate`. |
 

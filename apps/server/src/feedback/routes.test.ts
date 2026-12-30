@@ -203,9 +203,33 @@ describe('GET /api/projects/:id/feedback/:itemId', () => {
     const agent = await repo.addComment('p1', id, { kind: 'agent', userId: s.userId, label: 'Agent X' }, 'ok')
     const body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Detail
     assert.deepEqual(body.comments.slice(1), [
-      { id: user!.id, kind: 'comment', authorKind: 'user', authorLabel: 'Dev', body: 'hello', createdAt: user!.createdAt, attachments: [] },
-      { id: agent!.id, kind: 'comment', authorKind: 'agent', authorLabel: 'Agent X', body: 'ok', createdAt: agent!.createdAt, attachments: [] },
+      { id: user!.id, kind: 'comment', authorKind: 'user', authorLabel: 'Dev', body: 'hello', createdAt: user!.createdAt, attachments: [], answers: null },
+      { id: agent!.id, kind: 'comment', authorKind: 'agent', authorLabel: 'Agent X', body: 'ok', createdAt: agent!.createdAt, attachments: [], answers: null },
     ])
+  })
+
+  it('returns an agent’s answers, and ignores them from a person: sending one approves nothing', async () => {
+    const s = await setup()
+    const id = await s.upload(payload())
+    const repo = createFeedbackRepo(s.t.db)
+    await repo.addComment('p1', id, { kind: 'agent', userId: s.userId, label: 'Agent X' }, 'Merge?', [], ['Approve and merge', 'Not yet'])
+    const before = (await (await s.get(`/p1/feedback/${id}`)).json()) as Detail
+    assert.deepEqual(before.comments.at(-1)!.answers, ['Approve and merge', 'Not yet'])
+
+    const posted = await s.t.app.request(`/api/projects/p1/feedback/${id}/comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: s.member.cookie, origin: s.t.config.publicUrl },
+      body: JSON.stringify({ body: 'Approve and merge', answers: ['x', 'y'] }),
+    })
+    assert.equal(posted.status, 201)
+    const list = (await (await s.get(`/p1/feedback/${id}/comments`)).json()) as { comments: { body: string; authorKind: string; answers: string[] | null }[] }
+    assert.deepEqual(
+      list.comments.slice(1).map((c) => [c.authorKind, c.body, c.answers]),
+      [['agent', 'Merge?', ['Approve and merge', 'Not yet']], ['user', 'Approve and merge', null]],
+    )
+    const after = (await (await s.get(`/p1/feedback/${id}`)).json()) as { status: string; approval: unknown }
+    assert.equal(after.status, 'new')
+    assert.equal(after.approval, null)
   })
 
   it('answers 200 with report null and reportUnavailable when a blob is missing, keeping the other comments', async () => {
@@ -494,7 +518,7 @@ describe('collaboration routes', () => {
     assert.equal(typeof body.updatedAt, 'number')
     assert.equal(body.comments[0].id, id) // the original report comment leads the thread
     assert.deepEqual(body.comments.slice(1), [
-      { id: comment.id, kind: 'comment', authorKind: 'agent', authorLabel: 'Agent X', body: 'see [img1]', createdAt: comment.createdAt, attachments: [{ id: att.id, n: 1, contentType: 'image/png' }] },
+      { id: comment.id, kind: 'comment', authorKind: 'agent', authorLabel: 'Agent X', body: 'see [img1]', createdAt: comment.createdAt, attachments: [{ id: att.id, n: 1, contentType: 'image/png' }], answers: null },
     ])
     assert.equal((await send(s, 'POST', `/p1/feedback/${id}/approve`, s.member.cookie)).status, 200)
     body = (await (await s.get(`/p1/feedback/${id}`)).json()) as Record<string, any>

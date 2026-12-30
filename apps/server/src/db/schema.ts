@@ -117,6 +117,7 @@ export interface FeedbackCommentsTable {
   captured_at: number | null
   release: string | null
   client_report_id: string | null // unique per (item_id, client_report_id): idempotent follow-up reports
+  answers: Generated<string | null> // JSON array of an agent's suggested answers (migration 011)
 }
 
 export interface CommentAttachmentsTable {

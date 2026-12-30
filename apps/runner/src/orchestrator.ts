@@ -81,7 +81,7 @@ export type OrchestratorDeps = {
   /** The lock shared with release and the clone manager. */
   lock?: RepoLock
   /** The runner's own clones, kept up to date from tick(). */
-  clones?: Pick<CloneManager, 'refreshDue'>
+  clones?: Pick<CloneManager, 'refreshDue' | 'entries' | 'interruptedMerges' | 'recoverRejected' | 'endMerge'>
   git: {
     snapshotCommit(opts: { cwd: string; message: string }): Promise<{ sha: string; committed: boolean }>
     /** Safety net before a dismissed or done request's worktree and branch are deleted. */
@@ -1185,6 +1185,42 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- recovery ----------------------------------------------------------------------------------
 
+  /**
+   * Merges a killed runner left unpushed in its own clones. Returns the requests whose release will finish the job;
+   * any other merge (approval withdrawn, request gone) is set aside, since it would block the whole repo.
+   */
+  async function settleInterruptedMerges(): Promise<Set<string>> {
+    const resuming = new Set<string>()
+    const clones = deps.clones
+    if (!clones) return resuming
+    for (const { path } of clones.entries()) {
+      try {
+        await lock.run(path, async () => {
+          for (const m of await clones.interruptedMerges(path)) {
+            const owner = state.list().find((r) => r.itemId === m.id && r.settings?.repo === path && (r.phase === 'releasing' || r.phase === 'push_pending'))
+            if (owner) {
+              const id = keyOf(owner)
+              const e = cache.get(id)
+              // Unknown (its Nooted cannot be reached now) is not the same as withdrawn.
+              if (owner.phase === 'push_pending' || e?.approved || (!e && !unfound.has(id))) {
+                if (m.merged) resuming.add(id)
+                continue
+              }
+            }
+            if (m.merged) {
+              const { ref } = await clones.recoverRejected({ path, id: m.id })
+              logger.warn(`${m.id}: its merge was never pushed and it is no longer approved; kept as ${ref} in ${path}`)
+            }
+            await clones.endMerge({ path, id: m.id })
+          }
+        })
+      } catch (e) {
+        logger.error(`checking ${path} for an interrupted release failed: ${errMsg(e)}`)
+      }
+    }
+    return resuming
+  }
+
   async function recover(): Promise<void> {
     // Requests migrated from state version 1 carry no settings snapshot yet: take it from the resolved project.
     for (const r of state.list()) {
@@ -1193,6 +1229,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (p) patch(keyOf(r), { settings: settingsOf(p) })
     }
     await fillCache()
+    const merged = await settleInterruptedMerges()
     for (const r of state.list()) {
       if (r.phase === 'done' || !r.worktreePath) continue
       const id = keyOf(r)
@@ -1201,6 +1238,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         continue
       }
       if (!pathExists(r.worktreePath)) {
+        // The merge removed it; what is left is the push.
+        if (r.phase === 'push_pending' || (r.phase === 'releasing' && merged.has(id))) {
+          if (r.slot !== null) deps.slots.reserve(r.slot)
+          continue
+        }
         if (r.slot !== null) deps.slots.release(r.slot)
         patch(id, { branch: null, worktreePath: null, slot: null, previewUrl: null, sessionStarted: false })
         spawnJob(id, () =>

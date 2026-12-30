@@ -18,7 +18,7 @@ export type ReleaseDeps = {
   /** The lock shared with everything else that moves a repo's default branch. */
   lock?: RepoLock
   /** The runner's own clones, which are set back to the remote after a rejected push. */
-  clones?: Pick<CloneManager, 'isManaged' | 'recoverRejected'>
+  clones?: Pick<CloneManager, 'isManaged' | 'recoverRejected' | 'beginMerge' | 'endMerge' | 'interruptedMerges'>
   /** A FRESH read from Nooted (never cached state). */
   readStatus(request: TrackedRequest): Promise<{ status: string; approved: boolean }>
   isAgentTurnRunning(request: TrackedRequest): boolean
@@ -73,6 +73,7 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
     const intro = `The remote rejected the push to ${branch}, and nothing was forced.`
     try {
       const { ref, sha } = await deps.clones!.recoverRejected({ path: repo, id })
+      await deps.clones!.endMerge({ path: repo, id })
       return {
         kind: 'needs_attention',
         message: `${intro} The merged change is kept as commit ${short(sha)} under ${ref} in ${repo}. The runner's clone is back on the remote's ${branch}, so other requests are unaffected. ${detail}`,
@@ -96,6 +97,7 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
     }
     if (res.ok) {
       const commit = await localTip()
+      if (deps.clones?.isManaged(repo)) await deps.clones.endMerge({ path: repo, id })
       return { kind: 'released', commit, message: `Merged and pushed ${branch} to ${project.remote} at ${short(commit)}.` }
     }
     if (res.rejected) {
@@ -109,6 +111,36 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
       kind: 'push_pending',
       message: `The change is merged into local ${branch} but the push to ${project.remote} failed twice (${tail(res.message, 5)}); the runner will retry the push.`,
     }
+  }
+
+  /**
+   * Concludes a release that a killed runner left between merge and push. null when there is none, so the release
+   * starts from the beginning.
+   */
+  async function resumeInterrupted(repo: string, project: Pick<RequestSettings, 'remote'>, id: string, approved: boolean, log: LogSink): Promise<ReleaseOutcome | null> {
+    const clones = deps.clones
+    if (!clones?.isManaged(repo)) return null
+    const left = (await clones.interruptedMerges(repo)).find((m) => m.id === id)
+    if (!left) return null
+    if (!left.merged) {
+      await clones.endMerge({ path: repo, id })
+      return null
+    }
+    if (!approved) {
+      await clones.recoverRejected({ path: repo, id })
+      await clones.endMerge({ path: repo, id })
+      return null
+    }
+    log.write('an earlier release of this request was interrupted after its merge; only the push is left\n')
+    const branch = await resumeDefaultBranch(repo, project.remote)
+    if (!branch) return { kind: 'needs_attention', message: 'Could not determine the default branch to finish the interrupted release.' }
+    // The push may have gone through before the runner was killed, and others may have pushed since.
+    const fetched = await git(repo, ['fetch', project.remote])
+    if (fetched.code === 0 && (await git(repo, ['merge-base', '--is-ancestor', left.sha, `refs/remotes/${project.remote}/${branch}`])).code === 0) {
+      await clones.endMerge({ path: repo, id })
+      return { kind: 'released', commit: left.sha, message: `Merged and pushed ${branch} to ${project.remote} at ${short(left.sha)}.` }
+    }
+    return pushStep(repo, project, branch, id, log)
   }
 
   return async function releaseRequest(request, { dryRun, resumePush, onStage }) {
@@ -128,7 +160,12 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
       const gate = (message: string): ReleaseOutcome => ({ kind: 'gate_failed', message })
 
       const fresh = await deps.readStatus(request)
-      if (fresh.status !== 'approved' || fresh.approved !== true) {
+      const approved = fresh.status === 'approved' && fresh.approved === true
+      if (!dryRun && deps.clones?.isManaged(repo) && (await deps.clones.interruptedMerges(repo)).some((m) => m.id === request.itemId)) {
+        const resumed = await lock.run(repo, () => resumeInterrupted(repo, project, request.itemId, approved, log))
+        if (resumed) return resumed
+      }
+      if (!approved) {
         return gate(`The request is not approved right now (status: ${fresh.status}${fresh.approved ? '' : ', approval withdrawn'}), so nothing was merged.`)
       }
       if (deps.isAgentTurnRunning(request)) return gate('An agent turn is still running for this request, so nothing was merged.')
@@ -173,8 +210,12 @@ export function createReleaser(deps: ReleaseDeps): ReleaseFn {
 
       onStage?.('releasing')
       return await lock.run(repo, async (): Promise<ReleaseOutcome> => {
+        const marks = !dryRun && deps.clones?.isManaged(repo) ? deps.clones : null
+        await marks?.beginMerge({ path: repo, id: request.itemId })
         const merge = await worktrees.merge({ worktreePath: wtPath, defaultBranch, dryRun })
         if (!merge.ok) {
+          // Only when the branch has not moved: otherwise the next start has to deal with it.
+          if (marks && (await marks.interruptedMerges(repo)).some((m) => m.id === request.itemId && !m.merged)) await marks.endMerge({ path: repo, id: request.itemId })
           if (merge.kind === 'conflict') {
             return {
               kind: 'needs_attention',

@@ -107,6 +107,14 @@ export type CloneManager = ReturnType<typeof createCloneManager>
 
 type Entry = { address: string; path: string }
 
+export type InterruptedMerge = { id: string; sha: string; merged: boolean }
+
+const MERGING = 'refs/nooted/merging/'
+function mergeMark(id: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw new Error(`unexpected request id ${JSON.stringify(id)}`)
+  return MERGING + id
+}
+
 export function createCloneManager(deps: {
   reposDir: string
   /** Git addresses from `config.repos`; anything else must be filtered out by the caller. */
@@ -198,6 +206,23 @@ export function createCloneManager(deps: {
     return r.code === 0 ? null : `git fetch failed: ${why(r)}`
   }
 
+  /**
+   * Releases that began to merge and were not concluded. `merged` tells whether the default branch has moved since
+   * (to `sha`), which only that release can have done: nothing else moves it while the mark is there.
+   */
+  async function mergesOf(path: string): Promise<InterruptedMerge[]> {
+    const marks = await git(path, ['for-each-ref', '--format=%(refname) %(objectname)', MERGING])
+    if (marks.code !== 0) throw new Error(`git for-each-ref failed: ${why(marks)}`)
+    if (!marks.out) return []
+    const def = await defaultBranch(path)
+    const sha = def && (await revParse(path, `refs/heads/${def.name}^{commit}`))
+    if (!sha) throw new Error(NO_DEFAULT)
+    return marks.out.split('\n').map((line) => {
+      const [ref = '', base = ''] = line.split(' ')
+      return { id: ref.slice(MERGING.length), sha, merged: base !== sha }
+    })
+  }
+
   async function fastForward(path: string, signal?: AbortSignal): Promise<string | null> {
     const failed = await fetch(path, signal)
     if (failed) return failed
@@ -206,6 +231,8 @@ export function createCloneManager(deps: {
     const head = await git(path, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
     if (head.out !== def.name) return null
     const local = await revParse(path, `refs/heads/${def.name}`)
+    // While a release is under way the branch says whether its merge happened, so only the release moves it.
+    if ((await mergesOf(path)).length > 0) return null
     // No local tip: cloned while the remote was empty.
     if (local) {
       if (local === def.tip) return null
@@ -365,6 +392,23 @@ export function createCloneManager(deps: {
     async idle(): Promise<void> {
       while (inflight.size > 0) await Promise.all(inflight.values())
     },
+
+    /** Marks that the release of `id` is about to merge, so that a killed runner can be told apart. The caller holds the lock. */
+    async beginMerge({ path, id }: { path: string; id: string }): Promise<void> {
+      const def = await defaultBranch(path)
+      if (!def) throw new Error(NO_DEFAULT)
+      const r = await git(path, ['update-ref', mergeMark(id), `refs/heads/${def.name}`])
+      if (r.code !== 0) throw new Error(`git update-ref failed: ${why(r)}`)
+    },
+
+    /** Removes the mark: the merge was pushed, set aside or never happened. The caller holds the lock. */
+    async endMerge({ path, id }: { path: string; id: string }): Promise<void> {
+      const r = await git(path, ['update-ref', '-d', mergeMark(id)])
+      if (r.code !== 0) throw new Error(`git update-ref failed: ${why(r)}`)
+    },
+
+    /** Releases that began to merge in this clone and were not concluded. */
+    interruptedMerges: async (path: string): Promise<InterruptedMerge[]> => (cloned(path) ? mergesOf(path) : []),
 
     /**
      * After a rejected push: keeps the default branch's tip under `refs/nooted/saved/` and resets the branch

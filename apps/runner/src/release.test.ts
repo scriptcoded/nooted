@@ -99,7 +99,7 @@ function setup(opts: { files?: Record<string, string>; manifest?: { test?: strin
     push: opts.push,
   })
   const remoteMain = () => g(remote, 'rev-parse', 'refs/heads/main')
-  return { root, remote, repo, wt, request, state, release, calls, remoteMain, project }
+  return { root, remote, repo, wt, request, state, release, calls, remoteMain, project, clones }
 }
 
 function advanceRemote(root: string, remote: string, file: string, content: string) {
@@ -363,7 +363,73 @@ describe('release in a clone of the runner\'s own', { skip: needWt }, () => {
     const out = await s.release(s.request, { dryRun: false })
     assert.equal(out.kind, 'push_pending')
     assert.notEqual(g(s.repo, 'rev-parse', 'main'), s.remoteMain())
-    assert.equal(g(s.repo, 'for-each-ref', 'refs/nooted'), '')
+    assert.equal(g(s.repo, 'for-each-ref', 'refs/nooted/saved'), '')
+  })
+
+  describe('after a runner was killed during a release', () => {
+    const marks = (s: ReturnType<typeof setup>) => g(s.repo, 'for-each-ref', 'refs/nooted/merging')
+    /** The first push "kills" the runner: before or after it reached the remote. */
+    const killed = async (when: 'before' | 'after') => {
+      const { push } = await import('./git.ts')
+      let n = 0
+      const s = setup({
+        managed: true,
+        push: async (sp, o) => {
+          if (++n > 1) return push(sp, o)
+          if (when === 'after') await push(sp, o)
+          throw new Error('killed')
+        },
+      })
+      await s.release(s.request, { dryRun: false })
+      assert.notEqual(marks(s), '')
+      return { s, merged: g(s.repo, 'rev-parse', 'main') }
+    }
+
+    it('merged but not pushed: pushes that merge, also when the worktree is gone', async () => {
+      const { s, merged } = await killed('before')
+      assert.notEqual(s.remoteMain(), merged)
+      rmSync(s.wt, { recursive: true, force: true })
+      const out = await s.release(s.request, { dryRun: false })
+      assert.equal(out.kind, 'released', out.message)
+      assert.equal((out as { commit: string }).commit, merged)
+      assert.equal(s.remoteMain(), merged)
+      assert.equal(marks(s), '')
+      noForce(s.calls)
+    })
+
+    it('already pushed: is released with its own commit, though others pushed since', async () => {
+      const { s, merged } = await killed('after')
+      advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+      assert.deepEqual(await s.clones.updateLocked(s.repo), { ok: true })
+      const out = await s.release(s.request, { dryRun: false })
+      assert.equal(out.kind, 'released', out.message)
+      assert.equal((out as { commit: string }).commit, merged)
+      assert.equal(marks(s), '')
+    })
+
+    it('not merged yet: starts from the beginning, and never takes a push by someone else for its own merge', async () => {
+      const s = setup({ managed: true })
+      await s.clones.beginMerge({ path: s.repo, id: 'abc' })
+      advanceRemote(s.root, s.remote, 'other.txt', 'o\n')
+      await s.clones.updateLocked(s.repo)
+      const out = await s.release(s.request, { dryRun: false })
+      assert.equal(out.kind, 'released', out.message)
+      const files = g(s.remote, 'ls-tree', '--name-only', 'main')
+      assert.ok(files.includes('feature.txt') && files.includes('other.txt'))
+      assert.equal(marks(s), '')
+    })
+
+    it('approval withdrawn meanwhile: nothing is pushed, the merge is kept aside and the clone is usable', async () => {
+      const { s, merged } = await killed('before')
+      const before = s.remoteMain()
+      s.state.approved = false
+      const out = await s.release(s.request, { dryRun: false })
+      assert.equal(out.kind, 'gate_failed')
+      assert.equal(s.remoteMain(), before)
+      assert.equal(g(s.repo, 'rev-parse', 'main'), before)
+      assert.equal(g(s.repo, 'for-each-ref', '--format=%(objectname)', 'refs/nooted/saved'), merged)
+      assert.equal(marks(s), '')
+    })
   })
 
   it('a checkout listed by path keeps its merged commit after a rejected push', async () => {

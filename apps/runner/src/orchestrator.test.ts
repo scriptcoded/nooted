@@ -468,6 +468,17 @@ async function toReview(h: ReturnType<typeof harness>, id = 'r1') {
   assert.equal(h.phase(id), 'review')
 }
 
+/** A manager with one clone at /repo and these interrupted merges; `calls` records what is done about them. */
+function fakeClones(marks: { id: string; merged: boolean }[], calls: string[] = []) {
+  return {
+    refreshDue: () => {},
+    entries: () => [{ address: 'https://git.test/repo.git', path: '/repo' }],
+    interruptedMerges: async () => marks.map((m) => ({ ...m, sha: 'a'.repeat(40) })),
+    recoverRejected: async ({ id }: { path: string; id: string }) => (calls.push(`aside ${id}`), { ref: `refs/nooted/saved/${id}`, sha: 'a'.repeat(40) }),
+    endMerge: async ({ id }: { path: string; id: string }) => void calls.push(`end ${id}`),
+  }
+}
+
 describe('clones of the runner\'s own', () => {
   it('asks for updates on every tick, and prepares and creates a worktree under one hold of the lock', async () => {
     const lock = createRepoLock()
@@ -475,7 +486,7 @@ describe('clones of the runner\'s own', () => {
     const holds: string[] = []
     const h = harness({
       deps: {
-        clones: { refreshDue: () => void ticks++ },
+        clones: { ...fakeClones([]), entries: () => [], refreshDue: () => void ticks++ },
         lock: {
           ...lock,
           run: (repo, fn) =>
@@ -1087,6 +1098,30 @@ describe('recovery', () => {
     await h.settle()
     assert.equal(h.preview.servers.length, 0)
     assert.deepEqual(h.releaseCalls[0]!.opts, { dryRun: false, resumePush: true })
+  })
+
+  it('a release killed after its merge, which removed the worktree, is finished', async () => {
+    for (const phase of ['releasing', 'push_pending'] as const) {
+      const calls: string[] = []
+      const h = harness({ worktreeExists: false, deps: { clones: fakeClones([{ id: 'r1', merged: true }], calls) } })
+      seed(h, phase)
+      h.add('r1', { status: 'approved', approved: true, updatedAt: 600_000 })
+      await h.settle()
+      assert.equal(h.releaseCalls.length, 1, phase)
+      assert.deepEqual(calls, [])
+      assert.ok(!h.bodies().some((b) => /missing/.test(b)))
+    }
+  })
+
+  it('an unpushed merge without an approved request behind it is set aside, so the repo is not blocked', async () => {
+    const calls: string[] = []
+    const h = harness({ deps: { clones: fakeClones([{ id: 'r1', merged: true }, { id: 'gone', merged: true }, { id: 'early', merged: false }], calls) } })
+    seed(h, 'releasing')
+    h.add('r1', { status: 'in_progress', approved: false, updatedAt: 600_000 })
+    await h.settle()
+    assert.deepEqual(calls, ['aside r1', 'end r1', 'aside gone', 'end gone', 'end early'])
+    assert.equal(h.releaseCalls.length, 0)
+    assert.equal(h.logs.filter((l) => l.includes('never pushed')).length, 2)
   })
 
   it('a missing worktree needs attention and a comment restarts from a fresh worktree', async () => {

@@ -21,5 +21,5 @@
 
 ## 4. Check
 
-- [ ] 4.1 Typecheck and all tests pass. Verify: run them.
+- [x] 4.1 Typecheck and all tests pass. Verify: run them.
 - [ ] 4.2 With the user: point a project at a real version URL, release a request and see it move to "On dev only" and then "In production". Verify: by the user in the console.

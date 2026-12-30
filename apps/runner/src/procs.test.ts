@@ -153,6 +153,25 @@ describe('startServer', () => {
   })
 })
 
+describe('Claude credentials', () => {
+  const names = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']
+  const base = { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'a', ANTHROPIC_API_KEY: 'b', ANTHROPIC_AUTH_TOKEN: 'c' }
+  const isolation = { slot: 1, port: 4901, itemId: 'r1' }
+
+  it('are not given to preview commands', () => {
+    const env = commandEnv(isolationEnv(isolation), base)
+    for (const name of names) assert.equal(env[name], undefined, name)
+    assert.equal(env.PATH, '/bin')
+    assert.equal(base.ANTHROPIC_API_KEY, 'b')
+  })
+
+  it('are passed when the manifest sets one itself', () => {
+    const env = commandEnv(isolationEnv({ ...isolation, manifestEnv: { ANTHROPIC_API_KEY: 'from-manifest' } }), base)
+    assert.equal(env.ANTHROPIC_API_KEY, 'from-manifest')
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined)
+  })
+})
+
 describe('NOOTED_PREVIEW_HOST', () => {
   it('is the runner\'s to set', () => {
     const base = { slot: 1, port: 4901, itemId: 'r1', manifestEnv: { NOOTED_PREVIEW_HOST: 'from-manifest' } }

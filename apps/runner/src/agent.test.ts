@@ -104,6 +104,11 @@ describe('agentEnv', () => {
     assert.equal(e.GIT_CONFIG_KEY_1, 'core.hooksPath')
     assert.equal(e.GIT_CONFIG_VALUE_1, '/dev/null')
   })
+  it('keeps every Claude credential that preview commands lose', () => {
+    const base = { CLAUDE_CODE_OAUTH_TOKEN: 'a', ANTHROPIC_API_KEY: 'b', ANTHROPIC_AUTH_TOKEN: 'c' }
+    const e = agentEnv(base)
+    for (const [k, v] of Object.entries(base)) assert.equal(e[k], v, k)
+  })
   it('does not mutate the base and applies extras', () => {
     const base = { GH_TOKEN: 'x' }
     const e = agentEnv(base, { NOOTED_PORT: '4901' })

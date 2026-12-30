@@ -227,7 +227,7 @@ The global config file is `~/.config/nooted-runner/config.json` (under `$XDG_CON
 | `triageTimeoutMs` | `300000` (5 min) | Time limit for a triage or discussion turn. |
 | `portBase` | `4900` | First port of the preview range. Slot `n` gets port `portBase + n`. |
 | `portCount` | `100` | Number of slots in the preview range. |
-| `chromiumPath` | unset | Chromium executable used for screenshots. |
+| `chromiumPath` | unset | Chromium executable used for screenshots. Without it, `NOOTED_CHROMIUM_PATH` is used if set, else the one Playwright installed. |
 | `previewDomain` | unset | `{ "domain", "credentialsFile" }`: serve previews on a domain of your own instead of quick tunnels. See [Preview domain](#preview-domain). |
 | `stateDir` | `$XDG_STATE_HOME/nooted-runner` (`~/.local/state/nooted-runner`) | Holds `state.json`, the `adopt` queue and the runner's clones. |
 | `logDir` | `<stateDir>/logs` | Holds the logs. |
@@ -534,7 +534,7 @@ Tokens are redacted from the logs. The state file is written atomically, so a cr
 The runner is built so that the one irreversible step, releasing, can only happen after a person has approved exactly what they reviewed, and the agent is limited in what it can reach. Its layers:
 
 - **Trusted manifest.** `.nooted/preview.yml` and `NOOTED.md` come from the main checkout. They are protected paths, so a change to them cannot be released by the runner.
-- **Scrubbed environment.** The agent's process gets no SSH agent socket, no `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` or `NPM_TOKEN`, and no other variable whose name contains `TOKEN`, `SECRET`, `PASSWORD` or `API_KEY`. Claude's own authentication variables are kept. Git is told to use no credential helper, no askpass and no SSH command, so an indirect `git push` fails for lack of credentials.
+- **Scrubbed environment.** The agent's process gets no SSH agent socket, no `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` or `NPM_TOKEN`, and no other variable whose name contains `TOKEN`, `SECRET`, `PASSWORD` or `API_KEY`. Claude's own authentication variables are kept for the agent; the commands of a repo's preview (`install`, `setup`, `start`, `test`, `teardown` and checks) do not get them. Git is told to use no credential helper, no askpass and no SSH command, so an indirect `git push` fails for lack of credentials.
 - **No privileged tools.** The agent is started with `--strict-mcp-config`, so only the runner's own endpoint is loaded. It has three tools (`read_request`, `comment` and `screenshot`), all scoped to its request and reached with a secret unique to its session. It never holds the Nooted OAuth token, and no tool can set status, approve, set the preview URL or release.
 - **Phase limits.** In triage and discussion, the built-in tools are `Read`, `Grep`, `Glob` and `Bash`. Edits are not available, and shell commands are limited to read-only git commands, `ls` and `cat`. In implementation, `Edit` and `Write` are added, along with `pnpm`, `npm`, `node` and `npx`, and `git add`.
 - **Denied everywhere.** `git push`, `git remote`, `git config`, `wt`, `gh`, `ssh`, `scp`, `curl`, `wget`, package publish commands, `WebFetch` and `WebSearch`.

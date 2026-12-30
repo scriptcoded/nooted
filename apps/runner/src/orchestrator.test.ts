@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -44,7 +44,7 @@ type Opts = {
   project?: Partial<ResolvedProject>
   previewDomain?: string
   /** Extra orchestrator dependencies (lock, clones). */
-  deps?: Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones'>
+  deps?: Pick<Parameters<typeof createOrchestrator>[0], 'lock' | 'clones' | 'heartbeatFile'>
 }
 
 function harness(o: Opts = {}) {
@@ -1161,6 +1161,62 @@ describe('run loop', () => {
     }
     await h.orch.run(ac.signal)
     assert.ok(sleeps >= 3)
+  })
+})
+
+describe('heartbeat', () => {
+  /** Runs the loop for `passes` polls of the fake server and returns, per poll, whether the file was there (and removes it). */
+  async function beats(h: ReturnType<typeof harness>, file: string, passes: number, poll: () => Promise<never> | undefined = () => undefined) {
+    const ac = new AbortController()
+    const seen: boolean[] = []
+    h.nooted.listChangesAll = async () => {
+      seen.push(existsSync(file))
+      rmSync(file, { force: true })
+      if (seen.length > passes) ac.abort()
+      return (await poll()) ?? { entries: [], nextCursor: null }
+    }
+    await h.orch.run(ac.signal)
+    return seen
+  }
+  const file = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'heartbeat-'))
+    dirs.push(dir)
+    return join(dir, 'state', 'heartbeat')
+  }
+
+  it('is written after each pass', async () => {
+    const heartbeatFile = file()
+    const h = harness({ deps: { heartbeatFile } })
+    assert.deepEqual(await beats(h, heartbeatFile, 3), [false, true, true, true])
+  })
+
+  it('is written when Nooted cannot be reached', async () => {
+    const heartbeatFile = file()
+    const h = harness({ deps: { heartbeatFile } })
+    const seen = await beats(h, heartbeatFile, 2, () => Promise.reject(new Error('connect ECONNREFUSED')))
+    assert.deepEqual(seen, [false, true, true])
+    assert.ok(h.logs.some((l) => l.includes('ECONNREFUSED')))
+  })
+
+  it('is written while a turn is running', async () => {
+    const heartbeatFile = file()
+    const h = harness({ deps: { heartbeatFile } })
+    let release!: () => void
+    h.agentCtl.gate = new Promise<void>((r) => (release = r))
+    await h.boot()
+    h.add('r1')
+    await h.orch.tick()
+    const ac = new AbortController()
+    let polls = 0
+    h.nooted.listChangesAll = async () => {
+      if (++polls >= 3) ac.abort()
+      return { entries: [], nextCursor: null }
+    }
+    await h.orch.run(ac.signal)
+    assert.equal(h.turns.length, 1)
+    assert.ok(existsSync(heartbeatFile))
+    release()
+    await h.orch.idle()
   })
 })
 

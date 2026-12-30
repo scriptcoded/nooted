@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import type { AgentDriver, Phase, TurnInput } from './agent.ts'
 import type { SaveWorkOptions, SaveWorkResult } from './git.ts'
 import { ACTIVITY_TEXT, attentionDetail, createActivityReporter, releaseCause, type AttentionCause } from './activity.ts'
@@ -9,6 +9,7 @@ import { createRepoLock, type CloneManager, type RepoLock } from './clones.ts'
 import type { Logger } from './log.ts'
 import type { PreviewManifest } from './manifest.ts'
 import type { AgentActivityState, ChangeEntry, NootedClient } from './nooted-client.ts'
+import { dirname } from 'node:path'
 import { sameOrigin } from './origin.ts'
 import { previewHostFor } from './preview-domain.ts'
 import { DEFAULT_COST_LIMIT_USD, type ProjectRegistry, type ResolvedProject } from './projects.ts'
@@ -101,6 +102,8 @@ export type OrchestratorDeps = {
   logger: Pick<Logger, 'info' | 'warn' | 'error' | 'forRequest'>
   /** Release steps run, but nothing is merged or pushed. */
   dryRun?: boolean
+  /** Written after each completed polling pass of `run`, so that a health check can tell a stuck loop from a working one. */
+  heartbeatFile?: string
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   /** Session id generator (default crypto.randomUUID). */
@@ -1364,6 +1367,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
   }
 
+  function heartbeat(): void {
+    if (!deps.heartbeatFile) return
+    try {
+      mkdirSync(dirname(deps.heartbeatFile), { recursive: true })
+      writeFileSync(deps.heartbeatFile, `${now()}\n`, { mode: 0o600 })
+    } catch (e) {
+      logger.warn(`writing the heartbeat failed: ${errMsg(e)}`)
+    }
+  }
+
   async function idle(): Promise<void> {
     while (running.size || background.size || activity.inflight().length) {
       await Promise.allSettled([...running.values(), ...background, ...activity.inflight()])
@@ -1381,6 +1394,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       while (!signal.aborted) {
         try {
           await tick()
+          heartbeat()
         } catch (e) {
           logger.error(`tick failed: ${errMsg(e)}`)
         }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { defaultPaths, loadConfig, trustedOrigins } from './config.ts'
+import { chromiumPathOf, defaultPaths, loadConfig, trustedOrigins } from './config.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'runner-config-'))
 const repo = join(dir, 'repo')
@@ -149,6 +149,18 @@ describe('loadConfig', () => {
     const bad = join(dir, 'bad.json')
     writeFileSync(bad, '{')
     assert.throws(() => loadConfig(bad), /not valid JSON/)
+  })
+})
+
+describe('chromiumPathOf', () => {
+  const env = { NOOTED_CHROMIUM_PATH: '/opt/chromium/headless_shell' }
+  it('takes NOOTED_CHROMIUM_PATH when the config names none', () => {
+    assert.equal(chromiumPathOf({}, env), '/opt/chromium/headless_shell')
+    assert.equal(chromiumPathOf({}, {}), undefined)
+    assert.equal(chromiumPathOf({}, { NOOTED_CHROMIUM_PATH: '' }), undefined)
+  })
+  it('lets the config win', () => {
+    assert.equal(chromiumPathOf(loadConfig(write({ repos: [repo], chromiumPath: '/usr/bin/chromium' })), env), '/usr/bin/chromium')
   })
 })
 

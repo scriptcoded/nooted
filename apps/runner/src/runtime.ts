@@ -6,7 +6,7 @@ import { adoptLegacyAuth, authSecrets } from './auth.ts'
 import { createClientRegistry, guardedClient } from './clients.ts'
 import { createCloneManager, createRepoLock, isGitAddress } from './clones.ts'
 import type { CloneManager, RepoLock } from './clones.ts'
-import { defaultPaths, legacyOriginOf, trustedOrigins } from './config.ts'
+import { chromiumPathOf, defaultPaths, legacyOriginOf, trustedOrigins } from './config.ts'
 import type { Config } from './config.ts'
 import * as gitOps from './git.ts'
 import { createLogger, createRedactor } from './log.ts'
@@ -176,8 +176,9 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
   /** Ends the startup check of the preview domain. */
   const checking = new AbortController()
 
+  const chromiumPath = chromiumPathOf(config, opts.env)
   const browser = createBrowserManager({
-    ...(config.chromiumPath ? { chromiumPath: config.chromiumPath } : {}),
+    ...(chromiumPath ? { chromiumPath } : {}),
     log: (line) => logger.warn(line),
   })
   const screenshots = createScreenshotService({
@@ -254,6 +255,7 @@ export async function createRuntime(config: Config, opts: RuntimeOptions): Promi
     tools,
     release,
     logger,
+    heartbeatFile: join(dirs.stateDir, 'heartbeat'),
     ...(opts.dryRun ? { dryRun: true } : {}),
   })
 

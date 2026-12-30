@@ -2,9 +2,9 @@
 
 ## 1. Runner code
 
-- [ ] 1.1 `commandEnv` drops `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the base environment only; verify in `procs.test.ts`, including a manifest `env` that sets one, and in `agent.test.ts` that agent turns still get them
-- [ ] 1.2 `NOOTED_CHROMIUM_PATH` is used when the config has no `chromiumPath`; verify in `config.test.ts` or `runtime.test.ts` that the config wins over it
-- [ ] 1.3 The loop touches `<stateDir>/heartbeat` after each completed pass; verify in `orchestrator.test.ts`, including a pass where Nooted is unreachable and one while a turn is running
+- [x] 1.1 `commandEnv` drops `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the base environment only; verify in `procs.test.ts`, including a manifest `env` that sets one, and in `agent.test.ts` that agent turns still get them
+- [x] 1.2 `NOOTED_CHROMIUM_PATH` is used when the config has no `chromiumPath`; verify in `config.test.ts` or `runtime.test.ts` that the config wins over it
+- [x] 1.3 The loop touches `<stateDir>/heartbeat` after each completed pass; verify in `orchestrator.test.ts`, including a pass where Nooted is unreachable and one while a turn is running
 
 ## 2. Image
 

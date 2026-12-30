@@ -170,6 +170,11 @@ export function loadConfig(path: string = defaultPaths().configFile): Config {
   return config
 }
 
+/** The Chromium for screenshots: the config's, else NOOTED_CHROMIUM_PATH (set by the runner image), else Playwright's own. */
+export function chromiumPathOf(config: Pick<Config, 'chromiumPath'>, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return config.chromiumPath ?? (env.NOOTED_CHROMIUM_PATH || undefined)
+}
+
 /**
  * The Nooted origins the runner may talk to: the explicit `origins` plus, for an old-style config
  * (a `url` given, or `projects[]` non-empty), the normalized `url`. Logging in never adds to this.

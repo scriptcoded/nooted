@@ -66,9 +66,16 @@ export function isolationEnv(opts: {
   }
 }
 
-/** The environment of a preview command: the runner's own, without a preview host it did not set, plus the isolation env. */
+/** The runner's own sign-in to Claude: for agent turns (see agentEnv), not for the code a repo's commands run. */
+const CLAUDE_CREDENTIALS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']
+
+/**
+ * The environment of a preview command: the runner's own, without its Claude credentials and without a preview host it
+ * did not set, plus the isolation env (which wins, so a manifest may set those names itself).
+ */
 export function commandEnv(isolation: Record<string, string>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const { NOOTED_PREVIEW_HOST: _, ...own } = base
+  for (const name of CLAUDE_CREDENTIALS) delete own[name]
   return { ...own, ...isolation }
 }
 

@@ -9,6 +9,7 @@ import { validate } from '../validation.ts'
 import type { AuthEnv } from '../auth/middleware.ts'
 import { issuePreviewToken } from '../sdk/tokens.ts'
 import { createPauseRepo } from '../projects/pause-repo.ts'
+import { createAgentRepo } from '../projects/agent-repo.ts'
 import { createProjectRepo } from '../projects/repo.ts'
 import { nowOf } from '../oauth/shared.ts'
 import { createActivityRepo, toView } from './activity-repo.ts'
@@ -38,6 +39,18 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
   const activityRepo = createActivityRepo(deps.db, { now: () => nowOf(deps) })
   const deployments = createDeploymentRepo(deps.db)
   const pause = createPauseRepo(deps.db)
+  const agent = createAgentRepo(deps.db)
+
+  /** Whether "Continue with Claude" can be pressed ('offered', admins only) or has been ('on'). */
+  async function claudeChoice(user: { isAdmin: boolean }, projectId: string, item: { id: string; status: string }): Promise<'offered' | 'on' | null> {
+    if (item.status === 'done' || item.status === 'dismissed') return null
+    const { provider } = await projects.agentChoice(projectId)
+    if (provider !== 'opencode_go') return null
+    if (await agent.onClaude(item.id)) return 'on'
+    // Without a Go key the runner uses Claude already.
+    if (!user.isAdmin || item.status === 'approved' || (await agent.get(projectId)).go?.key === 'missing') return null
+    return 'offered'
+  }
   const notFound = { error: 'not_found' as const }
 
   async function find(user: AuthEnv['Variables']['user'], projectId: string, itemId: string) {
@@ -137,6 +150,7 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
         history,
         activity,
         deployment,
+        claude: await claudeChoice(c.var.user, c.req.param('id'), item),
       }
       const etag = `"${createHash('sha1').update(JSON.stringify(body)).digest('base64url')}"`
       c.header('Cache-Control', 'private, no-cache')
@@ -166,6 +180,17 @@ export function createFeedbackRoutes(deps: AppDeps, store: ReportStore = createR
       if (await pause.get()) return c.json({ error: 'paused' as const }, 409)
       const finished = item.status === 'done' || item.status === 'dismissed'
       if (finished || !(await activityRepo.runAnyway(item.id))) return c.json({ error: 'not_held' as const }, 409)
+      return c.body(null, 204)
+    })
+    // A person's decision only, like "Run anyway". The comment is what makes the runner act.
+    .post('/:id/feedback/:itemId/continue-with-claude', async (c) => {
+      const item = await find(c.var.user, c.req.param('id'), c.req.param('itemId'))
+      if (!item) return c.json(notFound, 404)
+      const user = c.var.user
+      if (!user.isAdmin) return c.json({ error: 'forbidden' as const }, 403)
+      if ((await claudeChoice(user, c.req.param('id'), item)) !== 'offered') return c.json({ error: 'not_offered' as const }, 409)
+      await agent.continueWithClaude(item.id, nowOf(deps))
+      await feedback.addComment(c.req.param('id'), item.id, { kind: 'user', userId: user.id, label: user.name }, 'Continue with Claude.')
       return c.body(null, 204)
     })
     .post('/:id/feedback/:itemId/preview-token', async (c) => {

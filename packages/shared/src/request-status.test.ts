@@ -149,6 +149,8 @@ describe('a held request', () => {
     assert.equal(held(at(1, 5, 1)).title, 'Waiting until Tuesday, around 01:00')
     assert.equal(held(at(1, 6, 13)).title, 'Waiting until next Wednesday, around 13:00')
     assert.equal(formatHoldTime(at(12, 30, 23, 45), 'weekly', now), 'tomorrow, around 00:00')
+    // A monthly limit of Go can be weeks away, and its time is exact.
+    assert.equal(formatHoldTime(at(1, 14, 10, 40), 'go_monthly', now), 'on 14 January, around 10:40')
   })
 
   it('waits in its own group and says why in plain words', () => {

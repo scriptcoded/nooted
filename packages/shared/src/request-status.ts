@@ -98,7 +98,12 @@ const WORKING_TITLES: Record<string, string> = {
 const HELD_REASONS: Record<LimitReason, string> = {
   weekly: 'The agent has a weekly limit, and a lot of it is already used, so new work is being spread out.',
   five_hour: 'The agent has a limit that resets every few hours, and a lot of it is already used.',
+  go_five_hour: 'The agent has a limit that resets every few hours, and it is nearly used up.',
+  go_weekly: 'The agent has a weekly limit, and it is nearly used up.',
+  go_monthly: 'The agent has a monthly limit, and it is nearly used up.',
 }
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
@@ -115,6 +120,8 @@ export function formatHoldTime(until: number, reason: string | null | undefined,
   const days = Math.round((midnight(d.getTime()) - midnight(now)) / (24 * 3600_000))
   if (days <= 0) return time
   if (days === 1) return `tomorrow, ${time}`
+  // Further off, as a monthly limit can be, a weekday says too little.
+  if (days > 7) return `on ${d.getDate()} ${MONTHS[d.getMonth()]}, ${time}`
   // A week ahead has today's name.
   return `${days >= 7 ? 'next ' : ''}${WEEKDAYS[d.getDay()]}, ${time}`
 }

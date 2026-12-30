@@ -1,4 +1,4 @@
-import { AGENT_MODELS } from '@nooted/shared/agent-settings'
+import { AGENT_MODELS, AGENT_PROVIDERS, GO_MODEL_IDS } from '@nooted/shared/agent-settings'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppDeps } from '../app.ts'
@@ -27,6 +27,9 @@ const patchBody = z.object({
   retentionDays: z.number().int().min(1).nullable().optional(),
   triageModel: z.enum(AGENT_MODELS).optional(),
   workModel: z.enum(AGENT_MODELS).optional(),
+  provider: z.enum(AGENT_PROVIDERS).optional(),
+  goTriageModel: z.enum(GO_MODEL_IDS).optional(),
+  goWorkModel: z.enum(GO_MODEL_IDS).optional(),
 })
 const originBody = z.object({ origin })
 const memberBody = z.object({ email })

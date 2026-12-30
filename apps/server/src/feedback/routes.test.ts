@@ -7,6 +7,7 @@ import { hc } from 'hono/client'
 import type { AppType } from '../app.ts'
 import { issueUploadToken } from '../sdk/tokens.ts'
 import { createTestApp, signIn } from '../test-helpers.ts'
+import { createAgentRepo } from '../projects/agent-repo.ts'
 import { createActivityRepo } from './activity-repo.ts'
 import { createDeploymentRepo } from './deployment-repo.ts'
 import { createFeedbackRepo } from './repo.ts'
@@ -678,13 +679,13 @@ describe('usage limits in the console API', () => {
     assert.equal((await s.send('PATCH', '/p1/agent', s.member.cookie, { fiveHourMark: 90 })).status, 403)
     assert.equal((await s.send('GET', '/nope/agent', s.admin.cookie)).status, 404)
     const read = async () => (await (await s.send('GET', '/p1/agent', s.admin.cookie)).json()) as unknown
-    assert.deepEqual(await read(), { settings: { fiveHourMark: 60, aheadOfPace: 15 }, usage: null })
+    assert.deepEqual(await read(), { settings: { fiveHourMark: 60, aheadOfPace: 15 }, usage: null, go: null })
     for (const body of [{ fiveHourMark: 0 }, { fiveHourMark: 101 }, { fiveHourMark: 1.5 }, { aheadOfPace: -1 }, { aheadOfPace: 101 }]) {
       assert.equal((await s.send('PATCH', '/p1/agent', s.admin.cookie, body)).status, 400, JSON.stringify(body))
     }
     assert.equal((await s.send('PATCH', '/p1/agent', s.admin.cookie, { aheadOfPace: 0 })).status, 200)
     assert.equal((await s.send('PATCH', '/p1/agent', s.admin.cookie, { fiveHourMark: 100 })).status, 200)
-    assert.deepEqual(await read(), { settings: { fiveHourMark: 100, aheadOfPace: 0 }, usage: null })
+    assert.deepEqual(await read(), { settings: { fiveHourMark: 100, aheadOfPace: 0 }, usage: null, go: null })
   })
 
   it('returns the hold with the detail and the list, and runs it anyway for an admin only', async () => {
@@ -716,6 +717,37 @@ describe('usage limits in the console API', () => {
     await s.held()
     await s.t.db.updateTable('feedback_items').set({ status: 'done' }).where('id', '=', s.id).execute()
     assert.equal((await run(s.admin.cookie)).status, 409)
+  })
+
+  it('lets an admin continue a request of a project on Go with Claude, once, with a comment', async () => {
+    const s = await start()
+    const press = (cookie: string) => s.send('POST', `/p1/feedback/${s.id}/continue-with-claude`, cookie)
+    const detail = async (cookie: string) =>
+      (await (await s.send('GET', `/p1/feedback/${s.id}`, cookie)).json()) as { claude: string | null; comments: { body: string; authorKind: string }[] }
+    assert.equal((await detail(s.admin.cookie)).claude, 'offered')
+    assert.equal((await detail(s.member.cookie)).claude, null)
+    assert.equal((await press(s.member.cookie)).status, 403)
+
+    // Without a Go key the runner uses Claude already.
+    await createAgentRepo(s.t.db).setGo('p1', { key: 'missing', usage: null })
+    assert.equal((await detail(s.admin.cookie)).claude, null)
+    assert.equal((await press(s.admin.cookie)).status, 409)
+    await createAgentRepo(s.t.db).setGo('p1', { key: 'ok', usage: null })
+
+    await s.t.db.updateTable('projects').set({ provider: 'claude' }).where('id', '=', 'p1').execute()
+    assert.equal((await press(s.admin.cookie)).status, 409)
+    await s.t.db.updateTable('projects').set({ provider: 'opencode_go' }).where('id', '=', 'p1').execute()
+    await s.t.db.updateTable('feedback_items').set({ status: 'approved' }).where('id', '=', s.id).execute()
+    assert.equal((await press(s.admin.cookie)).status, 409)
+    await s.t.db.updateTable('feedback_items').set({ status: 'in_progress' }).where('id', '=', s.id).execute()
+
+    assert.equal((await press(s.admin.cookie)).status, 204)
+    const after = await detail(s.admin.cookie)
+    assert.equal(after.claude, 'on')
+    assert.equal((await detail(s.member.cookie)).claude, 'on')
+    assert.deepEqual(after.comments.filter((c) => c.body === 'Continue with Claude.').map((c) => c.authorKind), ['user'])
+    assert.equal((await press(s.admin.cookie)).status, 409)
+    assert.deepEqual(await createAgentRepo(s.t.db).claudeItems('p1'), [s.id])
   })
 
   it('does not run anything anyway while agent work is paused, and a pause takes back a pass', async () => {

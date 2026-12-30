@@ -371,7 +371,7 @@ async function startMulti(opts: Options) {
       originStatus: (origin) => clients.status(origin),
       projects,
       worktrees,
-      git: { snapshotCommit: (o) => gitOps.snapshotCommit(spawner, o), saveWork: (o) => gitOps.saveWork(spawner, o) },
+      git: gitOps.bindGit(spawner),
       loadManifest,
       loadGuidance,
       slots,

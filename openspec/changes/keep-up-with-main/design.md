@@ -45,6 +45,10 @@ See `proposal.md`. What the code does today:
 
 **The approval is read again before merging.** Three test runs can take half an hour, so a person's withdrawal in that time counts.
 
+**A conflicted round with no server running** (after a restart) starts none before the turn, as the files hold markers; the agent then works without a preview, and it starts after the commit.
+
+**A release killed before its clean-up** used to leave nothing behind, as `wt` had removed the worktree. Now a `done` request that still has one is torn down.
+
 **Dry run** brings `main` in and tests, like a release, and merges and pushes nothing.
 
 ## Risks / Trade-offs

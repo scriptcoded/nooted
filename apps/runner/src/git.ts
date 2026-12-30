@@ -123,9 +123,12 @@ export async function bringIn(spawner: Spawner, o: BringInOptions): Promise<Brou
     theirs,
   ])
   if (r.code === 0) return { kind: 'merged', commits, shared }
-  if (!(await mergeInProgress(spawner, cwd))) throw new Error(`git merge failed: ${r.stderr.trim() || r.out || `exit ${r.code}`}`)
+  const failed = new Error(`git merge failed: ${r.stderr.trim() || r.out || `exit ${r.code}`}`)
+  if (!(await mergeInProgress(spawner, cwd))) throw failed
   const paths = [...new Set([...predicted, ...(await unmergedPaths(spawner, cwd))])]
-  if (!o.leaveConflict) await abortMerge(spawner, cwd)
+  if (!paths.length || !o.leaveConflict) await abortMerge(spawner, cwd)
+  // Merged, but not committed, for example because signing failed: not a conflict.
+  if (!paths.length) throw failed
   return { kind: 'conflict', paths }
 }
 

@@ -18,13 +18,13 @@ Tests use real repositories, as `git.test.ts` does.
 
 ## 3. Rounds
 
-- [ ] 3.1 Before each implementing turn: fetch, commit leftovers, merge, or continue an open one; say in the closing comment what came in or why not; verify in `orchestrator.test.ts`, including offline and nothing new
-- [ ] 3.2 Conflict prompt for the turn, marker check and merge commit after it, abort and needs-attention for protected files; verify in `orchestrator.test.ts` and `prompt.test.ts`: resolved, left unresolved then continued, protected
-- [ ] 3.3 `needsInstall`: stop the dev server only, `install`, `setup`, restart, tunnel reused; verify in `orchestrator.test.ts` that the preview URL is unchanged, a failing install is a failed preview, and a conflicted round installs after the commit
-- [ ] 3.4 Handle the `conflict` outcome: comment, In progress, start the round; verify in `orchestrator.test.ts` against the fake Nooted that the approval is gone, nothing is released, and approving again releases
+- [x] 3.1 Before each implementing turn: fetch, commit leftovers, merge, or continue an open one; say in the closing comment what came in or why not; verify in `orchestrator.test.ts`, including offline and nothing new
+- [x] 3.2 Conflict prompt for the turn, marker check and merge commit after it, abort and needs-attention for protected files; verify in `orchestrator.test.ts` and `prompt.test.ts`: resolved, left unresolved then continued, protected
+- [x] 3.3 `needsInstall`: stop the dev server only, `install`, `setup`, restart, tunnel reused; verify in `orchestrator.test.ts` that the preview URL is unchanged, a failing install is a failed preview, and a conflicted round installs after the commit
+- [x] 3.4 Handle the `conflict` outcome: comment, In progress, start the round; verify in `orchestrator.test.ts` against the fake Nooted that the approval is gone, nothing is released, and approving again releases
 
 ## 4. Whole flow
 
 - [ ] 4.1 In `e2e.test.ts`: two requests change the same line and are approved together; the first is released, the second goes through a conflict round and is released after a new approval
-- [ ] 4.2 Recovery after a kill with a conflict open, during `install`, after the merge of `main` and after the squash; verify in `orchestrator.test.ts` by building each state and starting a new orchestrator
+- [x] 4.2 Recovery after a kill with a conflict open, during `install`, after the merge of `main` and after the squash; verify in `orchestrator.test.ts` by building each state and starting a new orchestrator
 - [ ] 4.3 README: what the runner does when `main` moves, and that `install` must be repeatable and must not rewrite tracked files; verify by reading it against the spec

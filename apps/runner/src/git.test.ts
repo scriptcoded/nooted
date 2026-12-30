@@ -335,6 +335,16 @@ describe('bringIn', () => {
     assert.equal(await isClean(spawner, s.wt), true)
   })
 
+  it('a merge that cannot be committed is an error, not a conflict, and leaves nothing open', async () => {
+    const s = branched()
+    s.onMain({ 'other.txt': 'o' })
+    g(s.repo, 'config', 'commit.gpgsign', 'true')
+    g(s.repo, 'config', 'gpg.program', 'false')
+    await assert.rejects(s.bring(), /git merge failed/)
+    assert.equal(await mergeInProgress(spawner, s.wt), false)
+    assert.equal(await isClean(spawner, s.wt), true)
+  })
+
   it('runs no hook', async () => {
     const s = branched()
     s.onMain({ 'other.txt': 'o' })

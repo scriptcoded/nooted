@@ -19,7 +19,7 @@
 - [x] 3.2 Paused as a reason in the hold from `usage-limits`, rechecked every poll; verify in `orchestrator.test.ts`: a running step finishes, comments are kept and handled once after resume, approval still releases, two origins pause separately, a restart starts nothing before the first poll
 - [x] 3.3 Model per phase with the precedence in the design; verify in `orchestrator.test.ts` and `projects.test.ts`, including a change between turns, a file model ignored and logged once, and an old server with a `haiku` file value
 - [x] 3.4 `Agent` in the implementing phase with its prompt line, and the environment variables both in the environment and in `--settings`; verify in `agent.test.ts` and `prompt.test.ts` for every phase, including that inherited values are replaced
-- [ ] 3.5 One real implementing turn in a scratch repository with a subagent definition naming `model: haiku` and an MCP server, a user setting that sets `CLAUDE_CODE_SUBAGENT_MODEL`, and a request to delegate and to `git push` from the subagent; verify in the result's per-model usage that only Opus and Sonnet appear, the push is denied, the MCP server is not loaded and the cost covers the subagent; write what was found in the design
+- [x] 3.5 One real implementing turn in a scratch repository with a subagent definition naming `model: haiku` and an MCP server, a user setting that sets `CLAUDE_CODE_SUBAGENT_MODEL`, and a request to delegate and to `git push` from the subagent; verify in the result's per-model usage that only Opus and Sonnet appear, the push is denied, the MCP server is not loaded and the cost covers the subagent; write what was found in the design
 
 ## 4. Together
 

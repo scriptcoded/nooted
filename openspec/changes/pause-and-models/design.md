@@ -62,3 +62,7 @@ The documentation also says that `--strict-mcp-config` covers MCP servers named 
 ## Migration Plan
 
 The migration adds two columns with defaults and one row, which older server code ignores. Existing projects switch from the user's default model (or the file's) to Sonnet and Opus. The user restarts their dev server and runner together to get the change.
+
+## Real turn (task 3.5, 2026-12-30)
+
+One implementing turn in a scratch repository, with a subagent definition naming `model: haiku` and its own MCP server, and project settings setting `CLAUDE_CODE_SUBAGENT_MODEL=haiku` (instead of a user setting, which it outranks). Per-model usage showed only `claude-opus-5-6` and `claude-sonnet-5-6`, the subagent's `git push` was denied and nothing reached the remote, its MCP server was not started, and the total cost (0.134) was the sum of both models.

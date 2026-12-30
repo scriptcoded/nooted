@@ -24,7 +24,7 @@
 ## 4. Together
 
 - [x] 4.1 README: pause, the two models, that `model` in the files is no longer used, update server and runner together; verify by reading it against the specs
-- [ ] 4.2 Run `pnpm typecheck`, all unit tests and the SDK's browser tests; all pass
+- [x] 4.2 Run `pnpm typecheck`, all unit tests and the SDK's browser tests; all pass
 - [ ] 4.3 With the user's server and runner restarted by the user: pause, comment on a request, see it held, resume, see one reply
 
 ## Workflow follow-up

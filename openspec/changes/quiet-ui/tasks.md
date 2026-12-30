@@ -1,9 +1,9 @@
 ## 1. Foundation (branch ui-1-foundation)
 
-- [ ] 1.1 `packages/shared/src/tokens.css`: `--nt-*` colours for light and dark and the corner sizes, on `:root` and `:host`
-- [ ] 1.2 `request-status.ts` with tests for every state in the design plus stale, approved, releasing, dismissed and both release models
-- [ ] 1.3 `rounds.ts` with tests: no start, several rounds, comments while working, withdrawn approval
-- [ ] 1.4 `icons.ts`: one set of icons as plain path data, for React and Preact
+- [x] 1.1 `packages/shared/src/tokens.css`: `--nt-*` colours for light and dark and the corner sizes, on `:root` and `:host`
+- [x] 1.2 `request-status.ts` with tests for every state in the design plus stale, approved, releasing, dismissed and both release models
+- [x] 1.3 `rounds.ts` with tests: no start, several rounds, comments while working, withdrawn approval
+- [x] 1.4 `icons.ts`: one set of icons as plain path data, for React and Preact
 
 ## 2. Request page (branch ui-2-request-page)
 

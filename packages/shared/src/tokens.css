@@ -1,0 +1,44 @@
+/* Colours and corners shared by the console and the report bar (:host is its shadow root).
+   --nt-turn only means "your turn", --nt-alert only means that something is wrong. */
+:root,
+:host {
+  --nt-bg: #ffffff;
+  --nt-side: #f6f6f6;
+  --nt-surface: #f4f4f4;
+  --nt-hover: #e6e6e6;
+  --nt-line: #dadada;
+  --nt-text: #1a1a1a;
+  --nt-muted: #636363;
+  --nt-main: #1a1a1a;
+  --nt-main-ink: #ffffff;
+  --nt-turn: #d99a00;
+  --nt-alert: #c2331b;
+  --nt-alert-ink: #ffffff;
+
+  --nt-r-box: 26px;
+  --nt-r-main: 24px;
+  --nt-r-button: 22px;
+  --nt-r-bar: 20px;
+  --nt-r-menu: 18px;
+  --nt-r-option: 16px;
+  --nt-r-row: 10px;
+  --nt-r-mark: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  :host {
+    --nt-bg: #171717;
+    --nt-side: #0e0e0e;
+    --nt-surface: #212121;
+    --nt-hover: #252525;
+    --nt-line: #333333;
+    --nt-text: #ededed;
+    --nt-muted: #a6a6a6;
+    --nt-main: #ffffff;
+    --nt-main-ink: #111111;
+    --nt-turn: #ffd84a;
+    --nt-alert: #ff9079;
+    --nt-alert-ink: #171717;
+  }
+}

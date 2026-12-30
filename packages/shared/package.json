@@ -11,7 +11,11 @@
     "./status": "./src/status.ts",
     "./activity": "./src/activity.ts",
     "./activity-format": "./src/activity-format.ts",
-    "./ua": "./src/ua.ts"
+    "./ua": "./src/ua.ts",
+    "./request-status": "./src/request-status.ts",
+    "./rounds": "./src/rounds.ts",
+    "./icons": "./src/icons.ts",
+    "./tokens.css": "./src/tokens.css"
   },
   "scripts": {
     "typecheck": "tsc",

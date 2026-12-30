@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { ACTIVITY_STATES } from './activity.ts'
+import { formatRunning, previewFact, requestStatus, requestTitle, type RequestStatusInput } from './request-status.ts'
+
+const NOW = 1_000_000_000
+const act = (state: string, extra: object = {}) => ({ state, detail: null, since: NOW - 192_000, heartbeatAt: NOW - 1000, stale: false, ...extra })
+const view = (over: Partial<RequestStatusInput>) =>
+  requestStatus({ status: 'in_progress', activity: null, previewUrl: 'https://p.test', previewStatus: 'ready', round: 2, now: NOW, ...over })
+
+describe('requestStatus', () => {
+  it('asks for a reply, and to start when nothing has been said', () => {
+    const q = view({ status: 'new', activity: act('waiting'), round: null })
+    assert.deepEqual([q.kind, q.icon, q.title, q.main, q.approve, q.group], ['question', 'turn', 'Your turn: answer the agent', 'start', null, 'needs_you'])
+    const s = view({ status: 'new', round: null })
+    assert.deepEqual([s.kind, s.title, s.main, s.group], ['start', 'Your turn: start the work', 'start', 'needs_you'])
+  })
+
+  it('shows work with its elapsed time, and blocks Approve with the reason', () => {
+    const w = view({ activity: act('implementing') })
+    assert.deepEqual([w.icon, w.title, w.text], ['spinner', 'The agent is making the change', 'Round 2, running for 3 min 12 s. Nothing for you to do.'])
+    assert.equal(w.approve, 'blocked')
+    assert.equal(w.hint, 'You can approve when the agent is done. The preview may break while it works.')
+    assert.equal(w.group, 'agent')
+    assert.equal(view({ activity: act('queued') }).text, 'Round 2, waiting for 3 min 12 s. Nothing for you to do.')
+    assert.equal(view({ activity: act('implementing'), round: null }).text, 'Running for 3 min 12 s. Nothing for you to do.')
+  })
+
+  it('asks to try the round, by what the preview can do', () => {
+    const r = view({ activity: act('waiting') })
+    assert.deepEqual([r.icon, r.title, r.main, r.approve], ['turn', 'Your turn: try round 2', 'open_preview', 'offered'])
+    assert.equal(r.placeholder, 'Or say what’s still off, and round 3 starts')
+    assert.equal(view({ activity: act('waiting'), round: null }).title, 'Your turn: try the change')
+    const none = view({ activity: act('waiting'), previewUrl: null, previewStatus: null })
+    assert.deepEqual([none.title, none.main, none.approve], ['Your turn: review round 2', null, 'offered'])
+    const connecting = view({ activity: act('waiting'), previewStatus: 'connecting' })
+    assert.deepEqual([connecting.icon, connecting.main], ['wait', null])
+    const broken = view({ activity: act('waiting'), previewStatus: 'unreachable' })
+    assert.deepEqual([broken.kind, broken.icon, broken.approve], ['attention', 'alert', 'regardless'])
+  })
+
+  it('says what needs attention', () => {
+    const a = view({ activity: act('needs_attention', { detail: 'The preview did not start' }) })
+    assert.deepEqual([a.title, a.main, a.approve, a.group], ['Needs attention: the preview did not start', 'retry', 'regardless', 'needs_you'])
+    assert.equal(view({ activity: act('needs_attention', { detail: 'Needs your attention' }) }).title, 'Needs attention')
+    assert.equal(view({ status: 'new', activity: act('needs_attention') }).approve, null)
+  })
+
+  it('never looks busy, or like your turn, when the runner is silent', () => {
+    for (const state of ACTIVITY_STATES) {
+      for (const status of ['new', 'in_progress', 'approved']) {
+        const v = view({ status, activity: act(state, { stale: true, heartbeatAt: NOW - 180_000 }) })
+        assert.equal(v.title, 'Runner not responding')
+        assert.match(v.text, /^Last seen 3m ago\./)
+        assert.equal(v.icon, 'alert')
+      }
+    }
+  })
+
+  it('approved: waits, then shows what runs, and offers nothing', () => {
+    for (const activity of [null, act('waiting'), act('testing'), act('releasing')]) {
+      const v = view({ status: 'approved', activity })
+      assert.equal(v.kind, 'approved')
+      assert.equal(v.main, null)
+      assert.equal(v.approve, null)
+    }
+    assert.equal(view({ status: 'approved', activity: act('testing') }).title, 'The tests are running')
+  })
+
+  it('done: only says what is known about deployments', () => {
+    const plain = view({ status: 'done' })
+    assert.deepEqual([plain.title, plain.group], ['Merged', 'done'])
+    assert.doesNotMatch(plain.title + plain.text, /dev|production/i)
+    const dep = (release: 'github_release' | 'push_to_main', devLive: boolean, productionLive: boolean) => view({ status: 'done', deployment: { release, devLive, productionLive } })
+    assert.deepEqual(
+      [dep('github_release', true, false).title, dep('github_release', true, false).text, dep('github_release', true, false).group],
+      ['Merged and live on dev', 'Goes to production with the next GitHub release.', 'dev_only'],
+    )
+    const push = dep('push_to_main', true, false)
+    assert.equal(push.title, 'Merged, releasing to production')
+    assert.notEqual(push.group, 'dev_only')
+    assert.doesNotMatch(push.text, /GitHub/)
+    assert.deepEqual([dep('push_to_main', true, true).title, dep('github_release', true, true).group], ['Live in production', 'production'])
+  })
+
+  it('uses yellow only for a turn and the alert only when something is wrong', () => {
+    for (const status of ['new', 'in_progress', 'approved', 'done', 'dismissed']) {
+      for (const activity of [null, ...ACTIVITY_STATES.map((s) => act(s))]) {
+        const v = view({ status, activity })
+        assert.equal(v.icon === 'turn', v.title.startsWith('Your turn'), v.title)
+        assert.equal(v.icon === 'alert', v.title.startsWith('Needs attention'), v.title)
+        assert.ok(v.title)
+      }
+    }
+  })
+})
+
+it('formatRunning', () => {
+  assert.deepEqual([-5, 12_000, 192_000, 3_900_000].map(formatRunning), ['0 s', '12 s', '3 min 12 s', '1 h 5 min'])
+})
+
+it('previewFact leaves finished requests alone', () => {
+  assert.equal(previewFact({ status: 'in_progress', previewUrl: 'x', previewStatus: 'ready' }), 'Preview running')
+  assert.equal(previewFact({ status: 'done', previewUrl: 'x', previewStatus: 'ready' }), null)
+  assert.equal(previewFact({ status: 'new', previewUrl: null }), null)
+})
+
+it('requestTitle takes the first sentence', () => {
+  assert.equal(requestTitle('The discard pile is hard to see on small phones [1]. I keep snapping the wrong card.'), 'The discard pile is hard to see on small phones')
+  assert.equal(requestTitle('Hi! Make it pink\nplease'), 'Hi! Make it pink')
+  assert.equal(requestTitle('Move v1.2 down'), 'Move v1.2 down')
+  assert.equal(requestTitle('[1] [2]'), 'Request without text')
+  assert.equal(requestTitle('x'.repeat(300)).length, 110)
+})
